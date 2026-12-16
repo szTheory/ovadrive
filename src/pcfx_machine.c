@@ -206,7 +206,7 @@ enum pcfx_step_result pcfx_machine_step(struct pcfx_machine *machine)
     }
     default:
         return stop_at(machine, PCFX_FAULT_UNSUPPORTED_OPCODE,
-                       instruction_pc, false, 0U);
+                       instruction_pc, true, instruction_pc);
     }
     machine->pc = next_pc;
     machine->gpr[0] = 0U;

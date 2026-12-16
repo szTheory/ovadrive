@@ -401,7 +401,8 @@ static void test_unsupported_opcode_at_budget_edge(void)
         passed = result.outcome == OUTCOME_GUEST_STOP &&
                  result.cause == PCFX_FAULT_UNSUPPORTED_OPCODE &&
                  result.pc == PCFX_RESET_PC && result.attempts == 1U &&
-                 !result.has_address && machine->pc == pc_after &&
+                 result.has_address && result.address == PCFX_RESET_PC &&
+                 machine->pc == pc_after &&
                  same_stop(&first_stop, &later_stop) &&
                  stop_is_stable(machine);
     }
@@ -791,10 +792,11 @@ static void test_ram_fetch_maps_before_decode(void)
         machine->pc = 0U;
         passed = pcfx_machine_step(machine) == PCFX_STEP_STOPPED &&
                  machine->stop.cause == PCFX_FAULT_UNSUPPORTED_OPCODE &&
-                 machine->stop.pc == 0U && !machine->stop.has_address;
+                 machine->stop.pc == 0U && machine->stop.has_address &&
+                 machine->stop.address == 0U;
     }
     report_test("RAM is mapped for fetch before unsupported decode", passed,
-                "outcome=guest-stop fault=unsupported-opcode pc=0x00000000 attempts=1 marker=0x00000000");
+                "outcome=guest-stop fault=unsupported-opcode pc=0x00000000 address=0x00000000 attempts=1 marker=0x00000000");
     free(machine);
     free(rom);
 }
