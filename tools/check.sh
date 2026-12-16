@@ -3,3 +3,56 @@ set -eu
 cd "$(git rev-parse --show-toplevel)"
 tools/check-public-tree.sh --index
 tools/check-public-tree.sh --history HEAD
+
+scratch=$(mktemp -d "${TMPDIR:-/tmp}/ovadrive-check.XXXXXX")
+cleanup() {
+    if [ -n "${scratch:-}" ]; then
+        rm -rf "$scratch"
+    fi
+}
+trap cleanup EXIT
+trap 'cleanup; exit 129' HUP
+trap 'cleanup; exit 130' INT
+trap 'cleanup; exit 143' TERM
+
+cc_command=${CC:-cc}
+clang_command=${CLANG:-clang}
+if ! command -v "$cc_command" >/dev/null 2>&1; then
+    printf '%s\n' 'The reset witness requires a C11 compiler (cc); install the platform compiler toolchain.' >&2
+    exit 1
+fi
+if ! command -v "$clang_command" >/dev/null 2>&1; then
+    printf '%s\n' 'The reset witness requires Clang for static analysis and sanitizers; install Clang or the Xcode command line tools.' >&2
+    exit 1
+fi
+
+"$cc_command" -std=c11 -Wall -Wextra -Wpedantic -Werror \
+    -Isrc src/pcfx_machine.c tests/reset_witness.c \
+    -o "$scratch/reset-witness"
+"$scratch/reset-witness"
+
+if ! "$clang_command" --analyze -std=c11 -Wall -Wextra -Wpedantic -Werror \
+    -Xanalyzer -analyzer-output=plist -Isrc src/pcfx_machine.c \
+    -o "$scratch/pcfx-machine.plist" >"$scratch/analyzer.log" 2>&1; then
+    cat "$scratch/analyzer.log" >&2
+    exit 1
+fi
+if ! "$clang_command" --analyze -std=c11 -Wall -Wextra -Wpedantic -Werror \
+    -Xanalyzer -analyzer-output=plist -Isrc tests/reset_witness.c \
+    -o "$scratch/reset-witness.plist" >>"$scratch/analyzer.log" 2>&1; then
+    cat "$scratch/analyzer.log" >&2
+    exit 1
+fi
+
+"$clang_command" -std=c11 -Wall -Wextra -Wpedantic -Werror \
+    -fsanitize=address,undefined -fno-sanitize-recover=all \
+    -fno-omit-frame-pointer -Isrc src/pcfx_machine.c tests/reset_witness.c \
+    -o "$scratch/reset-witness-sanitized"
+if ! ASAN_OPTIONS=detect_leaks=0:halt_on_error=1 \
+    UBSAN_OPTIONS=halt_on_error=1 \
+    "$scratch/reset-witness-sanitized" --quiet \
+    >"$scratch/sanitized.tap" 2>&1; then
+    cat "$scratch/sanitized.tap" >&2
+    exit 1
+fi
+printf '%s\n' '# clang-static-analysis=passed asan-ubsan=passed'
