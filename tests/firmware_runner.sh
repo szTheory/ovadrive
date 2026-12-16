@@ -10,10 +10,11 @@ short="$scratch/short image"
 oversized="$scratch/oversized image"
 pipe="$scratch/non-regular image"
 
-# Reset JR -0xf0, then MOVEA 0x1234, r0, r1 and ST.W r1, 0x40[r0].
+# Reset starts with MOVEA 0, r0, r3 and JR -0xf4. The handler executes
+# MOVEA 0x1234, r0, r1 and ST.W r1, 0x40[r0].
 # The next zero halfword is deliberately unsupported.
 dd if=/dev/zero of="$fixture" bs=1048576 count=1 2>/dev/null
-printf '\377\253\020\377' |
+printf '\140\240\000\000\377\253\014\377' |
     dd of="$fixture" bs=1 seek=1048560 conv=notrunc 2>/dev/null
 printf '\040\240\064\022\040\334\100\000' |
     dd of="$fixture" bs=1 seek=1048320 conv=notrunc 2>/dev/null
@@ -52,14 +53,28 @@ check 5 'outcome=host-error reason=usage' "$authored" --run "$fixture" 0 5000 0x
 check 5 'outcome=host-error reason=usage' "$authored" --run "$fixture" 4 5001 0xffffff08 0x40 0x1234
 check 5 'outcome=host-error reason=usage' "$authored" --run "$fixture" 4 5000 0xffffff08 0x200000 0x1234
 
-reached='outcome=reached pc=0xffffff08 stepped-pc=0xffffff04 ram-address=0x00000040 word=0x00001234 attempts=3'
-check 0 "$reached" "$authored" --run "$fixture" 3 5000 0xffffff08 0x40 0x1234
-check 0 "$reached" "$authored" --run "$fixture" 3 5000 0xffffff08 0x40 0x1234
-check 2 'outcome=wrong-result pc=0xffffff08 stepped-pc=0xffffff04 ram-address=0x00000040 word=0x00001234 attempts=3' \
-    "$authored" --run "$fixture" 3 5000 0xffffff08 0x40 0x1235
-check 3 'outcome=guest-stop fault=unsupported-opcode pc=0xffffff08 address=0xffffff08 attempts=4' \
-    "$authored" --run "$fixture" 4 5000 0xffffff0a 0x40 0x1234
-check 4 'outcome=budget-exhausted limit=attempts pc=0xffffff04 attempts=2' \
-    "$authored" --run "$fixture" 2 5000 0xffffff08 0x40 0x1234
+reached='outcome=reached pc=0xffffff08 stepped-pc=0xffffff04 ram-address=0x00000040 word=0x00001234 attempts=4'
+check 0 "$reached" "$authored" --run "$fixture" 4 5000 0xffffff08 0x40 0x1234
+check 0 "$reached" "$authored" --run "$fixture" 4 5000 0xffffff08 0x40 0x1234
+check 2 'outcome=wrong-result pc=0xffffff08 stepped-pc=0xffffff04 ram-address=0x00000040 word=0x00001234 attempts=4' \
+    "$authored" --run "$fixture" 4 5000 0xffffff08 0x40 0x1235
+check 3 'outcome=guest-stop fault=unsupported-opcode pc=0xffffff08 address=0xffffff08 attempts=5' \
+    "$authored" --run "$fixture" 5 5000 0xffffff0a 0x40 0x1234
+check 4 'outcome=budget-exhausted limit=attempts pc=0xffffff04 attempts=3' \
+    "$authored" --run "$fixture" 3 5000 0xffffff08 0x40 0x1234
+
+check 0 'outcome=reached pc=0xffffff04 stepped-pc=0xffffff00 ram-address=0x00000000 word=0x00000000 attempts=3' \
+    "$authored" --run-prefix "$fixture" 8 250 0 0xfffffff4 0xffffff00 0xffffff04
+check 2 'outcome=wrong-result reason=prefix-pc pc=0xfffffff4 stepped-pc=0xfffffff0 expected-pc=0xfffffff2 attempts=1' \
+    "$authored" --run-prefix "$fixture" 8 250 0 0xfffffff2 0xffffff00 0xffffff04
+check 4 'outcome=budget-exhausted limit=attempts pc=0xfffffff4 attempts=1' \
+    "$authored" --run-prefix "$fixture" 1 250 0 0xfffffff4 0xffffff00 0xffffff04
+check 4 'outcome=budget-exhausted limit=attempts pc=0xffffff00 attempts=2' \
+    "$authored" --run-prefix "$fixture" 2 250 0 0xfffffff4 0xffffff00 0xffffff04
+check 3 'outcome=guest-stop fault=unsupported-opcode pc=0xffffff08 address=0xffffff08 attempts=5' \
+    "$authored" --run-prefix "$fixture" 5 250 0 \
+    0xfffffff4 0xffffff00 0xffffff04 0xffffff08 0xffffff0a
+check 5 'outcome=host-error reason=usage' "$authored" --run-prefix "$fixture" 9 250 0 0xfffffff4 0xffffff00
+check 5 'outcome=host-error reason=usage' "$authored" --run-prefix "$fixture" 8 250 0 0xfffffff3 0xffffff00
 
 printf '%s\n' '# firmware admission and bounded cold-reset replay passed'

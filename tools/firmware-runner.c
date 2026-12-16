@@ -22,6 +22,7 @@
 
 #define MAX_ATTEMPTS UINT32_C(10000000)
 #define MAX_RUN_MS UINT32_C(5000)
+#define MAX_PREFIX_ATTEMPTS 8U
 #define WATCHDOG_SECONDS 10U
 
 enum exit_status {
@@ -39,6 +40,8 @@ struct run_spec {
     uint32_t next_pc;
     uint32_t ram_address;
     uint32_t ram_word;
+    unsigned prefix_count;
+    uint32_t prefix_pc[MAX_PREFIX_ATTEMPTS];
 };
 
 static uint32_t rotate_right(uint32_t word, unsigned count)
@@ -208,6 +211,27 @@ static bool parse_run(char *const args[], struct run_spec *spec)
            parse_u32(args[4], &spec->ram_word);
 }
 
+static bool parse_prefix(int count, char *const args[], struct run_spec *spec)
+{
+    if (count < 5 || (unsigned)(count - 3) > MAX_PREFIX_ATTEMPTS ||
+        !parse_u32(args[0], &spec->attempts) ||
+        spec->attempts == 0 || spec->attempts > MAX_PREFIX_ATTEMPTS ||
+        !parse_u32(args[1], &spec->milliseconds) ||
+        spec->milliseconds == 0 || spec->milliseconds > MAX_RUN_MS ||
+        !parse_u32(args[2], &spec->ram_word)) {
+        return false;
+    }
+    spec->prefix_count = (unsigned)(count - 3);
+    spec->ram_address = 0;
+    for (unsigned i = 0; i < spec->prefix_count; ++i) {
+        uint32_t *pc = &spec->prefix_pc[i];
+        if (!parse_u32(args[i + 3], pc) || *pc < PCFX_ROM_BASE || *pc % 2U != 0) {
+            return false;
+        }
+    }
+    return true;
+}
+
 static const char *fault_name(enum pcfx_fault_cause cause)
 {
     switch (cause) {
@@ -261,7 +285,18 @@ static int run_machine(struct pcfx_machine *machine, const uint8_t *bytes,
             }
             return EXIT_GUEST_STOP;
         }
-        if (machine->pc == spec->next_pc) {
+        if (spec->prefix_count != 0) {
+            uint32_t expected_pc = spec->prefix_pc[attempts - 1U];
+            if (machine->pc != expected_pc) {
+                printf("outcome=wrong-result reason=prefix-pc pc=0x%08" PRIx32
+                       " stepped-pc=0x%08" PRIx32 " expected-pc=0x%08" PRIx32
+                       " attempts=%" PRIu32 "\n",
+                       machine->pc, stepped_pc, expected_pc, attempts);
+                return EXIT_WRONG_RESULT;
+            }
+        }
+        if (spec->prefix_count != 0 ? attempts == spec->prefix_count
+                                    : machine->pc == spec->next_pc) {
             if (!pcfx_machine_read_ram_word(machine, spec->ram_address, &word)) {
                 puts("outcome=host-error reason=ram-read");
                 return EXIT_HOST_ERROR;
@@ -294,11 +329,13 @@ int main(int argc, char **argv)
     bool qualify = argc == 3 && strcmp(argv[1], "--qualify") == 0;
     bool run = argc == 8 && strcmp(argv[1], "--run") == 0 &&
                parse_run(argv + 3, &spec);
+    bool prefix = argc >= 8 && strcmp(argv[1], "--run-prefix") == 0 &&
+                  parse_prefix(argc - 3, argv + 3, &spec);
     uint8_t *bytes;
     const char *refusal;
     int status = EXIT_REACHED;
 
-    if (!qualify && !run) {
+    if (!qualify && !run && !prefix) {
         puts("outcome=host-error reason=usage");
         return EXIT_HOST_ERROR;
     }

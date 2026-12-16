@@ -87,11 +87,19 @@ and 1 to 5,000 milliseconds. Use an even next PC and a word-aligned RAM
 address. After each successful step, the runner checks the new PC. At its
 first match, it compares the requested RAM word, including an expected zero.
 
+For a reference-derived reset prefix, use
+`firmware-runner --run-prefix "$firmware_path" ATTEMPTS MILLISECONDS EXPECTED_WORD NEXT_PC...`.
+Supply two to eight expected ROM PCs, in order, and at most eight
+instruction attempts. The runner compares each successful step with
+the corresponding PC and stops at the first mismatch. After the last
+PC matches, it compares the RAM word at address zero. Arriving at the
+handler before completing the declared sequence does not report success.
+
 The runner emits a single path-free terminal record. Exit status 0 means
-qualified or reached, 1 means admission refused, 2 means the PC matched
-with the wrong RAM word, 3 means the guest stopped, 4 means a budget
-expired, and 5 means a host error or invalid invocation. A first guest
-stop includes its cause, PC and relevant address. The monotonic runtime
+qualified or reached, 1 means admission refused, 2 means an observed PC
+or RAM word differs from the expectation, 3 means the guest stopped,
+4 means a budget expired, and 5 means a host error or invalid invocation.
+A first guest stop includes its cause, PC and relevant address. The monotonic runtime
 budget includes reset and is checked before each step. A separate
 10-second process watchdog also covers admission and output. It exits with
 status 4 if the invocation stalls, which can leave no terminal record.

@@ -43,7 +43,7 @@ fi
 "$scratch/libretro-witness"
 
 # Independently computed SHA-256 of the 1 MiB image in tests/firmware_runner.sh.
-fixture_identity='-DOVADRIVE_TEST_FIRMWARE_SHA256="a81e16e1f5aae3a427bb94c25a3c1b5abf79b31b289b2b07e65bd69e164f795d"'
+fixture_identity='-DOVADRIVE_TEST_FIRMWARE_SHA256="377941342906631b3fd45774f4d1fad001a5575315253f161b0d1c23934bf5d9"'
 "$cc_command" -std=c11 -Wall -Wextra -Wpedantic -Werror \
     -Isrc src/pcfx_machine.c tools/firmware-runner.c -o "$scratch/firmware-runner"
 "$cc_command" -std=c11 -Wall -Wextra -Wpedantic -Werror "$fixture_identity" \
