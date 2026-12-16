@@ -8,12 +8,15 @@
 #include <string.h>
 
 #define GUEST_BUDGET 50000U
-#define MUTATED_PALETTE UINT16_C(0x0001)
+#define NEUTRAL_PALETTE UINT16_C(0x0088)
+#define PRESSED_PALETTE UINT16_C(0x1f88)
+#define MUTATED_PALETTE UINT16_C(0x0188)
 #define EXPECTED_PALETTE_PIXEL UINT32_C(0xff000000)
-#define PRESSED_PALETTE_PIXEL UINT32_C(0xffff6d00)
-#define MUTATED_PALETTE_PIXEL UINT32_C(0xff240000)
+#define PRESSED_PALETTE_PIXEL UINT32_C(0xff1f1f1f)
+#define MUTATED_PALETTE_PIXEL UINT32_C(0xff010101)
 #define RELEASED_PCM INT16_C(-8192)
 #define PRESSED_PCM INT16_C(7680)
+#define SQUARE_WAVE_TOGGLE_FRAME 256U
 
 static unsigned test_number;
 static unsigned failures;
@@ -48,6 +51,50 @@ static bool run_scan(struct pcfx_diagnostic *diagnostic,
         diagnostic, pad_mask, 1000U);
     return state == PCFX_DIAG_GUEST_COMPLETE &&
            pcfx_diagnostic_snapshot(diagnostic, snapshot);
+}
+
+static bool valid_snapshot(const struct pcfx_diagnostic *diagnostic,
+                           struct pcfx_diag_snapshot *snapshot);
+
+static bool check_irq_ack_boundary(struct pcfx_diagnostic *diagnostic)
+{
+    struct pcfx_diag_snapshot snapshot;
+    bool irq_seen = false;
+    bool previous_irq_asserted = false;
+    uint32_t work = 0U;
+
+    if (!valid_snapshot(diagnostic, &snapshot)) {
+        return false;
+    }
+    while (work < GUEST_BUDGET) {
+        uint32_t budget = snapshot.guest_sector_bytes < 2040U ? 8U : 1U;
+        enum pcfx_diag_state state =
+            pcfx_diagnostic_advance(diagnostic, 0U, budget);
+        work += budget;
+        if (state == PCFX_DIAG_GUEST_STOPPED ||
+            state == PCFX_DIAG_NOT_READY ||
+            !valid_snapshot(diagnostic, &snapshot)) {
+            return false;
+        }
+        if (snapshot.irq_acknowledgements == 1U) {
+            return irq_seen && previous_irq_asserted &&
+                   !snapshot.irq_asserted &&
+                   snapshot.irq_cleared_by_register_ack;
+        }
+        if (snapshot.irq_acknowledgements != 0U) {
+            return false;
+        }
+        if (snapshot.irq_asserted) {
+            irq_seen = true;
+            previous_irq_asserted = true;
+        } else if (irq_seen) {
+            return false;
+        }
+        if (state == PCFX_DIAG_GUEST_COMPLETE) {
+            return false;
+        }
+    }
+    return false;
 }
 
 static bool valid_snapshot(const struct pcfx_diagnostic *diagnostic,
@@ -184,11 +231,15 @@ static void test_authored_data_and_av(void)
     uint32_t pressed_pixel = 0U;
     uint32_t released_again_pixel = 0U;
     int16_t released_sample = 0;
+    int16_t released_toggle_sample = 0;
     int16_t pressed_sample = 0;
+    int16_t pressed_toggle_sample = 0;
     int16_t released_again_sample = 0;
+    int16_t released_again_toggle_sample = 0;
     int16_t released_right_sample = 0;
     int16_t pressed_right_sample = 0;
     int16_t released_again_right_sample = 0;
+    bool irq_ack_boundary = false;
     char detail[320];
     bool passed = diagnostic != NULL;
     if (passed) {
@@ -199,10 +250,18 @@ static void test_authored_data_and_av(void)
         /* The instance must own the admitted bytes. */
         track[AUTHORED_SECTOR_SIZE + 73U] = 0U;
         passed = pcfx_diagnostic_reset(diagnostic) &&
-                 check_first_data_and_ack_boundary(diagnostic) &&
-                 run_to_completion(diagnostic) &&
+                 check_first_data_and_ack_boundary(diagnostic);
+    }
+    if (passed) {
+        irq_ack_boundary = check_irq_ack_boundary(diagnostic);
+        passed = irq_ack_boundary && run_to_completion(diagnostic) &&
                  valid_snapshot(diagnostic, &completed);
     }
+    report_test("KING mode acknowledgement deasserts IRQ line",
+                irq_ack_boundary,
+                irq_ack_boundary ? NULL
+                                 : snapshot_detail(diagnostic, detail,
+                                                   sizeof(detail)));
     if (passed) {
         passed = completed.phase == PCFX_DIAG_PHASE_COMPLETE &&
                  !completed.stopped && completed.guest_sector_bytes == 2048U &&
@@ -222,6 +281,7 @@ static void test_authored_data_and_av(void)
                      PCFX_DIAG_FIRST_DATA_DELAY &&
                  completed.completion_status == 0U &&
                  completed.completion_message == 0U && completed.req == false &&
+                 !completed.irq_asserted &&
                  completed.phase_order_count == 6U &&
                  completed.phase_order[0] == PCFX_DIAG_PHASE_IDLE &&
                  completed.phase_order[1] == PCFX_DIAG_PHASE_COMMAND &&
@@ -243,6 +303,8 @@ static void test_authored_data_and_av(void)
             released_pixel = released.xrgb8888[0];
             released_sample = released.pcm_stereo[0];
             released_right_sample = released.pcm_stereo[1];
+            released_toggle_sample =
+                released.pcm_stereo[2U * SQUARE_WAVE_TOGGLE_FRAME];
         }
         if (passed) {
             passed = run_scan(diagnostic, UINT32_C(0x001f), &pressed);
@@ -251,6 +313,8 @@ static void test_authored_data_and_av(void)
             pressed_pixel = pressed.xrgb8888[0];
             pressed_sample = pressed.pcm_stereo[0];
             pressed_right_sample = pressed.pcm_stereo[1];
+            pressed_toggle_sample =
+                pressed.pcm_stereo[2U * SQUARE_WAVE_TOGGLE_FRAME];
         }
         if (passed) {
             passed = run_scan(diagnostic, 0U, &released_again);
@@ -259,6 +323,8 @@ static void test_authored_data_and_av(void)
             released_again_pixel = released_again.xrgb8888[0];
             released_again_sample = released_again.pcm_stereo[0];
             released_again_right_sample = released_again.pcm_stereo[1];
+            released_again_toggle_sample =
+                released_again.pcm_stereo[2U * SQUARE_WAVE_TOGGLE_FRAME];
         }
     }
     if (passed) {
@@ -271,24 +337,35 @@ static void test_authored_data_and_av(void)
                  pressed.pad_high[1] == UINT16_C(0xf000) &&
                  released_again.pad_high[2] == UINT16_C(0xf000) &&
                  released_again.pad_status_acknowledgements == 3U &&
-                 released.palette_entry_zero == 0U &&
-                 pressed.palette_entry_zero == UINT16_C(0x001f) &&
-                 released_again.palette_entry_zero == 0U &&
+                 released.palette_entry_zero == NEUTRAL_PALETTE &&
+                 pressed.palette_entry_zero == PRESSED_PALETTE &&
+                 released_again.palette_entry_zero == NEUTRAL_PALETTE &&
                  released.frame_width == PCFX_DIAG_FRAME_WIDTH &&
                  released.frame_height == PCFX_DIAG_FRAME_HEIGHT &&
                  released.pixel_count ==
                      PCFX_DIAG_FRAME_WIDTH * PCFX_DIAG_FRAME_HEIGHT &&
                  released.pcm_rate == PCFX_DIAG_PCM_RATE &&
                  released.pcm_frames == PCFX_DIAG_PCM_FRAMES &&
+                 pressed.pcm_frames == PCFX_DIAG_PCM_FRAMES &&
+                 released_again.pcm_frames == PCFX_DIAG_PCM_FRAMES &&
                  released_pixel == EXPECTED_PALETTE_PIXEL &&
                  pressed_pixel == PRESSED_PALETTE_PIXEL &&
                  released_again_pixel == EXPECTED_PALETTE_PIXEL &&
+                 released.psg_frequency == UINT16_C(128) &&
+                 pressed.psg_frequency == UINT16_C(159) &&
+                 released_again.psg_frequency == UINT16_C(128) &&
+                 released.psg_waveform_first_sample == 0U &&
+                 pressed.psg_waveform_first_sample == 0U &&
+                 released_again.psg_waveform_first_sample == 0U &&
                  released_sample == RELEASED_PCM &&
                  released_right_sample == RELEASED_PCM &&
                  pressed_sample == PRESSED_PCM &&
                  pressed_right_sample == PRESSED_PCM &&
-                 released_again_sample == RELEASED_PCM &&
-                 released_again_right_sample == RELEASED_PCM;
+                 released_toggle_sample == PRESSED_PCM &&
+                 pressed_toggle_sample == RELEASED_PCM &&
+                 released_again_sample == PRESSED_PCM &&
+                 released_again_right_sample == PRESSED_PCM &&
+                 released_again_toggle_sample == RELEASED_PCM;
     }
     report_test("guest reads authored sector and drives independent pad A/V",
                 passed, passed ? NULL : snapshot_detail(diagnostic, detail,
@@ -298,14 +375,18 @@ static void test_authored_data_and_av(void)
         struct pcfx_diag_snapshot replay;
         uint32_t replay_pixel;
         int16_t replay_sample;
+        int16_t replay_toggle_sample;
         passed = pcfx_diagnostic_reset(diagnostic) &&
                  run_to_completion(diagnostic) &&
                  run_scan(diagnostic, 0U, &replay);
         replay_pixel = passed ? replay.xrgb8888[0] : 0U;
         replay_sample = passed ? replay.pcm_stereo[0] : 0;
+        replay_toggle_sample =
+            passed ? replay.pcm_stereo[2U * SQUARE_WAVE_TOGGLE_FRAME] : 0;
         passed = passed && replay.guest_sector_sum == UINT32_C(0x011d) &&
                  replay.pad_scans == 1U && replay_pixel == released_pixel &&
-                 replay_sample == released_sample;
+                 replay_sample == released_sample &&
+                 replay_toggle_sample == released_toggle_sample;
     }
     report_test("reset replays guest and output deterministically", passed,
                 passed ? NULL : snapshot_detail(diagnostic, detail,

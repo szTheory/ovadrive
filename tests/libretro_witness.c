@@ -9,10 +9,16 @@
 #include <string.h>
 
 #define EXPECTED_NEUTRAL_PIXEL UINT32_C(0xff000000)
-#define EXPECTED_PRESSED_PIXEL UINT32_C(0xffff6d00)
-#define EXPECTED_MUTATED_PIXEL UINT32_C(0xff240000)
+#define EXPECTED_MUTATED_PIXEL UINT32_C(0xff010101)
 #define EXPECTED_NEUTRAL_PCM INT16_C(-8192)
-#define EXPECTED_PRESSED_PCM INT16_C(7680)
+#define EXPECTED_HIGH_PCM INT16_C(7680)
+#define EXPECTED_AUDIO_FRAMES 800U
+#define EXPECTED_A_PIXEL UINT32_C(0xff010101)
+#define EXPECTED_B_PIXEL UINT32_C(0xff020202)
+#define EXPECTED_X_PIXEL UINT32_C(0xff040404)
+#define EXPECTED_Y_PIXEL UINT32_C(0xff080808)
+#define EXPECTED_START_PIXEL UINT32_C(0xff101010)
+#define EXPECTED_PRESSED_PIXEL UINT32_C(0xff1f1f1f)
 
 struct host_state {
     bool accept_xrgb8888;
@@ -34,6 +40,7 @@ struct host_state {
     int16_t first_right;
     int16_t last_sample_left;
     int16_t last_sample_right;
+    int16_t audio_samples[EXPECTED_AUDIO_FRAMES * 2U];
     char last_log[192];
 };
 
@@ -104,6 +111,11 @@ static void RETRO_CALLCONV host_audio_sample(int16_t left, int16_t right)
     ++host.audio_sample_calls;
     host.last_sample_left = left;
     host.last_sample_right = right;
+    if (host.audio_sample_calls <= EXPECTED_AUDIO_FRAMES) {
+        size_t frame = host.audio_sample_calls - 1U;
+        host.audio_samples[frame * 2U] = left;
+        host.audio_samples[frame * 2U + 1U] = right;
+    }
 }
 
 static size_t RETRO_CALLCONV host_audio_sample_batch(const int16_t *data,
@@ -116,6 +128,10 @@ static size_t RETRO_CALLCONV host_audio_sample_batch(const int16_t *data,
     if (data != NULL && frames != 0U) {
         host.first_left = data[0];
         host.first_right = data[1];
+        if (frames <= EXPECTED_AUDIO_FRAMES) {
+            memcpy(host.audio_samples, data,
+                   frames * 2U * sizeof(host.audio_samples[0]));
+        }
     }
     return frames;
 }
@@ -165,6 +181,29 @@ static void clear_outputs(void)
     host.first_right = 0;
     host.last_sample_left = 0;
     host.last_sample_right = 0;
+    memset(host.audio_samples, 0, sizeof(host.audio_samples));
+}
+
+static bool captured_pcm_is_square_stereo(void)
+{
+    bool found_low = false;
+    bool found_high = false;
+    size_t frame;
+
+    if (host.audio_frames != EXPECTED_AUDIO_FRAMES) {
+        return false;
+    }
+    for (frame = 0U; frame < host.audio_frames; ++frame) {
+        int16_t left = host.audio_samples[frame * 2U];
+        int16_t right = host.audio_samples[frame * 2U + 1U];
+        if (left != right ||
+            (left != EXPECTED_NEUTRAL_PCM && left != EXPECTED_HIGH_PCM)) {
+            return false;
+        }
+        found_low = found_low || left == EXPECTED_NEUTRAL_PCM;
+        found_high = found_high || left == EXPECTED_HIGH_PCM;
+    }
+    return found_low && found_high;
 }
 
 static bool load_track(const uint8_t *track, size_t size)
@@ -200,9 +239,14 @@ static bool test_system_contract_and_format_gate(uint8_t *track)
 
 static bool test_load_run_input_reset_and_audio(uint8_t *track)
 {
+    static const uint32_t button_pixels[5] = {
+        EXPECTED_A_PIXEL, EXPECTED_B_PIXEL, EXPECTED_X_PIXEL,
+        EXPECTED_Y_PIXEL, EXPECTED_START_PIXEL
+    };
     struct retro_system_av_info av_info;
     uint32_t neutral_pixel;
     int16_t neutral_pcm;
+    unsigned button;
 
     host.accept_xrgb8888 = true;
     host.input_mask = 0U;
@@ -217,7 +261,7 @@ static bool test_load_run_input_reset_and_audio(uint8_t *track)
         av_info.geometry.max_width != 32U ||
         av_info.geometry.max_height != 24U ||
         av_info.timing.sample_rate != 48000.0 ||
-        av_info.timing.fps != 1500.0) {
+        av_info.timing.fps != 60.0) {
         return false;
     }
 
@@ -228,18 +272,35 @@ static bool test_load_run_input_reset_and_audio(uint8_t *track)
         host.video_width != 32U || host.video_height != 24U ||
         host.video_pitch != 32U * sizeof(uint32_t) ||
         neutral_pixel != EXPECTED_NEUTRAL_PIXEL ||
-        host.audio_frames != 32U || neutral_pcm != EXPECTED_NEUTRAL_PCM ||
-        host.first_right != EXPECTED_NEUTRAL_PCM) {
+        host.audio_frames != EXPECTED_AUDIO_FRAMES ||
+        neutral_pcm != EXPECTED_NEUTRAL_PCM ||
+        host.first_right != EXPECTED_NEUTRAL_PCM ||
+        host.audio_samples[2U * 256U] != EXPECTED_HIGH_PCM ||
+        !captured_pcm_is_square_stereo()) {
         return false;
+    }
+
+    for (button = 0U; button < 5U; ++button) {
+        host.input_mask = UINT32_C(1) << button;
+        retro_run();
+        if (host.video_calls != button + 2U ||
+            host.audio_batch_calls != button + 2U ||
+            host.first_pixel != button_pixels[button] ||
+            host.audio_frames != EXPECTED_AUDIO_FRAMES ||
+            host.first_left != host.first_right ||
+            !captured_pcm_is_square_stereo()) {
+            return false;
+        }
     }
 
     host.input_mask = UINT32_C(0x1f);
     retro_run();
-    if (host.video_calls != 2U || host.audio_batch_calls != 2U ||
+    if (host.video_calls != 7U || host.audio_batch_calls != 7U ||
         host.first_pixel != EXPECTED_PRESSED_PIXEL ||
-        host.first_left != EXPECTED_PRESSED_PCM ||
-        host.first_right != EXPECTED_PRESSED_PCM || host.input_polls < 2U ||
-        host.input_queries < 10U) {
+        host.audio_frames != EXPECTED_AUDIO_FRAMES ||
+        host.first_left != host.first_right ||
+        !captured_pcm_is_square_stereo() || host.input_polls < 7U ||
+        host.input_queries < 35U) {
         return false;
     }
 
@@ -249,65 +310,87 @@ static bool test_load_run_input_reset_and_audio(uint8_t *track)
     retro_run();
     if (host.video_calls != 1U || host.audio_batch_calls != 1U ||
         host.first_pixel != neutral_pixel || host.first_left != neutral_pcm ||
-        host.first_right != neutral_pcm) {
+        host.first_right != neutral_pcm ||
+        host.audio_samples[2U * 256U] != EXPECTED_HIGH_PCM ||
+        !captured_pcm_is_square_stereo()) {
         return false;
     }
 
+    retro_reset();
     retro_set_audio_sample_batch(NULL);
     clear_outputs();
     retro_run();
     retro_set_audio_sample_batch(host_audio_sample_batch);
     return host.video_calls == 1U && host.audio_batch_calls == 0U &&
-           host.audio_sample_calls == 32U &&
+           host.audio_sample_calls == EXPECTED_AUDIO_FRAMES &&
            host.first_pixel == neutral_pixel &&
-           host.first_left == neutral_pcm && host.first_right == neutral_pcm &&
-           host.last_sample_left == neutral_pcm &&
-           host.last_sample_right == neutral_pcm;
+           host.first_left == EXPECTED_NEUTRAL_PCM &&
+           host.first_right == EXPECTED_NEUTRAL_PCM &&
+           host.last_sample_left == EXPECTED_HIGH_PCM &&
+           host.last_sample_right == EXPECTED_HIGH_PCM &&
+           host.audio_samples[2U * 256U] == EXPECTED_HIGH_PCM;
 }
 
 static bool test_bad_replacements_preserve_active_game(uint8_t *track)
 {
+    static const uint32_t input_sequence[3] = {
+        UINT32_C(0), UINT32_C(1), UINT32_C(2)
+    };
     uint8_t wrong_magic[AUTHORED_TRACK_SIZE];
-    unsigned frames_before;
-    unsigned audio_before;
-
-    frames_before = host.video_calls;
-    audio_before = host.audio_batch_calls;
-    if (load_track(track, AUTHORED_TRACK_SIZE - 1U)) {
-        return false;
-    }
-    if (host.last_log_level != RETRO_LOG_WARN ||
-        strstr(host.last_log, "4096-byte OVADRIVE") == NULL ||
-        strchr(host.last_log, '/') != NULL) {
-        return false;
-    }
-    retro_run();
-    if (host.video_calls != frames_before + 1U ||
-        host.audio_batch_calls != audio_before + 1U ||
-        host.first_pixel != EXPECTED_NEUTRAL_PIXEL ||
-        host.first_left != EXPECTED_NEUTRAL_PCM) {
-        return false;
-    }
+    uint32_t baseline_pixels[3];
+    int16_t baseline_audio[3][EXPECTED_AUDIO_FRAMES * 2U];
+    unsigned run;
 
     memcpy(wrong_magic, track, sizeof(wrong_magic));
     wrong_magic[0] ^= UINT8_C(1);
-    host.input_mask = UINT32_C(0x1f);
-    if (load_track(wrong_magic, sizeof(wrong_magic))) {
+    host.accept_xrgb8888 = true;
+    if (!load_track(track, AUTHORED_TRACK_SIZE)) {
         return false;
     }
-    if (host.last_log_level != RETRO_LOG_WARN ||
-        strstr(host.last_log, "4096-byte OVADRIVE") == NULL ||
-        strchr(host.last_log, '/') != NULL) {
-        return false;
+    retro_reset();
+    clear_outputs();
+    for (run = 0U; run < 3U; ++run) {
+        host.input_mask = input_sequence[run];
+        retro_run();
+        if (host.video_calls != run + 1U ||
+            host.audio_batch_calls != run + 1U ||
+            host.audio_frames != EXPECTED_AUDIO_FRAMES ||
+            !captured_pcm_is_square_stereo()) {
+            return false;
+        }
+        baseline_pixels[run] = host.first_pixel;
+        memcpy(baseline_audio[run], host.audio_samples,
+               sizeof(baseline_audio[run]));
     }
-    frames_before = host.video_calls;
-    audio_before = host.audio_batch_calls;
-    host.input_mask = 0U;
-    retro_run();
-    return host.video_calls == frames_before + 1U &&
-           host.audio_batch_calls == audio_before + 1U &&
-           host.first_pixel == EXPECTED_NEUTRAL_PIXEL &&
-           host.first_left == EXPECTED_NEUTRAL_PCM;
+
+    /* Rejections must leave the persistent guest scan and PSG phase intact. */
+    retro_reset();
+    clear_outputs();
+    for (run = 0U; run < 3U; ++run) {
+        if (run == 1U && load_track(track, AUTHORED_TRACK_SIZE - 1U)) {
+            return false;
+        }
+        if (run == 2U && load_track(wrong_magic, sizeof(wrong_magic))) {
+            return false;
+        }
+        if (run != 0U &&
+            (host.last_log_level != RETRO_LOG_WARN ||
+             strstr(host.last_log, "4096-byte OVADRIVE") == NULL ||
+             strchr(host.last_log, '/') != NULL)) {
+            return false;
+        }
+        host.input_mask = input_sequence[run];
+        retro_run();
+        if (host.video_calls != run + 1U ||
+            host.audio_batch_calls != run + 1U ||
+            host.audio_frames != EXPECTED_AUDIO_FRAMES ||
+            host.first_pixel != baseline_pixels[run] ||
+            memcmp(host.audio_samples, baseline_audio[run],
+                   sizeof(baseline_audio[run])) != 0) {
+            return false;
+        }
+    }
+    return true;
 }
 
 static bool test_mutated_track_changes_guest_output(uint8_t *track)

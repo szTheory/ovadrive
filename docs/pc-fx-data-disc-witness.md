@@ -68,11 +68,20 @@ valid only until its next advance, reset, load or destroy call. A native
 consumer must consume or copy each span before advancing again. Pad input is
 supplied for each bounded advance, while the machine's guest-work counter
 counts successful V810 instructions. Its 32-instruction first-data delay is
-guest work, not elapsed time or CPU cycles. The diagnostic returns 32 stereo
-PCM frames at 48 kHz for each completed output scan; the adapter reports a
-nominal 1,500 runs per second (`48,000 / 32`) so the advertised sample rate
-matches that deliberately small buffer. This is diagnostic scheduling, not a
-PC-FX video or guest clock claim.
+guest work, not elapsed time or CPU cycles. The diagnostic returns 800 stereo
+PCM frames at 48 kHz for each completed output scan, matching a nominal 60 Hz
+frame cadence. This is diagnostic scheduling, not a PC-FX video or guest clock
+claim.
+
+The authored guest enables the VCE backdrop through control bit 8 and writes
+palette entry 0 as `Y8/U4/V4`, with neutral chroma `U=8`, `V=8`, and luma from
+the pad mask plus the sector-integrity result. The narrow host renderer maps
+that neutral-chroma case to opaque grayscale `0xFFYYYYYY`; it does not claim
+general VCE chroma conversion. For audio, the guest writes a nonconstant square
+wave with symmetric 5-bit endpoints and chooses the PSG frequency from the pad
+value. The machine samples the waveform for each PCM frame and keeps its phase
+between output packets, so adjacent frames can be checked for continuous,
+non-constant output.
 
 ## Fixture and evidence limits
 
@@ -87,12 +96,15 @@ multi-track implementation, or stock boot path.
 
 The machine witness observes the guest command, sector byte and acknowledgement
 counts, completion marker, IRQ and handshake sequence, controller scan state,
-palette-derived pixels and PSG samples. `tests/libretro_witness.c` separately
-calls the public ABI and observes actual callback invocations, dimensions,
-stride, sample count and representative pixel and PCM values. These checks
-establish guest progress and host callbacks. They do not establish that a real
-frontend launched, displayed the frame, or played audible sound. Phase 3 owns
-those frontend-launch and human-presentation checks.
+palette-derived pixels and changing PSG samples, including the final
+deasserted IRQ line after its KING mode-register acknowledgement.
+`tests/libretro_witness.c` separately calls the public ABI and observes actual
+callback invocations, dimensions, stride, all five buttons independently,
+square-wave PCM packets, and exact output continuity against an uninterrupted
+baseline after rejected replacement loads. These checks establish guest
+progress and host callbacks. They do not establish that a real frontend
+launched, displayed the frame, or played audible sound. Phase 3 owns those
+frontend-launch and human-presentation checks.
 
 ## Focused RAINBOW follow-on
 

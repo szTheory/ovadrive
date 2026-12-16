@@ -16,6 +16,8 @@
 #define PCFX_PORT_PAD_CONTROL UINT32_C(0x0000)
 #define PCFX_PORT_PAD_LOW UINT32_C(0x0040)
 #define PCFX_PORT_PAD_HIGH UINT32_C(0x0042)
+#define PCFX_VCE_NEUTRAL_CHROMA UINT16_C(0x0088)
+#define PCFX_PSG_FREQUENCY_BASE UINT16_C(0x0080)
 #define PCFX_PAD_KOEND UINT16_C(0x0008)
 #define PCFX_PAD_INPUT_CONTROL UINT16_C(0x0007)
 #define PCFX_KING_SCSI_DATA UINT8_C(0x00)
@@ -722,11 +724,11 @@ static bool build_diagnostic_rom(struct pcfx_diagnostic *diagnostic)
         return false;
     }
 
-    /* Enable the VCE backdrop. Its palette is written after each pad scan. */
+    /* Enable the VCE backdrop. Its neutral-chroma palette is written per scan. */
     if (!rom_emit_movea(diagnostic->rom, &pc, 0U, 6U, UINT16_C(0)) ||
         !rom_emit_io(diagnostic->rom, &pc, true, 6U,
                      (uint16_t)PCFX_PORT_VCE_SELECT) ||
-        !rom_emit_movea(diagnostic->rom, &pc, 0U, 7U, UINT16_C(1)) ||
+        !rom_emit_movea(diagnostic->rom, &pc, 0U, 7U, UINT16_C(0x0100)) ||
         !rom_emit_io(diagnostic->rom, &pc, true, 7U,
                      (uint16_t)PCFX_PORT_VCE_DATA) ||
         !rom_emit_movea(diagnostic->rom, &pc, 0U, 6U, UINT16_C(1)) ||
@@ -758,6 +760,19 @@ static bool build_diagnostic_rom(struct pcfx_diagnostic *diagnostic)
                      (uint16_t)PCFX_PORT_PAD_HIGH) ||
         !rom_emit_short(diagnostic->rom, &pc,
                         encode_register_instruction(0x01U, 15U, 11U)) ||
+        !rom_emit_movea(diagnostic->rom, &pc, 11U, 12U, UINT16_C(0)) ||
+        !rom_emit_movea(diagnostic->rom, &pc, 0U, 14U,
+                        PCFX_VCE_NEUTRAL_CHROMA)) {
+        return false;
+    }
+    for (index = 0U; index < 8U; ++index) {
+        if (!rom_emit_short(diagnostic->rom, &pc,
+                            encode_register_instruction(0x01U, 11U, 11U))) {
+            return false;
+        }
+    }
+    if (!rom_emit_short(diagnostic->rom, &pc,
+                        encode_register_instruction(0x01U, 14U, 11U)) ||
         !rom_emit_movea(diagnostic->rom, &pc, 0U, 6U, UINT16_C(1)) ||
         !rom_emit_io(diagnostic->rom, &pc, true, 6U,
                      (uint16_t)PCFX_PORT_VCE_SELECT) ||
@@ -777,7 +792,9 @@ static bool build_diagnostic_rom(struct pcfx_diagnostic *diagnostic)
         !rom_emit_io(diagnostic->rom, &pc, true, 7U,
                      (uint16_t)(PCFX_PORT_PSG_BASE + 2U)) ||
         !rom_emit_movea(diagnostic->rom, &pc, 0U, 7U,
-                        UINT16_C(0x0010)) ||
+                        PCFX_PSG_FREQUENCY_BASE) ||
+        !rom_emit_short(diagnostic->rom, &pc,
+                        encode_register_instruction(0x01U, 12U, 7U)) ||
         !rom_emit_io(diagnostic->rom, &pc, true, 7U,
                      (uint16_t)(PCFX_PORT_PSG_BASE + 4U)) ||
         !rom_emit_movea(diagnostic->rom, &pc, 0U, 7U, UINT16_C(0)) ||
@@ -794,7 +811,10 @@ static bool build_diagnostic_rom(struct pcfx_diagnostic *diagnostic)
         return false;
     }
     for (index = 0U; index < 32U; ++index) {
-        if (!rom_emit_io(diagnostic->rom, &pc, true, 11U,
+        uint16_t wave_value = index < 16U ? UINT16_C(0)
+                                          : UINT16_C(0x001f);
+        if (!rom_emit_movea(diagnostic->rom, &pc, 0U, 11U, wave_value) ||
+            !rom_emit_io(diagnostic->rom, &pc, true, 11U,
                          (uint16_t)(PCFX_PORT_PSG_BASE + 12U))) {
             return false;
         }
@@ -1208,7 +1228,7 @@ static void diagnostic_write_vce(struct pcfx_diagnostic *diagnostic,
         diagnostic->vce_palette_offset = value & UINT16_C(0x01ff);
         break;
     case 2U:
-        diagnostic->vce_palette[offset] = value & UINT16_C(0x01ff);
+        diagnostic->vce_palette[offset] = value;
         diagnostic->palette_entry_zero = diagnostic->vce_palette[0];
         diagnostic->vce_palette_offset =
             (uint16_t)((offset + 1U) & UINT16_C(0x01ff));
@@ -1371,42 +1391,42 @@ static void diagnostic_tick(struct pcfx_diagnostic *diagnostic)
     }
 }
 
-static uint32_t diagnostic_xrgb(uint16_t color)
-{
-    uint32_t red = ((uint32_t)color & UINT32_C(0x7)) * UINT32_C(255) /
-                   UINT32_C(7);
-    uint32_t green = (((uint32_t)color >> 3) & UINT32_C(0x7)) *
-                     UINT32_C(255) / UINT32_C(7);
-    uint32_t blue = (((uint32_t)color >> 6) & UINT32_C(0x7)) *
-                    UINT32_C(255) / UINT32_C(7);
-    return UINT32_C(0xff000000) | (red << 16) | (green << 8) | blue;
-}
-
 static void diagnostic_render(struct pcfx_diagnostic *diagnostic)
 {
     size_t index;
     uint16_t color = 0U;
     uint32_t pixel;
-    int32_t sample = 0;
-    if ((diagnostic->vce_picture_mode & UINT16_C(0x0001)) != 0U) {
+    bool audio_enabled =
+        (diagnostic->psg_control & UINT8_C(0x80)) != 0U;
+    uint32_t volume = diagnostic->psg_control & UINT8_C(0x1f);
+    if ((diagnostic->vce_picture_mode & UINT16_C(0x7f00)) != 0U) {
         color = diagnostic->palette_entry_zero;
     }
-    pixel = diagnostic_xrgb(color);
+    pixel = UINT32_C(0xff000000);
+    if ((color & UINT16_C(0x00ff)) == PCFX_VCE_NEUTRAL_CHROMA) {
+        uint32_t luma = (uint32_t)(color >> 8);
+        pixel |= (luma << 16) | (luma << 8) | luma;
+    }
     for (index = 0U; index <
                       PCFX_DIAG_FRAME_WIDTH * PCFX_DIAG_FRAME_HEIGHT;
          ++index) {
         diagnostic->frame[index] = pixel;
     }
-    if ((diagnostic->psg_control & UINT8_C(0x80)) != 0U) {
-        uint8_t wave_index = (uint8_t)((diagnostic->psg_phase >> 11) & 31U);
-        uint8_t wave_sample = diagnostic->psg_waveform[wave_index] & 31U;
-        uint32_t volume = diagnostic->psg_control & UINT8_C(0x1f);
-        sample = ((int32_t)wave_sample - 16) * (int32_t)volume * 512 / 31;
-    }
     for (index = 0U; index < PCFX_DIAG_PCM_FRAMES; ++index) {
+        int32_t sample = 0;
+        if (audio_enabled) {
+            uint8_t wave_index =
+                (uint8_t)((diagnostic->psg_phase >> 11) & 31U);
+            uint8_t wave_sample =
+                diagnostic->psg_waveform[wave_index] & UINT8_C(0x1f);
+            sample = ((int32_t)wave_sample - 16) * (int32_t)volume * 512 /
+                     31;
+        }
         diagnostic->pcm[index * 2U] = (int16_t)sample;
         diagnostic->pcm[index * 2U + 1U] = (int16_t)sample;
-        diagnostic->psg_phase += diagnostic->psg_frequency;
+        if (audio_enabled) {
+            diagnostic->psg_phase += diagnostic->psg_frequency;
+        }
     }
 }
 

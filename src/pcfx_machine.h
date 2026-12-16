@@ -16,7 +16,7 @@
 #define PCFX_DIAG_FRAME_WIDTH 32U
 #define PCFX_DIAG_FRAME_HEIGHT 24U
 #define PCFX_DIAG_PCM_RATE 48000U
-#define PCFX_DIAG_PCM_FRAMES 32U
+#define PCFX_DIAG_PCM_FRAMES 800U
 
 enum pcfx_fault_cause {
     PCFX_FAULT_NONE = 0,
@@ -135,6 +135,7 @@ struct pcfx_diag_snapshot {
     uint16_t pad_low[3];
     uint16_t pad_high[3];
     uint32_t pad_status_acknowledgements;
+    /* VCE entry 0 in Y8/U4/V4 register order. */
     uint16_t palette_entry_zero;
     uint16_t psg_frequency;
     uint8_t psg_control;
