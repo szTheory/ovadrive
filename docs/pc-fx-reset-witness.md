@@ -61,6 +61,48 @@ the script; no package installation is required. See the [GitHub-hosted runner
 image inventory](https://github.com/actions/runner-images) for the current
 Ubuntu toolchain list.
 
+## Firmware admission and bounded runner
+
+Build the POSIX maintainer runner from the checkout root. The runner uses
+the same portable C machine as the authored witnesses and libretro.
+
+```sh
+cc -std=c11 -O2 -Wall -Wextra -Wpedantic -Werror -Isrc \
+    src/pcfx_machine.c tools/firmware-runner.c -o /path/to/local/firmware-runner
+```
+
+After separately authorizing the exact lawful local input, qualify it with
+`firmware-runner --qualify "$firmware_path"`. This opens a regular file,
+validates the 1 MiB size and SHA-256, and exits before guest reset. The
+expected digest is
+`4b44ccf5d84cc83daa2e6a2bee00fdafa14eb58bdf5859e96d8861a891675417`.
+[Mednafen PC-FX firmware documentation](https://mednafen.github.io/documentation/pcfx.html#Section_firmware_bios)
+
+For an authorized guest run, use
+`firmware-runner --run "$firmware_path" ATTEMPTS MILLISECONDS NEXT_PC RAM_ADDRESS EXPECTED_WORD`.
+Each run revalidates the exact buffer passed to the machine, clears guest
+state at cold reset, and starts without device callbacks. Numbers accept
+decimal or `0x` hexadecimal. Supply 1 to 10,000,000 instruction attempts
+and 1 to 5,000 milliseconds. Use an even next PC and a word-aligned RAM
+address. After each successful step, the runner checks the new PC. At its
+first match, it compares the requested RAM word, including an expected zero.
+
+The runner emits a single path-free terminal record. Exit status 0 means
+qualified or reached, 1 means admission refused, 2 means the PC matched
+with the wrong RAM word, 3 means the guest stopped, 4 means a budget
+expired, and 5 means a host error or invalid invocation. A first guest
+stop includes its cause, PC and relevant address. The monotonic runtime
+budget includes reset and is checked before each step. A separate
+10-second process watchdog also covers admission and output. It exits with
+status 4 if the invocation stalls, which can leave no terminal record.
+
+`tools/check.sh` generates an original 1 MiB fixture and runs the same
+admission and execution code with an independently calculated fixture
+digest in a test build. It verifies that the default build rejects the
+fixture and that the test build rejects a one-byte modification. The test
+build also demonstrates reproducible results across cold resets and
+distinguishes wrong RAM, a first guest stop, and attempt exhaustion.
+
 ## Local firmware checkpoints
 
 Both checkpoints are **pending**. The source-only gate does not read firmware,

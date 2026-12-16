@@ -42,6 +42,16 @@ fi
     -o "$scratch/libretro-witness"
 "$scratch/libretro-witness"
 
+# Independently computed SHA-256 of the 1 MiB image in tests/firmware_runner.sh.
+fixture_identity='-DOVADRIVE_TEST_FIRMWARE_SHA256="a81e16e1f5aae3a427bb94c25a3c1b5abf79b31b289b2b07e65bd69e164f795d"'
+"$cc_command" -std=c11 -Wall -Wextra -Wpedantic -Werror \
+    -Isrc src/pcfx_machine.c tools/firmware-runner.c -o "$scratch/firmware-runner"
+"$cc_command" -std=c11 -Wall -Wextra -Wpedantic -Werror "$fixture_identity" \
+    -Isrc src/pcfx_machine.c tools/firmware-runner.c -o "$scratch/authored-runner"
+mkdir "$scratch/firmware-controls" "$scratch/firmware-controls-sanitized"
+sh tests/firmware_runner.sh "$scratch/firmware-runner" "$scratch/authored-runner" \
+    "$scratch/firmware-controls"
+
 if ! "$clang_command" --analyze -std=c11 -Wall -Wextra -Wpedantic -Werror \
     -Xanalyzer -analyzer-output=plist -Isrc src/pcfx_machine.c \
     -o "$scratch/pcfx-machine.plist" >"$scratch/analyzer.log" 2>&1; then
@@ -81,6 +91,14 @@ if ! "$clang_command" --analyze -std=c11 -Wall -Wextra -Wpedantic -Werror \
     exit 1
 fi
 
+if ! "$clang_command" --analyze -std=c11 -Wall -Wextra -Wpedantic -Werror \
+    -Xanalyzer -analyzer-werror -Xanalyzer -analyzer-output=plist -Isrc \
+    tools/firmware-runner.c -o "$scratch/firmware-runner.plist" \
+    >>"$scratch/analyzer.log" 2>&1; then
+    cat "$scratch/analyzer.log" >&2
+    exit 1
+fi
+
 "$clang_command" -std=c11 -Wall -Wextra -Wpedantic -Werror \
     -fsanitize=address,undefined -fno-sanitize-recover=all \
     -fno-omit-frame-pointer -Isrc src/pcfx_machine.c tests/reset_witness.c \
@@ -115,4 +133,11 @@ if ! ASAN_OPTIONS=detect_leaks=0:halt_on_error=1 \
     cat "$scratch/libretro-sanitized.tap" >&2
     exit 1
 fi
+"$clang_command" -std=c11 -Wall -Wextra -Wpedantic -Werror "$fixture_identity" \
+    -fsanitize=address,undefined -fno-sanitize-recover=all \
+    -fno-omit-frame-pointer -Isrc src/pcfx_machine.c tools/firmware-runner.c \
+    -o "$scratch/authored-runner-sanitized"
+ASAN_OPTIONS=detect_leaks=0:halt_on_error=1 UBSAN_OPTIONS=halt_on_error=1 \
+    sh tests/firmware_runner.sh "$scratch/firmware-runner" \
+    "$scratch/authored-runner-sanitized" "$scratch/firmware-controls-sanitized"
 printf '%s\n' '# clang-static-analysis=passed asan-ubsan=passed'
