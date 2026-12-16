@@ -1,8 +1,105 @@
 #include "pcfx_machine.h"
 
+#include <stdlib.h>
 #include <string.h>
 
 #define PCFX_RAM_BASE UINT32_C(0x00000000)
+#define PCFX_DIAG_ROM_ENTRY UINT32_C(0xfffffff0)
+#define PCFX_DIAG_ROM_CODE UINT32_C(0xfff01000)
+#define PCFX_DIAG_MARKER_ADDRESS UINT32_C(0x00008000)
+#define PCFX_DIAG_MARKER UINT32_C(0x50465821)
+#define PCFX_PORT_KING_SELECT UINT32_C(0x0600)
+#define PCFX_PORT_KING_DATA UINT32_C(0x0604)
+#define PCFX_PORT_VCE_SELECT UINT32_C(0x0300)
+#define PCFX_PORT_VCE_DATA UINT32_C(0x0304)
+#define PCFX_PORT_PSG_BASE UINT32_C(0x0100)
+#define PCFX_PORT_PAD_CONTROL UINT32_C(0x0000)
+#define PCFX_PORT_PAD_LOW UINT32_C(0x0040)
+#define PCFX_PORT_PAD_HIGH UINT32_C(0x0042)
+#define PCFX_PAD_KOEND UINT16_C(0x0008)
+#define PCFX_PAD_INPUT_CONTROL UINT16_C(0x0007)
+#define PCFX_KING_SCSI_DATA UINT8_C(0x00)
+#define PCFX_KING_SCSI_INITIATE UINT8_C(0x01)
+#define PCFX_KING_SCSI_MODE UINT8_C(0x02)
+#define PCFX_KING_SCSI_STATUS UINT8_C(0x05)
+#define PCFX_KING_ACK UINT8_C(0x10)
+#define PCFX_KING_SELECT UINT8_C(0x04)
+#define PCFX_DIAG_PAD_SCAN_DELAY 4U
+
+struct pcfx_diagnostic {
+    struct pcfx_machine machine;
+    uint8_t *rom;
+    uint8_t track[PCFX_DIAG_TRACK_SIZE];
+    bool track_loaded;
+    enum pcfx_diag_guest guest;
+    enum pcfx_diag_phase phase;
+    enum pcfx_diag_fault diagnostic_fault;
+    uint64_t guest_work;
+    uint32_t data_delay_remaining;
+    uint64_t command_accepted_guest_work;
+    uint64_t first_data_guest_work;
+    uint8_t king_selected;
+    uint8_t king_data;
+    uint8_t king_control;
+    uint8_t king_mode;
+    uint8_t command_bytes[6];
+    uint8_t command_byte_count;
+    uint8_t completion_status;
+    uint8_t completion_message;
+    bool req;
+    bool ack;
+    bool ack_pending;
+    bool read_pending;
+    bool command_write_pending;
+    uint8_t pending_bus_byte;
+    uint32_t guest_sector_bytes;
+    uint32_t acknowledged_sector_bytes;
+    uint32_t irq_assertions;
+    uint32_t irq_acknowledgements;
+    bool irq_asserted;
+    bool irq_clear_during_data;
+    bool irq_asserted_for_status;
+    bool irq_cleared_by_register_ack;
+    uint32_t request_assertions;
+    uint32_t acknowledge_rises;
+    uint32_t acknowledge_falls;
+    uint32_t invalid_handshakes;
+    enum pcfx_diag_phase phase_order[6];
+    uint8_t phase_order_count;
+    uint16_t vce_select;
+    uint16_t vce_palette[512];
+    uint16_t vce_palette_offset;
+    uint16_t vce_picture_mode;
+    uint16_t palette_entry_zero;
+    uint8_t psg_select;
+    uint8_t psg_register[10];
+    uint8_t psg_waveform[32];
+    uint8_t psg_wave_index;
+    uint8_t psg_waveform_first_sample;
+    uint16_t psg_frequency;
+    uint32_t psg_phase;
+    uint8_t psg_control;
+    uint8_t psg_channel_balance;
+    uint8_t psg_master_balance;
+    uint32_t pad_live;
+    uint16_t pad_control;
+    uint16_t pad_latched_low;
+    uint16_t pad_latched_high;
+    uint32_t pad_scans;
+    uint16_t pad_low[3];
+    uint16_t pad_high[3];
+    bool pad_scanning;
+    bool pad_complete;
+    bool pad_status_acknowledged;
+    bool pad_read_low;
+    bool pad_read_high;
+    uint32_t pad_status_acknowledgements;
+    uint32_t pad_work_remaining;
+    uint32_t last_video_scan;
+    uint32_t last_audio_scan;
+    uint32_t frame[PCFX_DIAG_FRAME_WIDTH * PCFX_DIAG_FRAME_HEIGHT];
+    int16_t pcm[PCFX_DIAG_PCM_FRAMES * 2U];
+};
 
 static bool span_fits(uint32_t address,
                       size_t width,
@@ -87,6 +184,22 @@ static uint32_t sign_extend_26(uint32_t displacement)
                : displacement;
 }
 
+static uint32_t sign_extend_5(uint32_t immediate)
+{
+    immediate &= UINT32_C(0x1f);
+    return (immediate & UINT32_C(0x10)) != 0U
+               ? immediate | UINT32_C(0xffffffe0)
+               : immediate;
+}
+
+static uint32_t sign_extend_10(uint32_t displacement)
+{
+    displacement &= UINT32_C(0x3ff);
+    return (displacement & UINT32_C(0x200)) != 0U
+               ? displacement | UINT32_C(0xfffffc00)
+               : displacement;
+}
+
 static uint32_t read_register(const struct pcfx_machine *machine,
                               unsigned index)
 {
@@ -116,6 +229,56 @@ static enum pcfx_step_result stop_at(struct pcfx_machine *machine,
         machine->stop.address = address;
     }
     return PCFX_STEP_STOPPED;
+}
+
+static void set_add_flags(struct pcfx_machine *machine,
+                          uint32_t left,
+                          uint32_t right,
+                          uint32_t result)
+{
+    machine->flag_cy = result < left;
+    machine->flag_ov = ((~(left ^ right) & (left ^ result)) &
+                        UINT32_C(0x80000000)) != 0U;
+    machine->flag_sign = (result & UINT32_C(0x80000000)) != 0U;
+    machine->flag_zero = result == 0U;
+}
+
+static void set_sub_flags(struct pcfx_machine *machine,
+                          uint32_t left,
+                          uint32_t right,
+                          uint32_t result)
+{
+    machine->flag_cy = left < right;
+    machine->flag_ov = (((left ^ right) & (left ^ result)) &
+                        UINT32_C(0x80000000)) != 0U;
+    machine->flag_sign = (result & UINT32_C(0x80000000)) != 0U;
+    machine->flag_zero = result == 0U;
+}
+
+static bool branch_condition(const struct pcfx_machine *machine,
+                             unsigned condition)
+{
+    switch (condition & 15U) {
+    case 0U: return machine->flag_ov;
+    case 1U: return machine->flag_cy;
+    case 2U: return machine->flag_zero;
+    case 3U: return machine->flag_cy || machine->flag_zero;
+    case 4U: return machine->flag_sign;
+    case 5U: return true;
+    case 6U: return machine->flag_sign != machine->flag_ov;
+    case 7U: return machine->flag_zero ||
+                    machine->flag_sign != machine->flag_ov;
+    case 8U: return !machine->flag_ov;
+    case 9U: return !machine->flag_cy;
+    case 10U: return !machine->flag_zero;
+    case 11U: return !machine->flag_cy && !machine->flag_zero;
+    case 12U: return !machine->flag_sign;
+    case 13U: return false;
+    case 14U: return machine->flag_sign == machine->flag_ov;
+    case 15U: return !machine->flag_zero &&
+                     machine->flag_sign == machine->flag_ov;
+    }
+    return false;
 }
 
 bool pcfx_machine_reset(struct pcfx_machine *machine,
@@ -158,10 +321,11 @@ enum pcfx_step_result pcfx_machine_step(struct pcfx_machine *machine)
                        true, instruction_pc);
     }
     first = (uint16_t)first_value;
+    machine->current_instruction = first;
     opcode = (unsigned)(first >> 10);
     reg1 = (unsigned)(first & UINT16_C(0x001f));
     reg2 = (unsigned)((first >> 5) & UINT16_C(0x001f));
-    extended = opcode >= 0x28U;
+    extended = opcode >= 0x28U || opcode == 0x1aU || opcode == 0x1eU;
     if (extended) {
         if (instruction_pc > UINT32_MAX - 2U ||
             !span_is_mapped(machine, instruction_pc, 4U) ||
@@ -175,6 +339,19 @@ enum pcfx_step_result pcfx_machine_step(struct pcfx_machine *machine)
     }
 
     next_pc = instruction_pc + (extended ? 4U : 2U);
+    if ((first >> 13) == 4U &&
+        (((first >> 9) & UINT16_C(0x000f)) == 2U ||
+         ((first >> 9) & UINT16_C(0x000f)) == 10U)) {
+        unsigned condition = (unsigned)((first >> 9) & UINT16_C(0x000f));
+        uint32_t displacement =
+            sign_extend_10((uint32_t)(first & UINT16_C(0x01ff)) << 1);
+        if (branch_condition(machine, condition)) {
+            next_pc = instruction_pc + displacement;
+        }
+        machine->pc = next_pc;
+        machine->gpr[0] = 0U;
+        return PCFX_STEP_OK;
+    }
     switch (opcode) {
     case 0x2aU: {
         uint32_t displacement =
@@ -189,6 +366,34 @@ enum pcfx_step_result pcfx_machine_step(struct pcfx_machine *machine)
                        read_register(machine, reg1) +
                            ((uint32_t)second << 16));
         break;
+    case 0x01U: {
+        uint32_t left = read_register(machine, reg2);
+        uint32_t right = read_register(machine, reg1);
+        uint32_t result = left + right;
+        write_register(machine, reg2, result);
+        set_add_flags(machine, left, right, result);
+        break;
+    }
+    case 0x03U: {
+        uint32_t left = read_register(machine, reg2);
+        uint32_t right = read_register(machine, reg1);
+        set_sub_flags(machine, left, right, left - right);
+        break;
+    }
+    case 0x11U: {
+        uint32_t left = read_register(machine, reg2);
+        uint32_t right = sign_extend_5(reg1);
+        uint32_t result = left + right;
+        write_register(machine, reg2, result);
+        set_add_flags(machine, left, right, result);
+        break;
+    }
+    case 0x13U: {
+        uint32_t left = read_register(machine, reg2);
+        uint32_t right = sign_extend_5(reg1);
+        set_sub_flags(machine, left, right, left - right);
+        break;
+    }
     case 0x28U:
         write_register(machine, reg2,
                        read_register(machine, reg1) +
@@ -201,6 +406,31 @@ enum pcfx_step_result pcfx_machine_step(struct pcfx_machine *machine)
         if (!write_ram_word(machine, address, read_register(machine, reg2))) {
             return stop_at(machine, PCFX_FAULT_UNMAPPED_STORE,
                            instruction_pc, true, address);
+        }
+        break;
+    }
+    case 0x1aU: {
+        uint32_t port = read_register(machine, reg1) +
+                        sign_extend_16(second);
+        uint16_t value = 0U;
+        if (machine->io_read16 == NULL || machine->io_context == NULL ||
+            (port & 1U) != 0U ||
+            !machine->io_read16(machine->io_context, port, &value)) {
+            return stop_at(machine, PCFX_FAULT_UNSUPPORTED_OPCODE,
+                           instruction_pc, true, port);
+        }
+        write_register(machine, reg2, (uint32_t)value);
+        break;
+    }
+    case 0x1eU: {
+        uint32_t port = read_register(machine, reg1) +
+                        sign_extend_16(second);
+        if (machine->io_write16 == NULL || machine->io_context == NULL ||
+            (port & 1U) != 0U ||
+            !machine->io_write16(machine->io_context, port,
+                                 (uint16_t)read_register(machine, reg2))) {
+            return stop_at(machine, PCFX_FAULT_UNSUPPORTED_OPCODE,
+                           instruction_pc, true, port);
         }
         break;
     }
@@ -220,4 +450,1179 @@ bool pcfx_machine_read_ram_word(const struct pcfx_machine *machine,
     return machine != NULL && value != NULL &&
            span_fits(address, 4U, PCFX_RAM_BASE, PCFX_RAM_SIZE) &&
            read_bus(machine, address, 4U, value);
+}
+
+static bool rom_write_halfword(uint8_t *rom,
+                               uint32_t address,
+                               uint16_t value)
+{
+    size_t offset;
+    if (rom == NULL || address < PCFX_ROM_BASE ||
+        (uint32_t)(address - PCFX_ROM_BASE) > PCFX_ROM_SIZE - 2U) {
+        return false;
+    }
+    offset = (size_t)(address - PCFX_ROM_BASE);
+    rom[offset] = (uint8_t)(value & UINT16_C(0x00ff));
+    rom[offset + 1U] = (uint8_t)(value >> 8);
+    return true;
+}
+
+static uint16_t encode_register_instruction(unsigned opcode,
+                                            unsigned source,
+                                            unsigned destination)
+{
+    return (uint16_t)((uint16_t)(opcode << 10) |
+                      (uint16_t)((destination & 31U) << 5) |
+                      (uint16_t)(source & 31U));
+}
+
+static bool rom_emit_instruction(uint8_t *rom,
+                                 uint32_t *pc,
+                                 uint16_t first,
+                                 uint16_t second)
+{
+    uint32_t current;
+    if (pc == NULL || *pc > UINT32_MAX - 3U) {
+        return false;
+    }
+    current = *pc;
+    if (!rom_write_halfword(rom, current, first) ||
+        !rom_write_halfword(rom, current + 2U, second)) {
+        return false;
+    }
+    *pc = current + 4U;
+    return true;
+}
+
+static bool rom_emit_short(uint8_t *rom, uint32_t *pc, uint16_t instruction)
+{
+    uint32_t current;
+    if (pc == NULL || *pc > UINT32_MAX - 1U) {
+        return false;
+    }
+    current = *pc;
+    if (!rom_write_halfword(rom, current, instruction)) {
+        return false;
+    }
+    *pc = current + 2U;
+    return true;
+}
+
+static bool rom_emit_movea(uint8_t *rom,
+                           uint32_t *pc,
+                           unsigned base,
+                           unsigned destination,
+                           uint16_t immediate)
+{
+    return rom_emit_instruction(
+        rom, pc, encode_register_instruction(0x28U, base, destination),
+        immediate);
+}
+
+static bool rom_emit_io(uint8_t *rom,
+                        uint32_t *pc,
+                        bool output,
+                        unsigned reg,
+                        uint16_t port)
+{
+    return rom_emit_instruction(
+        rom, pc, encode_register_instruction(output ? 0x1eU : 0x1aU,
+                                             0U, reg),
+        port);
+}
+
+static bool rom_emit_branch(uint8_t *rom,
+                            uint32_t *pc,
+                            unsigned condition,
+                            uint32_t target)
+{
+    uint32_t displacement;
+    uint16_t instruction;
+    if (pc == NULL) {
+        return false;
+    }
+    displacement = target - *pc;
+    if ((displacement & 1U) != 0U ||
+        (displacement > UINT32_C(510) &&
+         displacement < UINT32_MAX - UINT32_C(511))) {
+        return false;
+    }
+    instruction = (uint16_t)(UINT16_C(0x8000) |
+                             (uint16_t)((condition & 15U) << 9) |
+                             (uint16_t)((displacement >> 1) & 0x01ffU));
+    return rom_emit_short(rom, pc, instruction);
+}
+
+static bool rom_emit_jr(uint8_t *rom,
+                        uint32_t *pc,
+                        uint32_t displacement)
+{
+    uint16_t first = (uint16_t)(UINT16_C(0xa800) |
+                                (uint16_t)((displacement >> 16) &
+                                           UINT32_C(0x03ff)));
+    uint16_t second = (uint16_t)(displacement & UINT32_C(0x0000ffff));
+    return rom_emit_instruction(rom, pc, first, second);
+}
+
+static bool rom_emit_king_select(uint8_t *rom,
+                                 uint32_t *pc,
+                                 unsigned register_index,
+                                 unsigned value_register)
+{
+    return rom_emit_movea(rom, pc, 0U, value_register,
+                          (uint16_t)register_index) &&
+           rom_emit_io(rom, pc, true, value_register,
+                       (uint16_t)PCFX_PORT_KING_SELECT);
+}
+
+static bool rom_emit_king_data_write(uint8_t *rom,
+                                     uint32_t *pc,
+                                     unsigned value_register)
+{
+    return rom_emit_io(rom, pc, true, value_register,
+                       (uint16_t)PCFX_PORT_KING_DATA);
+}
+
+static bool build_diagnostic_rom(struct pcfx_diagnostic *diagnostic)
+{
+    static const uint8_t read_command[6] = {
+        UINT8_C(0x08), UINT8_C(0x00), UINT8_C(0x00),
+        UINT8_C(0x01), UINT8_C(0x01), UINT8_C(0x00)
+    };
+    uint8_t command[6];
+    uint32_t pc = PCFX_DIAG_ROM_CODE;
+    uint32_t data_loop;
+    uint32_t scan_loop;
+    uint32_t status_poll;
+    uint32_t sum_good;
+    unsigned index;
+    if (diagnostic == NULL || diagnostic->rom == NULL) {
+        return false;
+    }
+    /* The reset vector jumps to the in-tree authored program at 0xfff01000. */
+    {
+        uint32_t reset_pc = PCFX_DIAG_ROM_ENTRY;
+        if (!rom_emit_jr(diagnostic->rom, &reset_pc,
+                         PCFX_DIAG_ROM_CODE - PCFX_DIAG_ROM_ENTRY)) {
+            return false;
+        }
+    }
+    memcpy(command, read_command, sizeof(command));
+    if (diagnostic->guest == PCFX_DIAG_GUEST_BAD_COMMAND) {
+        command[0] = UINT8_C(0xff);
+    }
+
+    if (!rom_emit_movea(diagnostic->rom, &pc, 0U, 8U,
+                        (uint16_t)(PCFX_KING_ACK | PCFX_KING_SELECT)) ||
+        !rom_emit_movea(diagnostic->rom, &pc, 0U, 9U, PCFX_KING_SELECT) ||
+        !rom_emit_king_select(diagnostic->rom, &pc, 1U, 6U) ||
+        !rom_emit_movea(diagnostic->rom, &pc, 0U, 7U,
+                        UINT16_C(0x0084)) ||
+        !rom_emit_king_data_write(diagnostic->rom, &pc, 7U)) {
+        return false;
+    }
+    for (index = 0U; index < 6U; ++index) {
+        if (!rom_emit_king_select(diagnostic->rom, &pc, 0U, 6U) ||
+            !rom_emit_movea(diagnostic->rom, &pc, 0U, 10U,
+                            command[index]) ||
+            !rom_emit_king_data_write(diagnostic->rom, &pc, 10U) ||
+            !rom_emit_king_select(diagnostic->rom, &pc, 1U, 6U) ||
+            !rom_emit_king_data_write(diagnostic->rom, &pc, 8U) ||
+            !rom_emit_king_data_write(diagnostic->rom, &pc, 9U)) {
+            return false;
+        }
+    }
+    for (index = 0U; index < PCFX_DIAG_FIRST_DATA_DELAY; ++index) {
+        if (!rom_emit_short(diagnostic->rom, &pc,
+                            encode_register_instruction(0x01U, 0U, 0U))) {
+            return false;
+        }
+    }
+    if (!rom_emit_movea(diagnostic->rom, &pc, 0U, 2U,
+                        (uint16_t)PCFX_DIAG_SECTOR_SIZE) ||
+        !rom_emit_movea(diagnostic->rom, &pc, 0U, 3U, UINT16_C(0)) ||
+        !rom_emit_movea(diagnostic->rom, &pc, 0U, 6U, UINT16_C(0))) {
+        return false;
+    }
+    data_loop = pc;
+    if (!rom_emit_king_select(diagnostic->rom, &pc, 0U, 6U) ||
+        !rom_emit_io(diagnostic->rom, &pc, false, 10U,
+                     (uint16_t)PCFX_PORT_KING_DATA) ||
+        !rom_emit_king_select(diagnostic->rom, &pc, 1U, 6U) ||
+        !rom_emit_movea(diagnostic->rom, &pc, 0U, 7U,
+                        (uint16_t)(PCFX_KING_ACK | PCFX_KING_SELECT)) ||
+        !rom_emit_king_data_write(diagnostic->rom, &pc, 7U) ||
+        !rom_emit_movea(diagnostic->rom, &pc, 0U, 7U,
+                        (uint16_t)PCFX_KING_SELECT) ||
+        !rom_emit_king_data_write(diagnostic->rom, &pc, 7U) ||
+        !rom_emit_short(diagnostic->rom, &pc,
+                        encode_register_instruction(0x01U, 10U, 3U)) ||
+        !rom_emit_short(diagnostic->rom, &pc,
+                        (uint16_t)((0x11U << 10) | (2U << 5) | 31U)) ||
+        !rom_emit_short(diagnostic->rom, &pc,
+                        encode_register_instruction(0x03U, 0U, 2U)) ||
+        !rom_emit_branch(diagnostic->rom, &pc, 10U, data_loop)) {
+        return false;
+    }
+
+    /* KING register 2's mode edge acknowledges the phase-mismatch IRQ. */
+    if (!rom_emit_king_select(diagnostic->rom, &pc, 2U, 6U) ||
+        !rom_emit_movea(diagnostic->rom, &pc, 0U, 7U, UINT16_C(2)) ||
+        !rom_emit_king_data_write(diagnostic->rom, &pc, 7U) ||
+        !rom_emit_movea(diagnostic->rom, &pc, 0U, 7U, UINT16_C(0)) ||
+        !rom_emit_king_data_write(diagnostic->rom, &pc, 7U) ||
+        !rom_emit_king_select(diagnostic->rom, &pc, 0U, 6U) ||
+        !rom_emit_io(diagnostic->rom, &pc, false, 10U,
+                     (uint16_t)PCFX_PORT_KING_DATA) ||
+        !rom_emit_king_select(diagnostic->rom, &pc, 1U, 6U) ||
+        !rom_emit_movea(diagnostic->rom, &pc, 0U, 7U,
+                        (uint16_t)(PCFX_KING_ACK | PCFX_KING_SELECT)) ||
+        !rom_emit_king_data_write(diagnostic->rom, &pc, 7U) ||
+        !rom_emit_movea(diagnostic->rom, &pc, 0U, 7U,
+                        (uint16_t)PCFX_KING_SELECT) ||
+        !rom_emit_king_data_write(diagnostic->rom, &pc, 7U) ||
+        !rom_emit_king_select(diagnostic->rom, &pc, 0U, 6U) ||
+        !rom_emit_io(diagnostic->rom, &pc, false, 10U,
+                     (uint16_t)PCFX_PORT_KING_DATA) ||
+        !rom_emit_king_select(diagnostic->rom, &pc, 1U, 6U) ||
+        !rom_emit_movea(diagnostic->rom, &pc, 0U, 7U,
+                        (uint16_t)(PCFX_KING_ACK | PCFX_KING_SELECT)) ||
+        !rom_emit_king_data_write(diagnostic->rom, &pc, 7U) ||
+        !rom_emit_movea(diagnostic->rom, &pc, 0U, 7U,
+                        (uint16_t)PCFX_KING_SELECT) ||
+        !rom_emit_king_data_write(diagnostic->rom, &pc, 7U)) {
+        return false;
+    }
+    if (!rom_emit_movea(diagnostic->rom, &pc, 0U, 14U,
+                        UINT16_C(0x011d)) ||
+        !rom_emit_short(diagnostic->rom, &pc,
+                        encode_register_instruction(0x03U, 14U, 3U))) {
+        return false;
+    }
+    {
+        sum_good = pc + 10U;
+        if (!rom_emit_branch(diagnostic->rom, &pc, 2U, sum_good) ||
+            !rom_emit_movea(diagnostic->rom, &pc, 0U, 15U, UINT16_C(1)) ||
+            !rom_emit_jr(diagnostic->rom, &pc, UINT32_C(8)) ||
+            !rom_emit_movea(diagnostic->rom, &pc, 0U, 15U, UINT16_C(0))) {
+            return false;
+        }
+    }
+
+    if (!rom_emit_instruction(diagnostic->rom, &pc,
+                              encode_register_instruction(0x2fU, 0U, 16U),
+                              UINT16_C(0x5046)) ||
+        !rom_emit_movea(diagnostic->rom, &pc, 16U, 16U,
+                        UINT16_C(0x5821)) ||
+        !rom_emit_movea(diagnostic->rom, &pc, 0U, 1U,
+                        UINT16_C(0x4000)) ||
+        !rom_emit_instruction(diagnostic->rom, &pc,
+                              encode_register_instruction(0x37U, 1U, 16U),
+                              UINT16_C(0x4000))) {
+        return false;
+    }
+
+    /* Enable the VCE backdrop. Its palette is written after each pad scan. */
+    if (!rom_emit_movea(diagnostic->rom, &pc, 0U, 6U, UINT16_C(0)) ||
+        !rom_emit_io(diagnostic->rom, &pc, true, 6U,
+                     (uint16_t)PCFX_PORT_VCE_SELECT) ||
+        !rom_emit_movea(diagnostic->rom, &pc, 0U, 7U, UINT16_C(1)) ||
+        !rom_emit_io(diagnostic->rom, &pc, true, 7U,
+                     (uint16_t)PCFX_PORT_VCE_DATA) ||
+        !rom_emit_movea(diagnostic->rom, &pc, 0U, 6U, UINT16_C(1)) ||
+        !rom_emit_io(diagnostic->rom, &pc, true, 6U,
+                     (uint16_t)PCFX_PORT_VCE_SELECT) ||
+        !rom_emit_movea(diagnostic->rom, &pc, 0U, 7U, UINT16_C(0)) ||
+        !rom_emit_io(diagnostic->rom, &pc, true, 7U,
+                     (uint16_t)PCFX_PORT_VCE_DATA)) {
+        return false;
+    }
+    scan_loop = pc;
+    if (!rom_emit_movea(diagnostic->rom, &pc, 0U, 6U,
+                        PCFX_PAD_INPUT_CONTROL) ||
+        !rom_emit_io(diagnostic->rom, &pc, true, 6U,
+                     (uint16_t)PCFX_PORT_PAD_CONTROL)) {
+        return false;
+    }
+    status_poll = pc;
+    if (!rom_emit_io(diagnostic->rom, &pc, false, 13U,
+                     (uint16_t)PCFX_PORT_PAD_CONTROL) ||
+        !rom_emit_movea(diagnostic->rom, &pc, 0U, 14U,
+                        UINT16_C(0x000e)) ||
+        !rom_emit_short(diagnostic->rom, &pc,
+                        encode_register_instruction(0x03U, 14U, 13U)) ||
+        !rom_emit_branch(diagnostic->rom, &pc, 10U, status_poll) ||
+        !rom_emit_io(diagnostic->rom, &pc, false, 11U,
+                     (uint16_t)PCFX_PORT_PAD_LOW) ||
+        !rom_emit_io(diagnostic->rom, &pc, false, 12U,
+                     (uint16_t)PCFX_PORT_PAD_HIGH) ||
+        !rom_emit_short(diagnostic->rom, &pc,
+                        encode_register_instruction(0x01U, 15U, 11U)) ||
+        !rom_emit_movea(diagnostic->rom, &pc, 0U, 6U, UINT16_C(1)) ||
+        !rom_emit_io(diagnostic->rom, &pc, true, 6U,
+                     (uint16_t)PCFX_PORT_VCE_SELECT) ||
+        !rom_emit_movea(diagnostic->rom, &pc, 0U, 7U, UINT16_C(0)) ||
+        !rom_emit_io(diagnostic->rom, &pc, true, 7U,
+                     (uint16_t)PCFX_PORT_VCE_DATA) ||
+        !rom_emit_movea(diagnostic->rom, &pc, 0U, 6U, UINT16_C(2)) ||
+        !rom_emit_io(diagnostic->rom, &pc, true, 6U,
+                     (uint16_t)PCFX_PORT_VCE_SELECT) ||
+        !rom_emit_io(diagnostic->rom, &pc, true, 11U,
+                     (uint16_t)PCFX_PORT_VCE_DATA) ||
+        !rom_emit_movea(diagnostic->rom, &pc, 0U, 6U, UINT16_C(0)) ||
+        !rom_emit_io(diagnostic->rom, &pc, true, 6U,
+                     (uint16_t)PCFX_PORT_PSG_BASE) ||
+        !rom_emit_movea(diagnostic->rom, &pc, 0U, 7U,
+                        UINT16_C(0x00ff)) ||
+        !rom_emit_io(diagnostic->rom, &pc, true, 7U,
+                     (uint16_t)(PCFX_PORT_PSG_BASE + 2U)) ||
+        !rom_emit_movea(diagnostic->rom, &pc, 0U, 7U,
+                        UINT16_C(0x0010)) ||
+        !rom_emit_io(diagnostic->rom, &pc, true, 7U,
+                     (uint16_t)(PCFX_PORT_PSG_BASE + 4U)) ||
+        !rom_emit_movea(diagnostic->rom, &pc, 0U, 7U, UINT16_C(0)) ||
+        !rom_emit_io(diagnostic->rom, &pc, true, 7U,
+                     (uint16_t)(PCFX_PORT_PSG_BASE + 6U)) ||
+        !rom_emit_movea(diagnostic->rom, &pc, 0U, 7U,
+                        UINT16_C(0x001f)) ||
+        !rom_emit_io(diagnostic->rom, &pc, true, 7U,
+                     (uint16_t)(PCFX_PORT_PSG_BASE + 8U)) ||
+        !rom_emit_movea(diagnostic->rom, &pc, 0U, 7U,
+                        UINT16_C(0x00ff)) ||
+        !rom_emit_io(diagnostic->rom, &pc, true, 7U,
+                     (uint16_t)(PCFX_PORT_PSG_BASE + 10U))) {
+        return false;
+    }
+    for (index = 0U; index < 32U; ++index) {
+        if (!rom_emit_io(diagnostic->rom, &pc, true, 11U,
+                         (uint16_t)(PCFX_PORT_PSG_BASE + 12U))) {
+            return false;
+        }
+    }
+    if (!rom_emit_movea(diagnostic->rom, &pc, 0U, 7U,
+                        UINT16_C(0x009f)) ||
+        !rom_emit_io(diagnostic->rom, &pc, true, 7U,
+                     (uint16_t)(PCFX_PORT_PSG_BASE + 8U)) ||
+        !rom_emit_jr(diagnostic->rom, &pc, scan_loop - pc)) {
+        return false;
+    }
+    return true;
+}
+
+static void diagnostic_set_phase(struct pcfx_diagnostic *diagnostic,
+                                enum pcfx_diag_phase phase)
+{
+    if (diagnostic->phase == phase) {
+        return;
+    }
+    diagnostic->phase = phase;
+    if (diagnostic->phase_order_count < 6U) {
+        diagnostic->phase_order[diagnostic->phase_order_count] = phase;
+        ++diagnostic->phase_order_count;
+    }
+}
+
+static void diagnostic_set_req(struct pcfx_diagnostic *diagnostic, bool value)
+{
+    if (value && !diagnostic->req) {
+        ++diagnostic->request_assertions;
+    }
+    diagnostic->req = value;
+}
+
+static void diagnostic_set_irq(struct pcfx_diagnostic *diagnostic, bool value)
+{
+    if (diagnostic->irq_asserted == value) {
+        return;
+    }
+    diagnostic->irq_asserted = value;
+    if (value) {
+        ++diagnostic->irq_assertions;
+    }
+}
+
+static bool diagnostic_io_fail(struct pcfx_diagnostic *diagnostic,
+                               enum pcfx_diag_fault fault)
+{
+    ++diagnostic->invalid_handshakes;
+    diagnostic->diagnostic_fault = fault;
+    diagnostic_set_req(diagnostic, false);
+    diagnostic_set_phase(diagnostic, PCFX_DIAG_PHASE_FAULT);
+    return false;
+}
+
+static bool diagnostic_read_scsi_data(struct pcfx_diagnostic *diagnostic,
+                                      uint16_t *value)
+{
+    if (!diagnostic->req || diagnostic->ack || diagnostic->read_pending) {
+        return diagnostic_io_fail(diagnostic, PCFX_DIAG_FAULT_ILLEGAL_IO);
+    }
+    switch (diagnostic->phase) {
+    case PCFX_DIAG_PHASE_DATA_IN: {
+        size_t offset = (size_t)PCFX_DIAG_SECTOR_SIZE +
+                        (size_t)diagnostic->acknowledged_sector_bytes;
+        if (diagnostic->acknowledged_sector_bytes >=
+                PCFX_DIAG_SECTOR_SIZE ||
+            offset >= sizeof(diagnostic->track)) {
+            return diagnostic_io_fail(diagnostic,
+                                      PCFX_DIAG_FAULT_ILLEGAL_IO);
+        }
+        diagnostic->pending_bus_byte = diagnostic->track[offset];
+        *value = (uint16_t)diagnostic->pending_bus_byte;
+        diagnostic->read_pending = true;
+        ++diagnostic->guest_sector_bytes;
+        return true;
+    }
+    case PCFX_DIAG_PHASE_STATUS:
+        diagnostic->pending_bus_byte = diagnostic->completion_status;
+        *value = (uint16_t)diagnostic->pending_bus_byte;
+        diagnostic->read_pending = true;
+        return true;
+    case PCFX_DIAG_PHASE_MESSAGE:
+        diagnostic->pending_bus_byte = diagnostic->completion_message;
+        *value = (uint16_t)diagnostic->pending_bus_byte;
+        diagnostic->read_pending = true;
+        return true;
+    default:
+        return diagnostic_io_fail(diagnostic, PCFX_DIAG_FAULT_ILLEGAL_IO);
+    }
+}
+
+static bool diagnostic_valid_read6(const struct pcfx_diagnostic *diagnostic)
+{
+    return diagnostic->track_loaded && diagnostic->command_byte_count == 6U &&
+           diagnostic->command_bytes[0] == UINT8_C(0x08) &&
+           diagnostic->command_bytes[1] == UINT8_C(0x00) &&
+           diagnostic->command_bytes[2] == UINT8_C(0x00) &&
+           diagnostic->command_bytes[3] == UINT8_C(0x01) &&
+           diagnostic->command_bytes[4] == UINT8_C(0x01) &&
+           diagnostic->command_bytes[5] == UINT8_C(0x00);
+}
+
+static void diagnostic_enter_status(struct pcfx_diagnostic *diagnostic,
+                                    uint8_t status)
+{
+    diagnostic->completion_status = status;
+    diagnostic_set_phase(diagnostic, PCFX_DIAG_PHASE_STATUS);
+    diagnostic_set_req(diagnostic, true);
+    diagnostic_set_irq(diagnostic, true);
+    diagnostic->irq_asserted_for_status = diagnostic->irq_asserted;
+}
+
+static bool diagnostic_finish_acknowledge(struct pcfx_diagnostic *diagnostic)
+{
+    if (!diagnostic->ack || !diagnostic->ack_pending) {
+        return diagnostic_io_fail(diagnostic, PCFX_DIAG_FAULT_ILLEGAL_IO);
+    }
+    diagnostic->ack = false;
+    diagnostic->ack_pending = false;
+    ++diagnostic->acknowledge_falls;
+    switch (diagnostic->phase) {
+    case PCFX_DIAG_PHASE_COMMAND:
+        if (!diagnostic->command_write_pending ||
+            diagnostic->command_byte_count >= 6U) {
+            return diagnostic_io_fail(diagnostic,
+                                      PCFX_DIAG_FAULT_ILLEGAL_IO);
+        }
+        diagnostic->command_bytes[diagnostic->command_byte_count] =
+            diagnostic->king_data;
+        ++diagnostic->command_byte_count;
+        diagnostic->command_write_pending = false;
+        if (diagnostic->command_byte_count == 6U) {
+            if (!diagnostic_valid_read6(diagnostic)) {
+                diagnostic_enter_status(diagnostic, UINT8_C(0x02));
+            } else {
+                diagnostic->command_accepted_guest_work =
+                    diagnostic->guest_work + UINT64_C(1);
+                diagnostic->data_delay_remaining =
+                    PCFX_DIAG_FIRST_DATA_DELAY;
+                diagnostic_set_req(diagnostic, false);
+            }
+        } else {
+            diagnostic_set_req(diagnostic, true);
+        }
+        return true;
+    case PCFX_DIAG_PHASE_DATA_IN:
+        if (!diagnostic->read_pending) {
+            return diagnostic_io_fail(diagnostic,
+                                      PCFX_DIAG_FAULT_ILLEGAL_IO);
+        }
+        diagnostic->read_pending = false;
+        ++diagnostic->acknowledged_sector_bytes;
+        if (diagnostic->acknowledged_sector_bytes ==
+            PCFX_DIAG_SECTOR_SIZE) {
+            diagnostic_enter_status(diagnostic, UINT8_C(0x00));
+        } else {
+            diagnostic_set_req(diagnostic, true);
+        }
+        return true;
+    case PCFX_DIAG_PHASE_STATUS:
+        if (!diagnostic->read_pending) {
+            return diagnostic_io_fail(diagnostic,
+                                      PCFX_DIAG_FAULT_ILLEGAL_IO);
+        }
+        diagnostic->read_pending = false;
+        diagnostic_set_phase(diagnostic, PCFX_DIAG_PHASE_MESSAGE);
+        diagnostic_set_req(diagnostic, true);
+        return true;
+    case PCFX_DIAG_PHASE_MESSAGE:
+        if (!diagnostic->read_pending) {
+            return diagnostic_io_fail(diagnostic,
+                                      PCFX_DIAG_FAULT_ILLEGAL_IO);
+        }
+        diagnostic->read_pending = false;
+        diagnostic_set_req(diagnostic, false);
+        diagnostic_set_phase(diagnostic, PCFX_DIAG_PHASE_COMPLETE);
+        return true;
+    default:
+        return diagnostic_io_fail(diagnostic, PCFX_DIAG_FAULT_ILLEGAL_IO);
+    }
+}
+
+static uint16_t diagnostic_scsi_bus_status(
+    const struct pcfx_diagnostic *diagnostic)
+{
+    uint16_t value = diagnostic->king_selected & UINT8_C(0x7f);
+    if (diagnostic->req) {
+        value |= UINT16_C(0x0008);
+    }
+    if (diagnostic->phase == PCFX_DIAG_PHASE_STATUS ||
+        diagnostic->phase == PCFX_DIAG_PHASE_MESSAGE) {
+        value |= UINT16_C(0x0040);
+    }
+    if (diagnostic->phase == PCFX_DIAG_PHASE_COMMAND ||
+        diagnostic->phase == PCFX_DIAG_PHASE_STATUS) {
+        value |= UINT16_C(0x0020);
+    }
+    if (diagnostic->phase == PCFX_DIAG_PHASE_MESSAGE) {
+        value |= UINT16_C(0x0010);
+    }
+    if (diagnostic->irq_asserted) {
+        value |= UINT16_C(0x8000);
+    }
+    return value;
+}
+
+static bool diagnostic_read_king(struct pcfx_diagnostic *diagnostic,
+                                 uint32_t address,
+                                 uint16_t *value)
+{
+    if (address == PCFX_PORT_KING_SELECT) {
+        *value = (uint16_t)(diagnostic->king_selected & UINT8_C(0x7f));
+        if (diagnostic->irq_asserted) {
+            *value |= UINT16_C(0x8000);
+        }
+        return true;
+    }
+    if (address != PCFX_PORT_KING_DATA) {
+        diagnostic->diagnostic_fault = PCFX_DIAG_FAULT_UNSUPPORTED_IO;
+        return false;
+    }
+    switch (diagnostic->king_selected) {
+    case PCFX_KING_SCSI_DATA:
+        return diagnostic_read_scsi_data(diagnostic, value);
+    case PCFX_KING_SCSI_INITIATE:
+        *value = diagnostic->king_control;
+        return true;
+    case PCFX_KING_SCSI_MODE:
+        *value = diagnostic->king_mode;
+        return true;
+    case PCFX_KING_SCSI_STATUS:
+        *value = diagnostic_scsi_bus_status(diagnostic);
+        return true;
+    default:
+        *value = 0U;
+        return true;
+    }
+}
+
+static bool diagnostic_write_king_initiate(
+    struct pcfx_diagnostic *diagnostic,
+    uint8_t value)
+{
+    bool select = (value & PCFX_KING_SELECT) != 0U;
+    bool ack = (value & PCFX_KING_ACK) != 0U;
+    bool old_select = (diagnostic->king_control & PCFX_KING_SELECT) != 0U;
+    bool old_ack = diagnostic->ack;
+    if (select && !old_select && diagnostic->phase == PCFX_DIAG_PHASE_IDLE) {
+        diagnostic_set_phase(diagnostic, PCFX_DIAG_PHASE_COMMAND);
+        diagnostic_set_req(diagnostic, true);
+    }
+    if (ack && !old_ack) {
+        bool bus_has_data = diagnostic->phase == PCFX_DIAG_PHASE_COMMAND
+                                ? diagnostic->command_write_pending
+                                : diagnostic->read_pending;
+        if (!diagnostic->req || !bus_has_data) {
+            return diagnostic_io_fail(diagnostic,
+                                      PCFX_DIAG_FAULT_ILLEGAL_IO);
+        }
+        diagnostic->ack = true;
+        diagnostic->ack_pending = true;
+        diagnostic_set_req(diagnostic, false);
+        ++diagnostic->acknowledge_rises;
+    } else if (!ack && old_ack) {
+        if (!diagnostic_finish_acknowledge(diagnostic)) {
+            return false;
+        }
+    } else if (ack && old_ack) {
+        return diagnostic_io_fail(diagnostic, PCFX_DIAG_FAULT_ILLEGAL_IO);
+    }
+    diagnostic->king_control = value;
+    return true;
+}
+
+static bool diagnostic_write_king(struct pcfx_diagnostic *diagnostic,
+                                  uint32_t address,
+                                  uint16_t value)
+{
+    uint8_t low = (uint8_t)(value & UINT16_C(0x00ff));
+    if (address == PCFX_PORT_KING_SELECT) {
+        diagnostic->king_selected = low & UINT8_C(0x7f);
+        return true;
+    }
+    if (address != PCFX_PORT_KING_DATA) {
+        diagnostic->diagnostic_fault = PCFX_DIAG_FAULT_UNSUPPORTED_IO;
+        return false;
+    }
+    switch (diagnostic->king_selected) {
+    case PCFX_KING_SCSI_DATA:
+        if (diagnostic->phase != PCFX_DIAG_PHASE_COMMAND ||
+            !diagnostic->req || diagnostic->ack ||
+            diagnostic->command_write_pending) {
+            return diagnostic_io_fail(diagnostic,
+                                      PCFX_DIAG_FAULT_ILLEGAL_IO);
+        }
+        diagnostic->king_data = low;
+        diagnostic->command_write_pending = true;
+        return true;
+    case PCFX_KING_SCSI_INITIATE:
+        return diagnostic_write_king_initiate(diagnostic, low);
+    case PCFX_KING_SCSI_MODE:
+        if ((diagnostic->king_mode & UINT8_C(0x02)) != 0U &&
+            (low & UINT8_C(0x02)) == 0U && diagnostic->irq_asserted) {
+            diagnostic_set_irq(diagnostic, false);
+            ++diagnostic->irq_acknowledgements;
+            diagnostic->irq_cleared_by_register_ack = true;
+        }
+        diagnostic->king_mode = low;
+        return true;
+    default:
+        diagnostic->diagnostic_fault = PCFX_DIAG_FAULT_UNSUPPORTED_IO;
+        return false;
+    }
+}
+
+static bool diagnostic_read_pad(struct pcfx_diagnostic *diagnostic,
+                                uint32_t address,
+                                uint16_t *value)
+{
+    if (address == PCFX_PORT_PAD_CONTROL) {
+        uint16_t status = diagnostic->pad_control & UINT16_C(0x0007);
+        if (diagnostic->pad_complete) {
+            status |= PCFX_PAD_KOEND;
+            diagnostic->pad_complete = false;
+            diagnostic->pad_status_acknowledged = true;
+            ++diagnostic->pad_status_acknowledgements;
+        }
+        *value = status;
+        return true;
+    }
+    if (!diagnostic->pad_status_acknowledged) {
+        return diagnostic_io_fail(diagnostic, PCFX_DIAG_FAULT_ILLEGAL_IO);
+    }
+    if (address == PCFX_PORT_PAD_LOW) {
+        if (diagnostic->pad_read_low) {
+            return diagnostic_io_fail(diagnostic,
+                                      PCFX_DIAG_FAULT_ILLEGAL_IO);
+        }
+        *value = diagnostic->pad_latched_low;
+        diagnostic->pad_read_low = true;
+    } else if (address == PCFX_PORT_PAD_HIGH) {
+        if (diagnostic->pad_read_high) {
+            return diagnostic_io_fail(diagnostic,
+                                      PCFX_DIAG_FAULT_ILLEGAL_IO);
+        }
+        *value = diagnostic->pad_latched_high;
+        diagnostic->pad_read_high = true;
+    } else {
+        diagnostic->diagnostic_fault = PCFX_DIAG_FAULT_UNSUPPORTED_IO;
+        return false;
+    }
+    if (diagnostic->pad_read_low && diagnostic->pad_read_high) {
+        uint32_t index = diagnostic->pad_scans;
+        if (index < 3U) {
+            diagnostic->pad_low[index] = diagnostic->pad_latched_low;
+            diagnostic->pad_high[index] = diagnostic->pad_latched_high;
+        }
+        if (diagnostic->pad_scans != UINT32_MAX) {
+            ++diagnostic->pad_scans;
+        }
+        diagnostic->pad_read_low = false;
+        diagnostic->pad_read_high = false;
+    }
+    return true;
+}
+
+static bool diagnostic_write_pad(struct pcfx_diagnostic *diagnostic,
+                                 uint32_t address,
+                                 uint16_t value)
+{
+    if (address != PCFX_PORT_PAD_CONTROL) {
+        diagnostic->diagnostic_fault = PCFX_DIAG_FAULT_UNSUPPORTED_IO;
+        return false;
+    }
+    if ((value & UINT16_C(0x0001)) != 0U &&
+        (diagnostic->pad_control & UINT16_C(0x0001)) == 0U) {
+        if ((value & UINT16_C(0x0004)) == 0U ||
+            diagnostic->pad_scanning || diagnostic->pad_complete ||
+            (diagnostic->pad_scans > 0U &&
+             !diagnostic->pad_status_acknowledged)) {
+            return diagnostic_io_fail(diagnostic,
+                                      PCFX_DIAG_FAULT_ILLEGAL_IO);
+        }
+        diagnostic->pad_latched_low = (uint16_t)(diagnostic->pad_live &
+                                                  UINT32_C(0xffff));
+        diagnostic->pad_latched_high = (uint16_t)(UINT16_C(0xf000) |
+                                                   ((diagnostic->pad_live >>
+                                                     16) &
+                                                    UINT32_C(0x0fff)));
+        diagnostic->pad_status_acknowledged = false;
+        diagnostic->pad_read_low = false;
+        diagnostic->pad_read_high = false;
+        diagnostic->pad_scanning = true;
+        diagnostic->pad_work_remaining = PCFX_DIAG_PAD_SCAN_DELAY;
+    }
+    diagnostic->pad_control = value & UINT16_C(0x0007);
+    return true;
+}
+
+static void diagnostic_write_vce(struct pcfx_diagnostic *diagnostic,
+                                 uint16_t value)
+{
+    uint16_t offset = diagnostic->vce_palette_offset & UINT16_C(0x01ff);
+    switch (diagnostic->vce_select & UINT16_C(0x001f)) {
+    case 0U:
+        diagnostic->vce_picture_mode = value;
+        break;
+    case 1U:
+        diagnostic->vce_palette_offset = value & UINT16_C(0x01ff);
+        break;
+    case 2U:
+        diagnostic->vce_palette[offset] = value & UINT16_C(0x01ff);
+        diagnostic->palette_entry_zero = diagnostic->vce_palette[0];
+        diagnostic->vce_palette_offset =
+            (uint16_t)((offset + 1U) & UINT16_C(0x01ff));
+        if (diagnostic->pad_scans > 0U) {
+            diagnostic->last_video_scan = diagnostic->pad_scans;
+        }
+        break;
+    default:
+        break;
+    }
+}
+
+static void diagnostic_write_psg(struct pcfx_diagnostic *diagnostic,
+                                 uint32_t address,
+                                 uint8_t value)
+{
+    uint8_t reg = (uint8_t)((address - PCFX_PORT_PSG_BASE) / 2U);
+    if (reg < sizeof(diagnostic->psg_register)) {
+        diagnostic->psg_register[reg] = value;
+    }
+    switch (reg) {
+    case 0U:
+        diagnostic->psg_select = value & UINT8_C(0x07);
+        break;
+    case 1U:
+        diagnostic->psg_master_balance = value;
+        break;
+    case 2U:
+        diagnostic->psg_frequency =
+            (uint16_t)((diagnostic->psg_frequency & UINT16_C(0x0f00)) |
+                       value);
+        break;
+    case 3U:
+        diagnostic->psg_frequency =
+            (uint16_t)((diagnostic->psg_frequency & UINT16_C(0x00ff)) |
+                       ((uint16_t)(value & UINT8_C(0x0f)) << 8));
+        break;
+    case 4U:
+        diagnostic->psg_control = value;
+        if ((value & UINT8_C(0x80)) != 0U &&
+            diagnostic->pad_scans > 0U) {
+            diagnostic->last_audio_scan = diagnostic->pad_scans;
+        }
+        break;
+    case 5U:
+        diagnostic->psg_channel_balance = value;
+        break;
+    case 6U:
+        if ((diagnostic->psg_control & UINT8_C(0x40)) != 0U) {
+            diagnostic->psg_register[6] = value & UINT8_C(0x1f);
+        } else {
+            uint8_t wave_index = diagnostic->psg_wave_index & UINT8_C(0x1f);
+            diagnostic->psg_waveform[wave_index] = value & UINT8_C(0x1f);
+            if (wave_index == 0U) {
+                diagnostic->psg_waveform_first_sample =
+                    value & UINT8_C(0x1f);
+            }
+            diagnostic->psg_wave_index =
+                (uint8_t)((wave_index + 1U) & UINT8_C(0x1f));
+        }
+        break;
+    default:
+        break;
+    }
+}
+
+static bool diagnostic_io_read(void *context,
+                               uint32_t address,
+                               uint16_t *value)
+{
+    struct pcfx_diagnostic *diagnostic =
+        (struct pcfx_diagnostic *)context;
+    if (diagnostic == NULL || value == NULL) {
+        return false;
+    }
+    if (address >= PCFX_PORT_KING_SELECT &&
+        address <= PCFX_PORT_KING_DATA) {
+        return diagnostic_read_king(diagnostic, address, value);
+    }
+    if (address == PCFX_PORT_PAD_CONTROL || address == PCFX_PORT_PAD_LOW ||
+        address == PCFX_PORT_PAD_HIGH) {
+        return diagnostic_read_pad(diagnostic, address, value);
+    }
+    if (address == PCFX_PORT_VCE_SELECT) {
+        *value = diagnostic->vce_select;
+        return true;
+    }
+    if (address == PCFX_PORT_VCE_DATA) {
+        *value = diagnostic->vce_select == 2U
+                     ? diagnostic->vce_palette[
+                           diagnostic->vce_palette_offset & UINT16_C(0x01ff)]
+                     : 0U;
+        return true;
+    }
+    if (address >= PCFX_PORT_PSG_BASE &&
+        address <= PCFX_PORT_PSG_BASE + 18U &&
+        ((address - PCFX_PORT_PSG_BASE) & 1U) == 0U) {
+        *value = diagnostic->psg_register[
+            (address - PCFX_PORT_PSG_BASE) / 2U];
+        return true;
+    }
+    diagnostic->diagnostic_fault = PCFX_DIAG_FAULT_UNSUPPORTED_IO;
+    return false;
+}
+
+static bool diagnostic_io_write(void *context,
+                                uint32_t address,
+                                uint16_t value)
+{
+    struct pcfx_diagnostic *diagnostic =
+        (struct pcfx_diagnostic *)context;
+    if (diagnostic == NULL) {
+        return false;
+    }
+    if (address >= PCFX_PORT_KING_SELECT &&
+        address <= PCFX_PORT_KING_DATA) {
+        return diagnostic_write_king(diagnostic, address, value);
+    }
+    if (address == PCFX_PORT_PAD_CONTROL) {
+        return diagnostic_write_pad(diagnostic, address, value);
+    }
+    if (address == PCFX_PORT_VCE_SELECT) {
+        diagnostic->vce_select = value & UINT16_C(0x001f);
+        return true;
+    }
+    if (address == PCFX_PORT_VCE_DATA) {
+        diagnostic_write_vce(diagnostic, value);
+        return true;
+    }
+    if (address >= PCFX_PORT_PSG_BASE &&
+        address <= PCFX_PORT_PSG_BASE + 18U &&
+        ((address - PCFX_PORT_PSG_BASE) & 1U) == 0U) {
+        diagnostic_write_psg(diagnostic, address,
+                             (uint8_t)(value & UINT16_C(0x00ff)));
+        return true;
+    }
+    diagnostic->diagnostic_fault = PCFX_DIAG_FAULT_UNSUPPORTED_IO;
+    return false;
+}
+
+static void diagnostic_tick(struct pcfx_diagnostic *diagnostic)
+{
+    if (diagnostic->data_delay_remaining > 0U &&
+        diagnostic->guest_work > diagnostic->command_accepted_guest_work) {
+        --diagnostic->data_delay_remaining;
+        if (diagnostic->data_delay_remaining == 0U) {
+            diagnostic_set_phase(diagnostic, PCFX_DIAG_PHASE_DATA_IN);
+            diagnostic_set_req(diagnostic, true);
+            diagnostic->first_data_guest_work = diagnostic->guest_work;
+            diagnostic->irq_clear_during_data = !diagnostic->irq_asserted;
+        }
+    }
+    if (diagnostic->pad_scanning && diagnostic->pad_work_remaining > 0U) {
+        --diagnostic->pad_work_remaining;
+        if (diagnostic->pad_work_remaining == 0U) {
+            diagnostic->pad_scanning = false;
+            diagnostic->pad_complete = true;
+            diagnostic->pad_control &= UINT16_C(0x0006);
+        }
+    }
+}
+
+static uint32_t diagnostic_xrgb(uint16_t color)
+{
+    uint32_t red = ((uint32_t)color & UINT32_C(0x7)) * UINT32_C(255) /
+                   UINT32_C(7);
+    uint32_t green = (((uint32_t)color >> 3) & UINT32_C(0x7)) *
+                     UINT32_C(255) / UINT32_C(7);
+    uint32_t blue = (((uint32_t)color >> 6) & UINT32_C(0x7)) *
+                    UINT32_C(255) / UINT32_C(7);
+    return UINT32_C(0xff000000) | (red << 16) | (green << 8) | blue;
+}
+
+static void diagnostic_render(struct pcfx_diagnostic *diagnostic)
+{
+    size_t index;
+    uint16_t color = 0U;
+    uint32_t pixel;
+    int32_t sample = 0;
+    if ((diagnostic->vce_picture_mode & UINT16_C(0x0001)) != 0U) {
+        color = diagnostic->palette_entry_zero;
+    }
+    pixel = diagnostic_xrgb(color);
+    for (index = 0U; index <
+                      PCFX_DIAG_FRAME_WIDTH * PCFX_DIAG_FRAME_HEIGHT;
+         ++index) {
+        diagnostic->frame[index] = pixel;
+    }
+    if ((diagnostic->psg_control & UINT8_C(0x80)) != 0U) {
+        uint8_t wave_index = (uint8_t)((diagnostic->psg_phase >> 11) & 31U);
+        uint8_t wave_sample = diagnostic->psg_waveform[wave_index] & 31U;
+        uint32_t volume = diagnostic->psg_control & UINT8_C(0x1f);
+        sample = ((int32_t)wave_sample - 16) * (int32_t)volume * 512 / 31;
+    }
+    for (index = 0U; index < PCFX_DIAG_PCM_FRAMES; ++index) {
+        diagnostic->pcm[index * 2U] = (int16_t)sample;
+        diagnostic->pcm[index * 2U + 1U] = (int16_t)sample;
+        diagnostic->psg_phase += diagnostic->psg_frequency;
+    }
+}
+
+static const uint8_t diagnostic_track_magic[8] = {
+    UINT8_C(0x4f), UINT8_C(0x56), UINT8_C(0x41), UINT8_C(0x44),
+    UINT8_C(0x52), UINT8_C(0x49), UINT8_C(0x56), UINT8_C(0x45)
+};
+
+struct pcfx_diagnostic *pcfx_diagnostic_create(enum pcfx_diag_guest guest)
+{
+    struct pcfx_diagnostic *diagnostic;
+    if (guest != PCFX_DIAG_GUEST_READ6 &&
+        guest != PCFX_DIAG_GUEST_BAD_COMMAND) {
+        return NULL;
+    }
+    diagnostic = (struct pcfx_diagnostic *)calloc(1U, sizeof(*diagnostic));
+    if (diagnostic == NULL) {
+        return NULL;
+    }
+    diagnostic->rom = (uint8_t *)calloc(PCFX_ROM_SIZE, 1U);
+    if (diagnostic->rom == NULL) {
+        free(diagnostic);
+        return NULL;
+    }
+    diagnostic->guest = guest;
+    if (!build_diagnostic_rom(diagnostic)) {
+        free(diagnostic->rom);
+        free(diagnostic);
+        return NULL;
+    }
+    return diagnostic;
+}
+
+void pcfx_diagnostic_destroy(struct pcfx_diagnostic *diagnostic)
+{
+    if (diagnostic != NULL) {
+        free(diagnostic->rom);
+        free(diagnostic);
+    }
+}
+
+bool pcfx_diagnostic_reset(struct pcfx_diagnostic *diagnostic)
+{
+    uint8_t saved_track[PCFX_DIAG_TRACK_SIZE];
+    uint8_t *rom;
+    enum pcfx_diag_guest guest;
+    if (diagnostic == NULL || diagnostic->rom == NULL ||
+        !diagnostic->track_loaded) {
+        return false;
+    }
+    rom = diagnostic->rom;
+    guest = diagnostic->guest;
+    memcpy(saved_track, diagnostic->track, sizeof(saved_track));
+    memset(diagnostic, 0, sizeof(*diagnostic));
+    diagnostic->rom = rom;
+    diagnostic->guest = guest;
+    diagnostic->track_loaded = true;
+    memcpy(diagnostic->track, saved_track, sizeof(saved_track));
+    if (!pcfx_machine_reset(&diagnostic->machine, diagnostic->rom,
+                            PCFX_ROM_SIZE)) {
+        return false;
+    }
+    diagnostic->machine.io_read16 = diagnostic_io_read;
+    diagnostic->machine.io_write16 = diagnostic_io_write;
+    diagnostic->machine.io_context = diagnostic;
+    diagnostic->phase = PCFX_DIAG_PHASE_IDLE;
+    diagnostic->phase_order[0] = PCFX_DIAG_PHASE_IDLE;
+    diagnostic->phase_order_count = 1U;
+    diagnostic->pad_control = UINT16_C(0x0006);
+    diagnostic_render(diagnostic);
+    return true;
+}
+
+bool pcfx_diagnostic_load_track(struct pcfx_diagnostic *diagnostic,
+                                const uint8_t *bytes,
+                                size_t size)
+{
+    if (diagnostic == NULL || bytes == NULL ||
+        size != PCFX_DIAG_TRACK_SIZE ||
+        memcmp(bytes, diagnostic_track_magic,
+               sizeof(diagnostic_track_magic)) != 0) {
+        return false;
+    }
+    memcpy(diagnostic->track, bytes, PCFX_DIAG_TRACK_SIZE);
+    diagnostic->track_loaded = true;
+    return pcfx_diagnostic_reset(diagnostic);
+}
+
+enum pcfx_diag_state pcfx_diagnostic_advance(
+    struct pcfx_diagnostic *diagnostic,
+    uint32_t pad_mask,
+    uint32_t instruction_budget)
+{
+    uint32_t attempted = 0U;
+    uint32_t target_scan;
+    uint32_t marker = 0U;
+    bool marker_was_set;
+    if (diagnostic == NULL || !diagnostic->track_loaded ||
+        diagnostic->machine.rom == NULL) {
+        return PCFX_DIAG_NOT_READY;
+    }
+    if (diagnostic->machine.stopped) {
+        return PCFX_DIAG_GUEST_STOPPED;
+    }
+    if (instruction_budget == 0U) {
+        return PCFX_DIAG_BUDGET_EXHAUSTED;
+    }
+    diagnostic->pad_live = pad_mask;
+    marker_was_set = pcfx_machine_read_ram_word(
+                         &diagnostic->machine, PCFX_DIAG_MARKER_ADDRESS,
+                         &marker) && marker == PCFX_DIAG_MARKER;
+    target_scan = diagnostic->pad_scans == UINT32_MAX
+                      ? UINT32_MAX
+                      : diagnostic->pad_scans + 1U;
+    while (attempted < instruction_budget) {
+        if (pcfx_machine_step(&diagnostic->machine) != PCFX_STEP_OK) {
+            if (diagnostic->phase != PCFX_DIAG_PHASE_FAULT) {
+                diagnostic_set_phase(diagnostic, PCFX_DIAG_PHASE_FAULT);
+            }
+            diagnostic_render(diagnostic);
+            return PCFX_DIAG_GUEST_STOPPED;
+        }
+        ++attempted;
+        ++diagnostic->guest_work;
+        diagnostic_tick(diagnostic);
+        marker = 0U;
+        if (pcfx_machine_read_ram_word(&diagnostic->machine,
+                                       PCFX_DIAG_MARKER_ADDRESS, &marker) &&
+            marker == PCFX_DIAG_MARKER) {
+            if (!marker_was_set ||
+                (diagnostic->pad_scans >= target_scan &&
+                 diagnostic->last_video_scan >= target_scan &&
+                 diagnostic->last_audio_scan >= target_scan)) {
+                diagnostic_render(diagnostic);
+                return PCFX_DIAG_GUEST_COMPLETE;
+            }
+        }
+    }
+    diagnostic_render(diagnostic);
+    return PCFX_DIAG_BUDGET_EXHAUSTED;
+}
+
+bool pcfx_diagnostic_snapshot(const struct pcfx_diagnostic *diagnostic,
+                             struct pcfx_diag_snapshot *snapshot)
+{
+    uint32_t marker = 0U;
+    size_t index;
+    if (diagnostic == NULL || snapshot == NULL) {
+        return false;
+    }
+    memset(snapshot, 0, sizeof(*snapshot));
+    snapshot->phase = diagnostic->phase;
+    snapshot->fault = diagnostic->machine.stop.cause;
+    snapshot->diagnostic_fault = diagnostic->diagnostic_fault;
+    snapshot->pc = diagnostic->machine.pc;
+    snapshot->has_fault_address = diagnostic->machine.stop.has_address;
+    snapshot->fault_address = diagnostic->machine.stop.address;
+    snapshot->instruction_word = diagnostic->machine.current_instruction;
+    snapshot->stopped = diagnostic->machine.stopped;
+    snapshot->guest_work = diagnostic->guest_work;
+    snapshot->guest_sector_bytes = diagnostic->guest_sector_bytes;
+    snapshot->acknowledged_sector_bytes =
+        diagnostic->acknowledged_sector_bytes;
+    snapshot->guest_sector_sum = diagnostic->machine.gpr[3];
+    if (pcfx_machine_read_ram_word(&diagnostic->machine,
+                                   PCFX_DIAG_MARKER_ADDRESS, &marker) &&
+        marker == PCFX_DIAG_MARKER) {
+        snapshot->guest_completion_marker = marker;
+    }
+    for (index = 0U; index < 6U; ++index) {
+        snapshot->command_bytes[index] =
+            index < diagnostic->command_byte_count
+                ? diagnostic->command_bytes[index]
+                : 0U;
+    }
+    snapshot->command_byte_count = diagnostic->command_byte_count;
+    snapshot->command_accepted_guest_work =
+        diagnostic->command_accepted_guest_work;
+    snapshot->first_data_guest_work = diagnostic->first_data_guest_work;
+    snapshot->completion_status = diagnostic->completion_status;
+    snapshot->completion_message = diagnostic->completion_message;
+    snapshot->data_delay_remaining = diagnostic->data_delay_remaining;
+    snapshot->req = diagnostic->req;
+    snapshot->irq_asserted = diagnostic->irq_asserted;
+    snapshot->irq_assertions = diagnostic->irq_assertions;
+    snapshot->irq_acknowledgements = diagnostic->irq_acknowledgements;
+    snapshot->irq_clear_during_data = diagnostic->irq_clear_during_data;
+    snapshot->irq_asserted_for_status =
+        diagnostic->irq_asserted_for_status;
+    snapshot->irq_cleared_by_register_ack =
+        diagnostic->irq_cleared_by_register_ack;
+    snapshot->request_assertions = diagnostic->request_assertions;
+    snapshot->acknowledge_rises = diagnostic->acknowledge_rises;
+    snapshot->acknowledge_falls = diagnostic->acknowledge_falls;
+    snapshot->invalid_handshakes = diagnostic->invalid_handshakes;
+    snapshot->phase_order_count = diagnostic->phase_order_count;
+    for (index = 0U; index < 6U; ++index) {
+        snapshot->phase_order[index] = diagnostic->phase_order[index];
+    }
+    snapshot->pad_scans = diagnostic->pad_scans;
+    memcpy(snapshot->pad_low, diagnostic->pad_low, sizeof(snapshot->pad_low));
+    memcpy(snapshot->pad_high, diagnostic->pad_high,
+           sizeof(snapshot->pad_high));
+    snapshot->pad_status_acknowledgements =
+        diagnostic->pad_status_acknowledgements;
+    snapshot->palette_entry_zero = diagnostic->palette_entry_zero;
+    snapshot->psg_frequency = diagnostic->psg_frequency;
+    snapshot->psg_control = diagnostic->psg_control;
+    snapshot->psg_waveform_first_sample =
+        diagnostic->psg_waveform_first_sample;
+    snapshot->xrgb8888 = diagnostic->frame;
+    snapshot->pixel_count = PCFX_DIAG_FRAME_WIDTH * PCFX_DIAG_FRAME_HEIGHT;
+    snapshot->frame_width = PCFX_DIAG_FRAME_WIDTH;
+    snapshot->frame_height = PCFX_DIAG_FRAME_HEIGHT;
+    snapshot->pcm_stereo = diagnostic->pcm;
+    snapshot->pcm_frames = PCFX_DIAG_PCM_FRAMES;
+    snapshot->pcm_rate = PCFX_DIAG_PCM_RATE;
+    return true;
 }

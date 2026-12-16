@@ -1,0 +1,442 @@
+#include "pcfx_machine.h"
+
+#include "authored_track.h"
+
+#include <inttypes.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#define GUEST_BUDGET 50000U
+#define MUTATED_PALETTE UINT16_C(0x0001)
+#define EXPECTED_PALETTE_PIXEL UINT32_C(0xff000000)
+#define PRESSED_PALETTE_PIXEL UINT32_C(0xffff6d00)
+#define MUTATED_PALETTE_PIXEL UINT32_C(0xff240000)
+#define RELEASED_PCM INT16_C(-8192)
+#define PRESSED_PCM INT16_C(7680)
+
+static unsigned test_number;
+static unsigned failures;
+static bool quiet;
+
+static void report_test(const char *name, bool passed, const char *detail)
+{
+    ++test_number;
+    if (!quiet || !passed) {
+        printf("%s %u - %s\n", passed ? "ok" : "not ok", test_number,
+               name);
+        if (!passed && detail != NULL) {
+            printf("# %s\n", detail);
+        }
+    }
+    if (!passed) {
+        ++failures;
+    }
+}
+
+static bool run_to_completion(struct pcfx_diagnostic *diagnostic)
+{
+    return pcfx_diagnostic_advance(diagnostic, 0U, GUEST_BUDGET) ==
+           PCFX_DIAG_GUEST_COMPLETE;
+}
+
+static bool run_scan(struct pcfx_diagnostic *diagnostic,
+                     uint32_t pad_mask,
+                     struct pcfx_diag_snapshot *snapshot)
+{
+    enum pcfx_diag_state state = pcfx_diagnostic_advance(
+        diagnostic, pad_mask, 1000U);
+    return state == PCFX_DIAG_GUEST_COMPLETE &&
+           pcfx_diagnostic_snapshot(diagnostic, snapshot);
+}
+
+static bool valid_snapshot(const struct pcfx_diagnostic *diagnostic,
+                           struct pcfx_diag_snapshot *snapshot)
+{
+    return pcfx_diagnostic_snapshot(diagnostic, snapshot);
+}
+
+static bool check_first_data_and_ack_boundary(
+    struct pcfx_diagnostic *diagnostic)
+{
+    struct pcfx_diag_snapshot snapshot;
+    enum pcfx_diag_state state;
+    uint32_t step;
+    uint32_t rises_before;
+    uint32_t falls_before;
+
+    for (step = 0U; step < 128U; ++step) {
+        state = pcfx_diagnostic_advance(diagnostic, 0U, 1U);
+        if (state != PCFX_DIAG_BUDGET_EXHAUSTED ||
+            !valid_snapshot(diagnostic, &snapshot)) {
+            return false;
+        }
+        if (snapshot.command_accepted_guest_work != 0U) {
+            break;
+        }
+    }
+    if (step == 128U || snapshot.phase != PCFX_DIAG_PHASE_COMMAND ||
+        snapshot.data_delay_remaining != PCFX_DIAG_FIRST_DATA_DELAY ||
+        snapshot.req || snapshot.guest_sector_bytes != 0U ||
+        snapshot.acknowledged_sector_bytes != 0U) {
+        return false;
+    }
+
+    state = pcfx_diagnostic_advance(diagnostic, 0U,
+                                    PCFX_DIAG_FIRST_DATA_DELAY - 1U);
+    if (state != PCFX_DIAG_BUDGET_EXHAUSTED ||
+        !valid_snapshot(diagnostic, &snapshot) ||
+        snapshot.phase != PCFX_DIAG_PHASE_COMMAND || snapshot.req ||
+        snapshot.data_delay_remaining != 1U ||
+        snapshot.guest_sector_bytes != 0U ||
+        snapshot.acknowledged_sector_bytes != 0U) {
+        return false;
+    }
+    state = pcfx_diagnostic_advance(diagnostic, 0U, 1U);
+    if (state != PCFX_DIAG_BUDGET_EXHAUSTED ||
+        !valid_snapshot(diagnostic, &snapshot) ||
+        snapshot.phase != PCFX_DIAG_PHASE_DATA_IN || !snapshot.req ||
+        snapshot.data_delay_remaining != 0U ||
+        snapshot.first_data_guest_work -
+                snapshot.command_accepted_guest_work !=
+            PCFX_DIAG_FIRST_DATA_DELAY ||
+        snapshot.guest_sector_bytes != 0U ||
+        snapshot.acknowledged_sector_bytes != 0U) {
+        return false;
+    }
+
+    state = pcfx_diagnostic_advance(diagnostic, 0U, 3U);
+    if (state != PCFX_DIAG_BUDGET_EXHAUSTED ||
+        !valid_snapshot(diagnostic, &snapshot) ||
+        snapshot.guest_sector_bytes != 0U ||
+        snapshot.acknowledged_sector_bytes != 0U || !snapshot.req) {
+        return false;
+    }
+    state = pcfx_diagnostic_advance(diagnostic, 0U, 3U);
+    if (state != PCFX_DIAG_BUDGET_EXHAUSTED ||
+        !valid_snapshot(diagnostic, &snapshot) ||
+        snapshot.guest_sector_bytes != 1U ||
+        snapshot.acknowledged_sector_bytes != 0U || !snapshot.req) {
+        return false;
+    }
+    rises_before = snapshot.acknowledge_rises;
+    falls_before = snapshot.acknowledge_falls;
+    state = pcfx_diagnostic_advance(diagnostic, 0U, 4U);
+    if (state != PCFX_DIAG_BUDGET_EXHAUSTED ||
+        !valid_snapshot(diagnostic, &snapshot) || snapshot.req ||
+        snapshot.acknowledge_rises != rises_before + 1U ||
+        snapshot.acknowledge_falls != falls_before ||
+        snapshot.acknowledged_sector_bytes != 0U) {
+        return false;
+    }
+    state = pcfx_diagnostic_advance(diagnostic, 0U, 2U);
+    return state == PCFX_DIAG_BUDGET_EXHAUSTED &&
+           valid_snapshot(diagnostic, &snapshot) && snapshot.req &&
+           snapshot.acknowledge_rises == rises_before + 1U &&
+           snapshot.acknowledge_falls == falls_before + 1U &&
+           snapshot.acknowledged_sector_bytes == 1U;
+}
+
+static const char *snapshot_detail(const struct pcfx_diagnostic *diagnostic,
+                                   char *buffer,
+                                   size_t buffer_size)
+{
+    struct pcfx_diag_snapshot snapshot;
+    if (diagnostic == NULL) {
+        (void)snprintf(buffer, buffer_size, "diagnostic creation failed");
+        return buffer;
+    }
+    if (!pcfx_diagnostic_snapshot(diagnostic, &snapshot)) {
+        (void)snprintf(buffer, buffer_size, "snapshot failed");
+        return buffer;
+    }
+    (void)snprintf(buffer, buffer_size,
+                   "phase=%u stop=%u fault=%u diag=%u work=%" PRIu64
+                   " pc=0x%08" PRIx32 " cmd=%u data=%" PRIu32
+                   " acked=%" PRIu32 " sum=0x%08" PRIx32
+                   " delay=%" PRIu32 " first=%" PRIu64
+                   " scans=%" PRIu32 " video=0x%04x audio=%d"
+                   " insn=0x%04x bad=0x%08" PRIx32,
+                   (unsigned)snapshot.phase, snapshot.stopped ? 1U : 0U,
+                   (unsigned)snapshot.fault,
+                   (unsigned)snapshot.diagnostic_fault, snapshot.guest_work,
+                   snapshot.pc, snapshot.command_byte_count,
+                   snapshot.guest_sector_bytes,
+                   snapshot.acknowledged_sector_bytes,
+                   snapshot.guest_sector_sum, snapshot.data_delay_remaining,
+                   snapshot.first_data_guest_work, snapshot.pad_scans,
+                   snapshot.palette_entry_zero,
+                   snapshot.pcm_stereo[0], snapshot.instruction_word,
+                   snapshot.fault_address);
+    return buffer;
+}
+
+static void test_authored_data_and_av(void)
+{
+    uint8_t track[AUTHORED_TRACK_SIZE];
+    struct pcfx_diagnostic *diagnostic =
+        pcfx_diagnostic_create(PCFX_DIAG_GUEST_READ6);
+    struct pcfx_diag_snapshot completed;
+    struct pcfx_diag_snapshot released;
+    struct pcfx_diag_snapshot pressed;
+    struct pcfx_diag_snapshot released_again;
+    uint32_t released_pixel = 0U;
+    uint32_t pressed_pixel = 0U;
+    uint32_t released_again_pixel = 0U;
+    int16_t released_sample = 0;
+    int16_t pressed_sample = 0;
+    int16_t released_again_sample = 0;
+    int16_t released_right_sample = 0;
+    int16_t pressed_right_sample = 0;
+    int16_t released_again_right_sample = 0;
+    char detail[320];
+    bool passed = diagnostic != NULL;
+    if (passed) {
+        authored_track_build(track);
+        passed = pcfx_diagnostic_load_track(diagnostic, track, sizeof(track));
+    }
+    if (passed) {
+        /* The instance must own the admitted bytes. */
+        track[AUTHORED_SECTOR_SIZE + 73U] = 0U;
+        passed = pcfx_diagnostic_reset(diagnostic) &&
+                 check_first_data_and_ack_boundary(diagnostic) &&
+                 run_to_completion(diagnostic) &&
+                 valid_snapshot(diagnostic, &completed);
+    }
+    if (passed) {
+        passed = completed.phase == PCFX_DIAG_PHASE_COMPLETE &&
+                 !completed.stopped && completed.guest_sector_bytes == 2048U &&
+                 completed.acknowledged_sector_bytes == 2048U &&
+                 completed.guest_sector_sum == UINT32_C(0x011d) &&
+                 completed.guest_completion_marker == UINT32_C(0x50465821) &&
+                 completed.command_byte_count == 6U &&
+                 completed.command_bytes[0] == UINT16_C(0x08) &&
+                 completed.command_bytes[1] == UINT16_C(0x00) &&
+                 completed.command_bytes[2] == UINT16_C(0x00) &&
+                 completed.command_bytes[3] == UINT16_C(0x01) &&
+                 completed.command_bytes[4] == UINT16_C(0x01) &&
+                 completed.command_bytes[5] == UINT16_C(0x00) &&
+                 completed.command_accepted_guest_work != 0U &&
+                 completed.first_data_guest_work -
+                         completed.command_accepted_guest_work ==
+                     PCFX_DIAG_FIRST_DATA_DELAY &&
+                 completed.completion_status == 0U &&
+                 completed.completion_message == 0U && completed.req == false &&
+                 completed.phase_order_count == 6U &&
+                 completed.phase_order[0] == PCFX_DIAG_PHASE_IDLE &&
+                 completed.phase_order[1] == PCFX_DIAG_PHASE_COMMAND &&
+                 completed.phase_order[2] == PCFX_DIAG_PHASE_DATA_IN &&
+                 completed.phase_order[3] == PCFX_DIAG_PHASE_STATUS &&
+                 completed.phase_order[4] == PCFX_DIAG_PHASE_MESSAGE &&
+                 completed.phase_order[5] == PCFX_DIAG_PHASE_COMPLETE &&
+                 completed.irq_assertions == 1U &&
+                 completed.irq_acknowledgements == 1U &&
+                 completed.irq_clear_during_data &&
+                 completed.irq_asserted_for_status &&
+                 completed.irq_cleared_by_register_ack &&
+                 completed.invalid_handshakes == 0U &&
+                 completed.acknowledge_rises == completed.acknowledge_falls;
+    }
+    if (passed) {
+        passed = run_scan(diagnostic, 0U, &released);
+        if (passed) {
+            released_pixel = released.xrgb8888[0];
+            released_sample = released.pcm_stereo[0];
+            released_right_sample = released.pcm_stereo[1];
+        }
+        if (passed) {
+            passed = run_scan(diagnostic, UINT32_C(0x001f), &pressed);
+        }
+        if (passed) {
+            pressed_pixel = pressed.xrgb8888[0];
+            pressed_sample = pressed.pcm_stereo[0];
+            pressed_right_sample = pressed.pcm_stereo[1];
+        }
+        if (passed) {
+            passed = run_scan(diagnostic, 0U, &released_again);
+        }
+        if (passed) {
+            released_again_pixel = released_again.xrgb8888[0];
+            released_again_sample = released_again.pcm_stereo[0];
+            released_again_right_sample = released_again.pcm_stereo[1];
+        }
+    }
+    if (passed) {
+        passed = released.pad_scans == 1U && pressed.pad_scans == 2U &&
+                 released_again.pad_scans == 3U &&
+                 released.pad_low[0] == 0U &&
+                 pressed.pad_low[1] == UINT16_C(0x001f) &&
+                 released_again.pad_low[2] == 0U &&
+                 released.pad_high[0] == UINT16_C(0xf000) &&
+                 pressed.pad_high[1] == UINT16_C(0xf000) &&
+                 released_again.pad_high[2] == UINT16_C(0xf000) &&
+                 released_again.pad_status_acknowledgements == 3U &&
+                 released.palette_entry_zero == 0U &&
+                 pressed.palette_entry_zero == UINT16_C(0x001f) &&
+                 released_again.palette_entry_zero == 0U &&
+                 released.frame_width == PCFX_DIAG_FRAME_WIDTH &&
+                 released.frame_height == PCFX_DIAG_FRAME_HEIGHT &&
+                 released.pixel_count ==
+                     PCFX_DIAG_FRAME_WIDTH * PCFX_DIAG_FRAME_HEIGHT &&
+                 released.pcm_rate == PCFX_DIAG_PCM_RATE &&
+                 released.pcm_frames == PCFX_DIAG_PCM_FRAMES &&
+                 released_pixel == EXPECTED_PALETTE_PIXEL &&
+                 pressed_pixel == PRESSED_PALETTE_PIXEL &&
+                 released_again_pixel == EXPECTED_PALETTE_PIXEL &&
+                 released_sample == RELEASED_PCM &&
+                 released_right_sample == RELEASED_PCM &&
+                 pressed_sample == PRESSED_PCM &&
+                 pressed_right_sample == PRESSED_PCM &&
+                 released_again_sample == RELEASED_PCM &&
+                 released_again_right_sample == RELEASED_PCM;
+    }
+    report_test("guest reads authored sector and drives independent pad A/V",
+                passed, passed ? NULL : snapshot_detail(diagnostic, detail,
+                                                       sizeof(detail)));
+
+    if (passed) {
+        struct pcfx_diag_snapshot replay;
+        uint32_t replay_pixel;
+        int16_t replay_sample;
+        passed = pcfx_diagnostic_reset(diagnostic) &&
+                 run_to_completion(diagnostic) &&
+                 run_scan(diagnostic, 0U, &replay);
+        replay_pixel = passed ? replay.xrgb8888[0] : 0U;
+        replay_sample = passed ? replay.pcm_stereo[0] : 0;
+        passed = passed && replay.guest_sector_sum == UINT32_C(0x011d) &&
+                 replay.pad_scans == 1U && replay_pixel == released_pixel &&
+                 replay_sample == released_sample;
+    }
+    report_test("reset replays guest and output deterministically", passed,
+                passed ? NULL : snapshot_detail(diagnostic, detail,
+                                               sizeof(detail)));
+    pcfx_diagnostic_destroy(diagnostic);
+}
+
+static void test_rejected_replacement_preserves_run(void)
+{
+    uint8_t track[AUTHORED_TRACK_SIZE];
+    uint8_t oversized[AUTHORED_TRACK_SIZE + 1U];
+    struct pcfx_diagnostic *diagnostic =
+        pcfx_diagnostic_create(PCFX_DIAG_GUEST_READ6);
+    struct pcfx_diag_snapshot before;
+    struct pcfx_diag_snapshot after;
+    char detail[320];
+    bool passed = diagnostic != NULL;
+    if (passed) {
+        authored_track_build(track);
+        memcpy(oversized, track, sizeof(track));
+        oversized[AUTHORED_TRACK_SIZE] = 0U;
+        passed = pcfx_diagnostic_load_track(diagnostic, track, sizeof(track)) &&
+                 pcfx_diagnostic_reset(diagnostic) &&
+                 pcfx_diagnostic_advance(diagnostic, 0U, 500U) ==
+                     PCFX_DIAG_BUDGET_EXHAUSTED &&
+                 valid_snapshot(diagnostic, &before);
+    }
+    if (passed) {
+        uint8_t wrong_magic[AUTHORED_TRACK_SIZE];
+        memcpy(wrong_magic, track, sizeof(track));
+        wrong_magic[0] ^= UINT8_C(0x01);
+        passed = !pcfx_diagnostic_load_track(diagnostic, NULL, sizeof(track)) &&
+                 !pcfx_diagnostic_load_track(diagnostic, track,
+                                            sizeof(track) - 1U) &&
+                 !pcfx_diagnostic_load_track(diagnostic, oversized,
+                                            sizeof(oversized)) &&
+                 !pcfx_diagnostic_load_track(diagnostic, wrong_magic,
+                                            sizeof(wrong_magic)) &&
+                 valid_snapshot(diagnostic, &after) &&
+                 before.guest_work == after.guest_work && before.pc == after.pc &&
+                 before.phase == after.phase && run_to_completion(diagnostic) &&
+                 valid_snapshot(diagnostic, &after) &&
+                 after.guest_sector_sum == UINT32_C(0x011d) &&
+                 after.guest_sector_bytes == 2048U;
+    }
+    report_test("invalid tracks preserve and resume active guest", passed,
+                passed ? NULL : snapshot_detail(diagnostic, detail,
+                                               sizeof(detail)));
+    pcfx_diagnostic_destroy(diagnostic);
+}
+
+static void test_admitted_mutation_reaches_guest(void)
+{
+    uint8_t track[AUTHORED_TRACK_SIZE];
+    struct pcfx_diagnostic *diagnostic =
+        pcfx_diagnostic_create(PCFX_DIAG_GUEST_READ6);
+    struct pcfx_diag_snapshot completed;
+    struct pcfx_diag_snapshot scanned;
+    char detail[320];
+    bool passed = diagnostic != NULL;
+    if (passed) {
+        authored_track_build(track);
+        track[AUTHORED_SECTOR_SIZE + 73U] = UINT8_C(0x59);
+        passed = pcfx_diagnostic_load_track(diagnostic, track, sizeof(track)) &&
+                 pcfx_diagnostic_reset(diagnostic) &&
+                 run_to_completion(diagnostic) &&
+                 valid_snapshot(diagnostic, &completed) &&
+                 completed.guest_sector_sum == UINT32_C(0x011c) &&
+                 completed.guest_sector_bytes == 2048U &&
+                 completed.acknowledged_sector_bytes == 2048U &&
+                 run_scan(diagnostic, 0U, &scanned) &&
+                 scanned.palette_entry_zero == MUTATED_PALETTE &&
+                 scanned.xrgb8888[0] == MUTATED_PALETTE_PIXEL;
+    }
+    report_test("admitted sector mutation changes guest sum and backdrop",
+                passed, passed ? NULL : snapshot_detail(diagnostic, detail,
+                                                       sizeof(detail)));
+    pcfx_diagnostic_destroy(diagnostic);
+}
+
+static void test_bad_command_stops_without_sector(void)
+{
+    uint8_t track[AUTHORED_TRACK_SIZE];
+    struct pcfx_diagnostic *diagnostic =
+        pcfx_diagnostic_create(PCFX_DIAG_GUEST_BAD_COMMAND);
+    struct pcfx_diag_snapshot before;
+    struct pcfx_diag_snapshot after;
+    char detail[320];
+    enum pcfx_diag_state state = PCFX_DIAG_NOT_READY;
+    bool passed = diagnostic != NULL;
+    if (passed) {
+        authored_track_build(track);
+        passed = pcfx_diagnostic_load_track(diagnostic, track, sizeof(track)) &&
+                 pcfx_diagnostic_reset(diagnostic);
+    }
+    if (passed) {
+        state = pcfx_diagnostic_advance(diagnostic, 0U, GUEST_BUDGET);
+        passed = state == PCFX_DIAG_GUEST_STOPPED &&
+                 valid_snapshot(diagnostic, &before) && before.stopped &&
+                 before.diagnostic_fault == PCFX_DIAG_FAULT_ILLEGAL_IO &&
+                 before.phase == PCFX_DIAG_PHASE_FAULT &&
+                 before.guest_sector_bytes == 0U &&
+                 before.acknowledged_sector_bytes == 0U &&
+                 before.guest_work < GUEST_BUDGET;
+    }
+    if (passed) {
+        state = pcfx_diagnostic_advance(diagnostic, 0U, GUEST_BUDGET);
+        passed = state == PCFX_DIAG_GUEST_STOPPED &&
+                 valid_snapshot(diagnostic, &after) &&
+                 after.guest_work == before.guest_work && after.pc == before.pc &&
+                 after.fault == before.fault &&
+                 after.diagnostic_fault == before.diagnostic_fault &&
+                 after.phase == before.phase;
+    }
+    report_test("unsupported command reaches stable bounded guest stop", passed,
+                passed ? NULL : snapshot_detail(diagnostic, detail,
+                                               sizeof(detail)));
+    pcfx_diagnostic_destroy(diagnostic);
+}
+
+int main(int argc, char **argv)
+{
+    if (argc == 2 && strcmp(argv[1], "--quiet") == 0) {
+        quiet = true;
+    }
+    test_authored_data_and_av();
+    test_rejected_replacement_preserves_run();
+    test_admitted_mutation_reaches_guest();
+    test_bad_command_stops_without_sector();
+    if (!quiet || failures != 0U) {
+        printf("1..%u\n", test_number);
+    }
+    return failures == 0U ? EXIT_SUCCESS : EXIT_FAILURE;
+}

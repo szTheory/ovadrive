@@ -10,6 +10,14 @@
 #define PCFX_ROM_SIZE UINT32_C(0x00100000)
 #define PCFX_RESET_PC UINT32_C(0xfffffff0)
 
+#define PCFX_DIAG_TRACK_SIZE 4096U
+#define PCFX_DIAG_SECTOR_SIZE 2048U
+#define PCFX_DIAG_FIRST_DATA_DELAY 32U
+#define PCFX_DIAG_FRAME_WIDTH 32U
+#define PCFX_DIAG_FRAME_HEIGHT 24U
+#define PCFX_DIAG_PCM_RATE 48000U
+#define PCFX_DIAG_PCM_FRAMES 32U
+
 enum pcfx_fault_cause {
     PCFX_FAULT_NONE = 0,
     PCFX_FAULT_UNALIGNED_FETCH,
@@ -22,6 +30,13 @@ enum pcfx_step_result {
     PCFX_STEP_OK = 0,
     PCFX_STEP_STOPPED
 };
+
+typedef bool (*pcfx_io_read16_fn)(void *context,
+                                  uint32_t address,
+                                  uint16_t *value);
+typedef bool (*pcfx_io_write16_fn)(void *context,
+                                   uint32_t address,
+                                   uint16_t value);
 
 struct pcfx_stop {
     enum pcfx_fault_cause cause;
@@ -36,10 +51,117 @@ struct pcfx_machine {
     size_t rom_size;
     uint32_t pc;
     uint32_t gpr[32];
+    uint16_t current_instruction;
+    bool flag_cy;
+    bool flag_ov;
+    bool flag_sign;
+    bool flag_zero;
+    pcfx_io_read16_fn io_read16;
+    pcfx_io_write16_fn io_write16;
+    void *io_context;
     bool stopped;
     struct pcfx_stop stop;
     uint8_t ram[PCFX_RAM_SIZE];
 };
+
+enum pcfx_diag_guest {
+    PCFX_DIAG_GUEST_READ6 = 0,
+    PCFX_DIAG_GUEST_BAD_COMMAND
+};
+
+enum pcfx_diag_phase {
+    PCFX_DIAG_PHASE_IDLE = 0,
+    PCFX_DIAG_PHASE_COMMAND,
+    PCFX_DIAG_PHASE_DATA_IN,
+    PCFX_DIAG_PHASE_STATUS,
+    PCFX_DIAG_PHASE_MESSAGE,
+    PCFX_DIAG_PHASE_COMPLETE,
+    PCFX_DIAG_PHASE_FAULT
+};
+
+enum pcfx_diag_state {
+    PCFX_DIAG_RUNNING = 0,
+    PCFX_DIAG_GUEST_COMPLETE,
+    PCFX_DIAG_GUEST_STOPPED,
+    PCFX_DIAG_BUDGET_EXHAUSTED,
+    PCFX_DIAG_NOT_READY
+};
+
+enum pcfx_diag_fault {
+    PCFX_DIAG_FAULT_NONE = 0,
+    PCFX_DIAG_FAULT_UNALIGNED_IO,
+    PCFX_DIAG_FAULT_UNSUPPORTED_IO,
+    PCFX_DIAG_FAULT_ILLEGAL_IO
+};
+
+/* Output spans are borrowed from an instance and remain valid until its next
+ * advance, reset, load, or destroy call. Guest work counts successful V810
+ * instructions; PCM frames and XRGB8888 pixels are host-output units. */
+struct pcfx_diag_snapshot {
+    enum pcfx_diag_phase phase;
+    enum pcfx_fault_cause fault;
+    enum pcfx_diag_fault diagnostic_fault;
+    uint32_t pc;
+    bool has_fault_address;
+    uint32_t fault_address;
+    uint16_t instruction_word;
+    bool stopped;
+    uint64_t guest_work;
+    uint32_t guest_sector_bytes;
+    uint32_t acknowledged_sector_bytes;
+    uint32_t guest_sector_sum;
+    uint32_t guest_completion_marker;
+    uint16_t command_bytes[6];
+    uint8_t command_byte_count;
+    uint64_t command_accepted_guest_work;
+    uint64_t first_data_guest_work;
+    uint8_t completion_status;
+    uint8_t completion_message;
+    uint32_t data_delay_remaining;
+    bool req;
+    bool irq_asserted;
+    uint32_t irq_assertions;
+    uint32_t irq_acknowledgements;
+    bool irq_clear_during_data;
+    bool irq_asserted_for_status;
+    bool irq_cleared_by_register_ack;
+    uint32_t request_assertions;
+    uint32_t acknowledge_rises;
+    uint32_t acknowledge_falls;
+    uint32_t invalid_handshakes;
+    uint8_t phase_order_count;
+    enum pcfx_diag_phase phase_order[6];
+    uint32_t pad_scans;
+    uint16_t pad_low[3];
+    uint16_t pad_high[3];
+    uint32_t pad_status_acknowledgements;
+    uint16_t palette_entry_zero;
+    uint16_t psg_frequency;
+    uint8_t psg_control;
+    uint8_t psg_waveform_first_sample;
+    const uint32_t *xrgb8888;
+    size_t pixel_count;
+    size_t frame_width;
+    size_t frame_height;
+    const int16_t *pcm_stereo;
+    size_t pcm_frames;
+    uint32_t pcm_rate;
+};
+
+struct pcfx_diagnostic;
+
+struct pcfx_diagnostic *pcfx_diagnostic_create(enum pcfx_diag_guest guest);
+void pcfx_diagnostic_destroy(struct pcfx_diagnostic *diagnostic);
+bool pcfx_diagnostic_load_track(struct pcfx_diagnostic *diagnostic,
+                                const uint8_t *bytes,
+                                size_t size);
+bool pcfx_diagnostic_reset(struct pcfx_diagnostic *diagnostic);
+enum pcfx_diag_state pcfx_diagnostic_advance(
+    struct pcfx_diagnostic *diagnostic,
+    uint32_t pad_mask,
+    uint32_t instruction_budget);
+bool pcfx_diagnostic_snapshot(const struct pcfx_diagnostic *diagnostic,
+                             struct pcfx_diag_snapshot *snapshot);
 
 bool pcfx_machine_reset(struct pcfx_machine *machine,
                         const uint8_t *rom,

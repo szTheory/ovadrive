@@ -18,11 +18,11 @@ trap 'cleanup; exit 143' TERM
 cc_command=${CC:-cc}
 clang_command=${CLANG:-clang}
 if ! command -v "$cc_command" >/dev/null 2>&1; then
-    printf '%s\n' 'The reset witness requires a C11 compiler (cc); install the platform compiler toolchain.' >&2
+    printf '%s\n' 'The source witnesses require a C11 compiler (cc); install the platform compiler toolchain.' >&2
     exit 1
 fi
 if ! command -v "$clang_command" >/dev/null 2>&1; then
-    printf '%s\n' 'The reset witness requires Clang for static analysis and sanitizers; install Clang or the Xcode command line tools.' >&2
+    printf '%s\n' 'The source witnesses require Clang for static analysis and sanitizers; install Clang or the Xcode command line tools.' >&2
     exit 1
 fi
 
@@ -30,6 +30,11 @@ fi
     -Isrc src/pcfx_machine.c tests/reset_witness.c \
     -o "$scratch/reset-witness"
 "$scratch/reset-witness"
+
+"$cc_command" -std=c11 -Wall -Wextra -Wpedantic -Werror \
+    -Isrc src/pcfx_machine.c tests/data_disc_witness.c \
+    -o "$scratch/data-disc-witness"
+"$scratch/data-disc-witness"
 
 if ! "$clang_command" --analyze -std=c11 -Wall -Wextra -Wpedantic -Werror \
     -Xanalyzer -analyzer-output=plist -Isrc src/pcfx_machine.c \
@@ -43,6 +48,18 @@ if ! "$clang_command" --analyze -std=c11 -Wall -Wextra -Wpedantic -Werror \
     cat "$scratch/analyzer.log" >&2
     exit 1
 fi
+if ! "$clang_command" --analyze -std=c11 -Wall -Wextra -Wpedantic -Werror \
+    -Xanalyzer -analyzer-output=plist -Isrc src/pcfx_machine.c \
+    -o "$scratch/pcfx-machine-data.plist" >>"$scratch/analyzer.log" 2>&1; then
+    cat "$scratch/analyzer.log" >&2
+    exit 1
+fi
+if ! "$clang_command" --analyze -std=c11 -Wall -Wextra -Wpedantic -Werror \
+    -Xanalyzer -analyzer-output=plist -Isrc tests/data_disc_witness.c \
+    -o "$scratch/data-disc-witness.plist" >>"$scratch/analyzer.log" 2>&1; then
+    cat "$scratch/analyzer.log" >&2
+    exit 1
+fi
 
 "$clang_command" -std=c11 -Wall -Wextra -Wpedantic -Werror \
     -fsanitize=address,undefined -fno-sanitize-recover=all \
@@ -53,6 +70,17 @@ if ! ASAN_OPTIONS=detect_leaks=0:halt_on_error=1 \
     "$scratch/reset-witness-sanitized" --quiet \
     >"$scratch/sanitized.tap" 2>&1; then
     cat "$scratch/sanitized.tap" >&2
+    exit 1
+fi
+"$clang_command" -std=c11 -Wall -Wextra -Wpedantic -Werror \
+    -fsanitize=address,undefined -fno-sanitize-recover=all \
+    -fno-omit-frame-pointer -Isrc src/pcfx_machine.c tests/data_disc_witness.c \
+    -o "$scratch/data-disc-witness-sanitized"
+if ! ASAN_OPTIONS=detect_leaks=0:halt_on_error=1 \
+    UBSAN_OPTIONS=halt_on_error=1 \
+    "$scratch/data-disc-witness-sanitized" --quiet \
+    >"$scratch/data-disc-sanitized.tap" 2>&1; then
+    cat "$scratch/data-disc-sanitized.tap" >&2
     exit 1
 fi
 printf '%s\n' '# clang-static-analysis=passed asan-ubsan=passed'
