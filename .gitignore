@@ -1,0 +1,8 @@
+/.planning/
+/.local/
+/.gsd/
+/build/
+/build-*/
+/out/
+/dist/
+.DS_Store
