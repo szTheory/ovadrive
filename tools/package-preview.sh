@@ -1,0 +1,167 @@
+#!/bin/sh
+set -eu
+
+if [ "$#" -ne 1 ]; then
+    printf '%s\n' 'usage: sh tools/package-preview.sh OUTPUT_DIR' >&2
+    exit 2
+fi
+
+os=$(uname -s)
+arch=$(uname -m)
+if [ "$os/$arch" != 'Linux/x86_64' ]; then
+    printf '%s\n' 'The preview package requires a Linux x86-64 host.' >&2
+    exit 1
+fi
+
+root=$(git rev-parse --show-toplevel)
+cd "$root"
+if [ -n "$(git status --porcelain)" ]; then
+    printf '%s\n' 'The preview package requires a clean source revision.' >&2
+    exit 1
+fi
+
+out_dir=$1
+mkdir -p "$out_dir"
+out_dir=$(cd "$out_dir" && pwd -P)
+archive_name=ovadrive-preview-linux-x86_64.tar.gz
+
+scratch=$(mktemp -d "${TMPDIR:-/tmp}/ovadrive-preview.XXXXXX")
+publish=
+cleanup() {
+    if [ -n "${publish:-}" ]; then
+        rm -rf "$publish"
+    fi
+    if [ -n "${scratch:-}" ]; then
+        rm -rf "$scratch"
+    fi
+}
+trap cleanup EXIT
+trap 'cleanup; exit 129' HUP
+trap 'cleanup; exit 130' INT
+trap 'cleanup; exit 143' TERM
+
+stage=$scratch/stage
+install=$scratch/installed
+work=$scratch/work
+archive_path=$scratch/$archive_name
+mkdir -p "$stage" "$install" "$work"
+
+cc_command=${CC:-cc}
+if ! command -v "$cc_command" >/dev/null 2>&1; then
+    printf '%s\n' 'The preview package requires a C11 compiler (cc).' >&2
+    exit 1
+fi
+
+"$cc_command" -std=c11 -Wall -Wextra -Wpedantic -Werror \
+    -fPIC -shared -Wl,-z,defs -Isrc -Ithird_party/libretro \
+    src/pcfx_machine.c src/ovadrive_libretro.c \
+    -o "$stage/ovadrive_libretro.so"
+"$cc_command" -std=c11 -Wall -Wextra -Wpedantic -Werror \
+    -Itests -Ithird_party/libretro tests/installed_preview.c -ldl \
+    -o "$work/installed-preview"
+
+cp packaging/ovadrive_libretro.info "$stage/ovadrive_libretro.info"
+"$work/installed-preview" --write-fixture "$stage/diagnostic.ovd"
+cp docs/pc-fx-preview.md "$stage/README.md"
+cp LICENSE "$stage/LICENSE"
+awk 'NR <= 28 { print }' third_party/libretro/libretro.h \
+    > "$stage/LIBRETRO-MIT.txt"
+chmod 0755 "$stage"
+chmod 0644 "$stage"/*
+
+expected_members=$(printf '%s\n' \
+    LIBRETRO-MIT.txt LICENSE README.md diagnostic.ovd \
+    ovadrive_libretro.info ovadrive_libretro.so | LC_ALL=C sort)
+staged_members=$(find "$stage" -mindepth 1 -maxdepth 1 -type f \
+    -print | sed 's|.*/||' | LC_ALL=C sort)
+staged_count=$(find "$stage" -mindepth 1 -maxdepth 1 -print | wc -l | tr -d ' ')
+if [ "$staged_count" != 6 ] || [ "$staged_members" != "$expected_members" ]; then
+    printf '%s\n' 'The staged package does not match the six-file allowlist.' >&2
+    exit 1
+fi
+
+tar -czf "$archive_path" -C "$stage" \
+    ovadrive_libretro.so ovadrive_libretro.info diagnostic.ovd \
+    README.md LICENSE LIBRETRO-MIT.txt
+tar -tvzf "$archive_path" > "$scratch/archive-verbose"
+if ! awk 'NF > 0 && substr($1, 1, 1) == "-" { print $NF; next }
+          { exit 1 }' "$scratch/archive-verbose" \
+    > "$scratch/archive-regulars"; then
+    printf '%s\n' 'The archive contains a non-regular member.' >&2
+    exit 1
+fi
+LC_ALL=C sort "$scratch/archive-regulars" > "$scratch/archive-members"
+if [ "$(wc -l < "$scratch/archive-members" | tr -d ' ')" != 6 ] ||
+   [ "$(cat "$scratch/archive-members")" != "$expected_members" ]; then
+    printf '%s\n' 'The archive members do not match the six-file allowlist.' >&2
+    exit 1
+fi
+
+tar -xzf "$archive_path" -C "$install"
+if [ "$(find "$install" -mindepth 1 -maxdepth 1 -type f | wc -l | tr -d ' ')" != 6 ] ||
+   [ -n "$(find "$install" -mindepth 1 -maxdepth 1 ! -type f -print)" ]; then
+    printf '%s\n' 'The extracted install does not contain six regular files.' >&2
+    exit 1
+fi
+
+(
+    cd "$work"
+    ./installed-preview --smoke \
+        "$install/ovadrive_libretro.so" \
+        "$install/ovadrive_libretro.info" \
+        "$install/diagnostic.ovd"
+)
+
+sed 's/^corename = "Ovadrive"$/corename = "Mismatch"/' \
+    "$install/ovadrive_libretro.info" > "$scratch/mismatch.info"
+if cmp -s "$install/ovadrive_libretro.info" "$scratch/mismatch.info"; then
+    printf '%s\n' 'Could not create the metadata mismatch control.' >&2
+    exit 1
+fi
+if (
+    cd "$work"
+    ./installed-preview --smoke \
+        "$install/ovadrive_libretro.so" "$scratch/mismatch.info" \
+        "$install/diagnostic.ovd"
+) > "$scratch/metadata-negative.log" 2>&1; then
+    printf '%s\n' 'The metadata mismatch control unexpectedly passed.' >&2
+    exit 1
+fi
+if ! grep -Fq 'metadata does not match the ABI and preview contract' \
+    "$scratch/metadata-negative.log"; then
+    printf '%s\n' 'The metadata mismatch control failed for an unexpected reason.' >&2
+    exit 1
+fi
+
+revision=$(git rev-parse HEAD)
+compiler=$($cc_command --version | sed -n '1p')
+image=unknown
+if [ -r /etc/os-release ]; then
+    image=$(awk -F= '$1 == "PRETTY_NAME" { gsub(/^"|"$/, "", $2); print $2; exit }' /etc/os-release)
+fi
+(cd "$scratch" && sha256sum "$archive_name" > "$archive_name.sha256")
+digest=$(awk '{ print $1 }' "$scratch/$archive_name.sha256")
+{
+    printf 'Source revision: %s\n' "$revision"
+    printf 'Runner OS/architecture: %s/%s\n' "$os" "$arch"
+    printf 'Runner image: %s\n' "${image:-unknown}"
+    printf 'Compiler: %s\n' "$compiler"
+    printf 'Archive: %s\n' "$archive_name"
+    printf 'Archive SHA-256: %s\n' "$digest"
+    printf '%s\n' 'Verified scope: exact extracted package; six regular members; ABI and metadata identity; bounded authored fixture; wrong-magic refusal; neutral and port-0 A video callbacks; 800 stereo PCM frames at 48 kHz; unload and deinit output suppression; metadata mismatch negative control.'
+    printf '%s\n' 'Frontend launch and presented output: pending.'
+    printf '%s\n' 'Steam Deck core selection, physical controls, presented video, audible sound and quit: pending.'
+} > "$scratch/$archive_name.evidence.txt"
+
+publish=$(mktemp -d "$out_dir/.ovadrive-preview-publish.XXXXXX")
+cp "$archive_path" "$publish/$archive_name"
+cp "$scratch/$archive_name.sha256" "$publish/$archive_name.sha256"
+cp "$scratch/$archive_name.evidence.txt" "$publish/$archive_name.evidence.txt"
+mv "$publish/$archive_name" "$out_dir/$archive_name"
+mv "$publish/$archive_name.sha256" "$out_dir/$archive_name.sha256"
+mv "$publish/$archive_name.evidence.txt" "$out_dir/$archive_name.evidence.txt"
+rmdir "$publish"
+publish=
+
+printf 'Created %s/%s\n' "$out_dir" "$archive_name"
+printf 'SHA-256 %s\n' "$digest"

@@ -1,0 +1,8 @@
+display_name = "Ovadrive PC-FX Preview"
+corename = "Ovadrive"
+display_version = "0.1"
+supported_extensions = "ovd"
+supports_no_game = "false"
+firmware_count = "0"
+license = "Apache-2.0"
+systemname = "PC-FX"
