@@ -36,6 +36,12 @@ fi
     -o "$scratch/data-disc-witness"
 "$scratch/data-disc-witness"
 
+"$cc_command" -std=c11 -Wall -Wextra -Wpedantic -Werror \
+    -Isrc -Itests -Ithird_party/libretro src/pcfx_machine.c \
+    src/ovadrive_libretro.c tests/libretro_witness.c \
+    -o "$scratch/libretro-witness"
+"$scratch/libretro-witness"
+
 if ! "$clang_command" --analyze -std=c11 -Wall -Wextra -Wpedantic -Werror \
     -Xanalyzer -analyzer-output=plist -Isrc src/pcfx_machine.c \
     -o "$scratch/pcfx-machine.plist" >"$scratch/analyzer.log" 2>&1; then
@@ -60,6 +66,20 @@ if ! "$clang_command" --analyze -std=c11 -Wall -Wextra -Wpedantic -Werror \
     cat "$scratch/analyzer.log" >&2
     exit 1
 fi
+if ! "$clang_command" --analyze -std=c11 -Wall -Wextra -Wpedantic -Werror \
+    -Xanalyzer -analyzer-output=plist -Isrc -Ithird_party/libretro \
+    src/ovadrive_libretro.c -o "$scratch/ovadrive-libretro.plist" \
+    >>"$scratch/analyzer.log" 2>&1; then
+    cat "$scratch/analyzer.log" >&2
+    exit 1
+fi
+if ! "$clang_command" --analyze -std=c11 -Wall -Wextra -Wpedantic -Werror \
+    -Xanalyzer -analyzer-output=plist -Isrc -Itests -Ithird_party/libretro \
+    tests/libretro_witness.c -o "$scratch/libretro-witness.plist" \
+    >>"$scratch/analyzer.log" 2>&1; then
+    cat "$scratch/analyzer.log" >&2
+    exit 1
+fi
 
 "$clang_command" -std=c11 -Wall -Wextra -Wpedantic -Werror \
     -fsanitize=address,undefined -fno-sanitize-recover=all \
@@ -81,6 +101,18 @@ if ! ASAN_OPTIONS=detect_leaks=0:halt_on_error=1 \
     "$scratch/data-disc-witness-sanitized" --quiet \
     >"$scratch/data-disc-sanitized.tap" 2>&1; then
     cat "$scratch/data-disc-sanitized.tap" >&2
+    exit 1
+fi
+"$clang_command" -std=c11 -Wall -Wextra -Wpedantic -Werror \
+    -fsanitize=address,undefined -fno-sanitize-recover=all \
+    -fno-omit-frame-pointer -Isrc -Itests -Ithird_party/libretro \
+    src/pcfx_machine.c src/ovadrive_libretro.c tests/libretro_witness.c \
+    -o "$scratch/libretro-witness-sanitized"
+if ! ASAN_OPTIONS=detect_leaks=0:halt_on_error=1 \
+    UBSAN_OPTIONS=halt_on_error=1 \
+    "$scratch/libretro-witness-sanitized" \
+    >"$scratch/libretro-sanitized.tap" 2>&1; then
+    cat "$scratch/libretro-sanitized.tap" >&2
     exit 1
 fi
 printf '%s\n' '# clang-static-analysis=passed asan-ubsan=passed'
