@@ -5,6 +5,11 @@ After cloning, run `git config core.hooksPath .githooks` once. Run
 source checkout. Add the implementation's checks to this entry point when
 they become available.
 
+To build the Linux x86-64 preview from a clean checkout, run
+`sh tools/package-preview.sh dist/preview`. The command publishes the archive,
+checksum and evidence together after smoke checks pass; `OUTPUT_DIR` must not
+already exist.
+
 The hooks and CI reject reserved private paths in the source index and
 reachable history. Hooks can be bypassed. Require the Actions job when
 configuring branch protection. Review staged content and package contents as

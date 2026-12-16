@@ -20,9 +20,31 @@ if [ -n "$(git status --porcelain)" ]; then
     exit 1
 fi
 
-out_dir=$1
-mkdir -p "$out_dir"
-out_dir=$(cd "$out_dir" && pwd -P)
+out_path=$1
+case "$out_path" in
+    /*) ;;
+    *) out_path=$root/$out_path ;;
+esac
+while [ "$out_path" != / ] && [ "${out_path%/}" != "$out_path" ]; do
+    out_path=${out_path%/}
+done
+out_name=${out_path##*/}
+out_parent=${out_path%/*}
+if [ -z "$out_name" ] || [ "$out_name" = . ] || [ "$out_name" = .. ]; then
+    printf '%s\n' 'OUTPUT_DIR must name a new directory.' >&2
+    exit 2
+fi
+if [ -z "$out_parent" ]; then
+    out_parent=/
+fi
+mkdir -p "$out_parent"
+out_parent=$(CDPATH='' cd "$out_parent" && pwd -P)
+out_dir=$out_parent/$out_name
+if [ -e "$out_dir" ] || [ -L "$out_dir" ]; then
+    printf 'The preview output directory already exists: %s\n' "$out_dir" >&2
+    printf '%s\n' 'Choose a fresh OUTPUT_DIR so the verified artifact set is published together.' >&2
+    exit 1
+fi
 archive_name=ovadrive-preview-linux-x86_64.tar.gz
 
 scratch=$(mktemp -d "${TMPDIR:-/tmp}/ovadrive-preview.XXXXXX")
@@ -153,13 +175,39 @@ digest=$(awk '{ print $1 }' "$scratch/$archive_name.sha256")
     printf '%s\n' 'Steam Deck core selection, physical controls, presented video, audible sound and quit: pending.'
 } > "$scratch/$archive_name.evidence.txt"
 
-publish=$(mktemp -d "$out_dir/.ovadrive-preview-publish.XXXXXX")
-cp "$archive_path" "$publish/$archive_name"
-cp "$scratch/$archive_name.sha256" "$publish/$archive_name.sha256"
-cp "$scratch/$archive_name.evidence.txt" "$publish/$archive_name.evidence.txt"
-mv "$publish/$archive_name" "$out_dir/$archive_name"
-mv "$publish/$archive_name.sha256" "$out_dir/$archive_name.sha256"
-mv "$publish/$archive_name.evidence.txt" "$out_dir/$archive_name.evidence.txt"
+publish=$(mktemp -d "$out_parent/.ovadrive-preview-publish.XXXXXX")
+publish_set=$publish/$out_name
+mkdir "$publish_set"
+cp "$archive_path" "$publish_set/$archive_name"
+cp "$scratch/$archive_name.sha256" "$publish_set/$archive_name.sha256"
+cp "$scratch/$archive_name.evidence.txt" "$publish_set/$archive_name.evidence.txt"
+expected_publish_members=$(printf '%s\n' \
+    "$archive_name" "$archive_name.sha256" "$archive_name.evidence.txt" | LC_ALL=C sort)
+staged_publish_members=$(find "$publish_set" -mindepth 1 -maxdepth 1 -type f \
+    -print | sed 's|.*/||' | LC_ALL=C sort)
+staged_publish_count=$(find "$publish_set" -mindepth 1 -maxdepth 1 -print | wc -l | tr -d ' ')
+if [ "$staged_publish_count" != 3 ] ||
+   [ "$staged_publish_members" != "$expected_publish_members" ]; then
+    printf '%s\n' 'The staged preview output does not contain the complete three-file set.' >&2
+    exit 1
+fi
+
+if ! mv -T --no-clobber "$publish_set" "$out_dir"; then
+    printf 'Could not publish the complete preview output directory: %s\n' "$out_dir" >&2
+    exit 1
+fi
+if [ -e "$publish_set" ] || [ -L "$publish_set" ]; then
+    printf 'The preview output directory appeared during publication; no files were replaced: %s\n' \
+        "$out_dir" >&2
+    exit 1
+fi
+published_members=$(find "$out_dir" -mindepth 1 -maxdepth 1 -type f \
+    -print | sed 's|.*/||' | LC_ALL=C sort)
+published_count=$(find "$out_dir" -mindepth 1 -maxdepth 1 -print | wc -l | tr -d ' ')
+if [ "$published_count" != 3 ] || [ "$published_members" != "$expected_publish_members" ]; then
+    printf 'The published preview output is incomplete: %s\n' "$out_dir" >&2
+    exit 1
+fi
 rmdir "$publish"
 publish=
 
