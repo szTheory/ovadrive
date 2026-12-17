@@ -50,6 +50,11 @@
 /* The timer's bit in the controller's mask and pending registers. */
 #define PCFX_IRQ_TIMER UINT16_C(0x0040)
 #define PCFX_IRQ_MASK_BITS UINT16_C(0x007f)
+#define PCFX_IRQ_VDC_A UINT16_C(0x0008)
+#define PCFX_IRQ_VDC_B UINT16_C(0x0002)
+/* Video controller control bit 3 and status bit 5: vertical blank. */
+#define PCFX_VDC_BLANK_ENABLE UINT16_C(0x0008)
+#define PCFX_VDC_BLANK_STATUS UINT8_C(0x20)
 #define PCFX_VCE_NEUTRAL_CHROMA UINT16_C(0x0088)
 #define PCFX_PSG_FREQUENCY_BASE UINT16_C(0x0080)
 #define PCFX_PAD_KOEND UINT16_C(0x0008)
@@ -351,6 +356,52 @@ uint16_t pcfx_video_status(struct pcfx_video_raster *raster, uint64_t clock)
         status |= UINT16_C(0x8000);
     }
     return status;
+}
+
+/* The raster line on which a controller's vertical blank begins: the first
+ * line after its display window, which starts after the sync and start
+ * spans. A window that runs past the frame ends at line 0 of the next one.
+ * Returns the frame length when the window never opens. */
+static uint32_t vdc_blank_line(const struct pcfx_vdc *vdc,
+                               uint32_t frame_lines)
+{
+    uint32_t window = ((uint32_t)vdc->vertical_sync & UINT32_C(0x1f)) +
+                      ((uint32_t)vdc->vertical_sync >> 8) + UINT32_C(2);
+    uint32_t end = window +
+                   ((uint32_t)vdc->display_height & UINT32_C(0x1ff)) +
+                   UINT32_C(2);
+    if (end < frame_lines) {
+        return end;
+    }
+    return window < frame_lines ? 0U : frame_lines;
+}
+
+/* Whether the raster's current line begins this controller's vertical
+ * blank. */
+static bool vdc_blanks_here(const struct pcfx_vdc *vdc,
+                            const struct pcfx_video_raster *raster)
+{
+    uint32_t frame_lines =
+        PCFX_FRAME_LINES - (uint32_t)(raster->mode & 1U);
+    return raster->line == vdc_blank_line(vdc, frame_lines);
+}
+
+/* Brings the raster up to a clock one line at a time, latching each enabled
+ * vertical blank it passes. Every raster advance in the machine goes through
+ * here, so none is missed. */
+static void advance_display(struct pcfx_machine *machine, uint64_t clock)
+{
+    struct pcfx_video_raster *raster = &machine->video_raster;
+    while (clock >= raster->line_start + PCFX_LINE_CLOCKS) {
+        advance_video(raster, raster->line_start + PCFX_LINE_CLOCKS);
+        for (unsigned chip = 0U; chip < 2U; ++chip) {
+            struct pcfx_vdc *vdc = &machine->vdc[chip];
+            if ((vdc->control & PCFX_VDC_BLANK_ENABLE) != 0U &&
+                vdc_blanks_here(vdc, raster)) {
+                vdc->status |= PCFX_VDC_BLANK_STATUS;
+            }
+        }
+    }
 }
 
 /* Where a readable KING register is kept and which of its bits exist. */
@@ -678,20 +729,96 @@ static void advance_timer(struct pcfx_machine *machine)
     }
 }
 
-/* The timer's level, 8 to 15, from the second priority register. */
-static unsigned timer_level(const struct pcfx_machine *machine)
+/* The sources' bits in the controller's mask and pending registers. */
+static const uint16_t irq_sources[3] = {PCFX_IRQ_TIMER, PCFX_IRQ_VDC_A,
+                                        PCFX_IRQ_VDC_B};
+
+static uint16_t irq_pending(const struct pcfx_machine *machine)
 {
-    return 8U + (((unsigned)machine->irq_priority[1] >> 6) & 7U);
+    uint16_t pending = 0U;
+    if ((machine->timer_control & PCFX_TIMER_REQUEST) != 0U) {
+        pending |= PCFX_IRQ_TIMER;
+    }
+    if ((machine->vdc[0].status & PCFX_VDC_BLANK_STATUS) != 0U) {
+        pending |= PCFX_IRQ_VDC_A;
+    }
+    if ((machine->vdc[1].status & PCFX_VDC_BLANK_STATUS) != 0U) {
+        pending |= PCFX_IRQ_VDC_B;
+    }
+    return pending;
 }
 
-/* Whether the mask and PSW would accept a timer interrupt now. */
-static bool timer_interrupt_accepted(const struct pcfx_machine *machine)
+/* A source's level, 8 to 15, from its three priority bits: the timer's in the
+ * second priority register, the video controllers' in the first. */
+static unsigned irq_level(const struct pcfx_machine *machine, uint16_t source)
+{
+    unsigned priority =
+        source == PCFX_IRQ_TIMER
+            ? (unsigned)machine->irq_priority[1] >> 6
+            : (unsigned)machine->irq_priority[0] >>
+                  (source == PCFX_IRQ_VDC_A ? 9U : 3U);
+    return 8U + (priority & 7U);
+}
+
+/* Whether the mask and PSW would accept an interrupt from a source now. */
+static bool irq_source_accepted(const struct pcfx_machine *machine,
+                                uint16_t source)
 {
     uint32_t psw = machine->system_register[PCFX_SYSREG_PSW];
-    return (machine->irq_mask & PCFX_IRQ_TIMER) == 0U &&
+    return (machine->irq_mask & source) == 0U &&
            (psw & (PCFX_PSW_NP | PCFX_PSW_EP | PCFX_PSW_ID)) == 0U &&
-           timer_level(machine) >=
+           irq_level(machine, source) >=
                (unsigned)((psw & PCFX_PSW_LEVEL) >> PCFX_PSW_LEVEL_SHIFT);
+}
+
+/* The highest level of the pending sources accepted now, or 0. */
+static unsigned irq_accepted_level(const struct pcfx_machine *machine)
+{
+    uint16_t pending = irq_pending(machine);
+    unsigned level = 0U;
+    for (size_t index = 0U; index < 3U; ++index) {
+        uint16_t source = irq_sources[index];
+        if ((pending & source) != 0U &&
+            irq_source_accepted(machine, source) &&
+            irq_level(machine, source) > level) {
+            level = irq_level(machine, source);
+        }
+    }
+    return level;
+}
+
+/* The next clock at which a source that would be accepted raises its
+ * request, or UINT64_MAX when none can. */
+static uint64_t irq_next_wake(const struct pcfx_machine *machine)
+{
+    uint64_t wake = UINT64_MAX;
+    if ((machine->timer_control &
+         (PCFX_TIMER_RUN | PCFX_TIMER_ENABLE | PCFX_TIMER_REQUEST)) ==
+            (PCFX_TIMER_RUN | PCFX_TIMER_ENABLE) &&
+        irq_source_accepted(machine, PCFX_IRQ_TIMER)) {
+        wake = machine->clock + machine->timer_counter;
+    }
+    for (unsigned chip = 0U; chip < 2U; ++chip) {
+        const struct pcfx_vdc *vdc = &machine->vdc[chip];
+        struct pcfx_video_raster raster = machine->video_raster;
+        if ((vdc->control & PCFX_VDC_BLANK_ENABLE) == 0U ||
+            !irq_source_accepted(machine,
+                                 chip == 0U ? PCFX_IRQ_VDC_A
+                                            : PCFX_IRQ_VDC_B)) {
+            continue;
+        }
+        /* The blank line comes at most once per frame. */
+        for (uint32_t step = 0U; step < 2U * PCFX_FRAME_LINES; ++step) {
+            advance_video(&raster, raster.line_start + PCFX_LINE_CLOCKS);
+            if (vdc_blanks_here(vdc, &raster)) {
+                if (raster.line_start < wake) {
+                    wake = raster.line_start;
+                }
+                break;
+            }
+        }
+    }
+    return wake;
 }
 
 /* NEC maskable interrupt entry. The current PC is the next instruction; the
@@ -722,9 +849,7 @@ static bool read_system_port(const struct pcfx_machine *machine,
 {
     switch (address) {
     case PCFX_PORT_IRQ_PENDING:
-        *value = (machine->timer_control & PCFX_TIMER_REQUEST) != 0U
-                     ? PCFX_IRQ_TIMER
-                     : 0U;
+        *value = irq_pending(machine);
         return true;
     case PCFX_PORT_IRQ_MASK:
         *value = machine->irq_mask;
@@ -782,9 +907,10 @@ static bool write_system_port(struct pcfx_machine *machine,
     }
 }
 
-/* Ports read while no device callbacks are attached. Video controller status
- * bits need an interrupt enable, a transfer or a VRAM access, and all of those
- * stop the guest, so the status is zero. The encoder status carries the
+/* Ports read while no device callbacks are attached. The only video controller
+ * status bit that can be set is vertical blank, with its enable on; the others
+ * need an enable, a transfer or a VRAM read that stops the guest. A read clears
+ * it and releases the controller's interrupt line. The encoder status carries the
  * selected register in its low bits; forming it moves the raster up to the
  * current clock. KING sub-channel data is constantly zero: no medium delivers
  * any, and enabling its capture stays refused. Every KING interrupt source
@@ -800,14 +926,19 @@ static bool read_builtin_port(struct pcfx_machine *machine,
         if (width != 2U) {
             return false;
         }
+        advance_display(machine, machine->clock);
         *value = (uint32_t)pcfx_video_status(&machine->video_raster,
                                              machine->clock) |
                  machine->video_select;
         return true;
     case PCFX_PORT_VDC_A:
-    case PCFX_PORT_VDC_B:
-        *value = 0U;
+    case PCFX_PORT_VDC_B: {
+        struct pcfx_vdc *vdc = &machine->vdc[address == PCFX_PORT_VDC_B];
+        advance_display(machine, machine->clock);
+        *value = vdc->status;
+        vdc->status = 0U;
         return true;
+    }
     case PCFX_PORT_KING_SELECT:
         if (width != 2U) {
             return false;
@@ -913,13 +1044,42 @@ static bool vdc_write_is_inert(unsigned select, uint32_t value)
     case 0x0eU: /* memory width and display timing */
     case 0x10U: case 0x11U: /* DMA source and destination */
         return true;
-    case 0x05U: /* control: interrupt enables */
-        return (value & UINT32_C(0x0f)) == 0U;
+    case 0x05U: /* control: only the vertical blank interrupt enable */
+        return (value & UINT32_C(0x07)) == 0U;
     case 0x0fU: /* DMA control: interrupt enables and repeat */
         return (value & UINT32_C(0x13)) == 0U;
     default:
         return false;
     }
+}
+
+/* A video controller data write at the low port, checked by the rule above.
+ * The control and vertical timing registers are kept for the vertical blank
+ * interrupt; a byte write replaces the low half. */
+static bool write_vdc_register(struct pcfx_machine *machine,
+                               unsigned chip,
+                               uint32_t width,
+                               uint32_t value)
+{
+    struct pcfx_vdc *vdc = &machine->vdc[chip];
+    unsigned select = machine->vdc_select[chip];
+    uint16_t *kept = select == 0x05U   ? &vdc->control
+                     : select == 0x0cU ? &vdc->vertical_sync
+                     : select == 0x0dU ? &vdc->display_height
+                                       : NULL;
+    if (!vdc_write_is_inert(select, value)) {
+        return false;
+    }
+    if (kept != NULL) {
+        /* Lines already passed keep the old setting. */
+        advance_display(machine, machine->clock);
+        if (width == 1U) {
+            value = (*kept & UINT32_C(0xff00)) | (value & UINT32_C(0xff));
+        }
+        *kept = (uint16_t)(select == 0x05U ? value & PCFX_VDC_BLANK_ENABLE
+                                           : value & UINT32_C(0xffff));
+    }
+    return true;
 }
 
 /* Encoder register data. Only the picture mode changes anything the guest can
@@ -929,7 +1089,7 @@ static bool write_video_register(struct pcfx_machine *machine, uint32_t value)
 {
     unsigned select = machine->video_select;
     if (select == 0U) {
-        advance_video(&machine->video_raster, machine->clock);
+        advance_display(machine, machine->clock);
         machine->video_raster.mode = (uint8_t)(value & UINT32_C(0x3));
         return true;
     }
@@ -971,8 +1131,9 @@ static bool write_builtin_port(struct pcfx_machine *machine,
         return true;
     case PCFX_PORT_VDC_A + 4U:
     case PCFX_PORT_VDC_B + 4U:
-        return vdc_write_is_inert(
-            machine->vdc_select[address == PCFX_PORT_VDC_B + 4U], value);
+        return write_vdc_register(machine,
+                                  address == PCFX_PORT_VDC_B + 4U, width,
+                                  value);
     case PCFX_PORT_KING_SELECT:
         machine->king_select = (uint8_t)(value & UINT32_C(0x7f));
         return true;
@@ -1361,29 +1522,26 @@ enum pcfx_step_result pcfx_machine_step(struct pcfx_machine *machine)
         return PCFX_STEP_STOPPED;
     }
     advance_timer(machine);
-    if (machine->halted) {
-        /* Only the timer can end a HALT here. A guest nothing modeled can
-         * wake stops instead of spinning, so a missing source shows. */
-        bool pending =
-            (machine->timer_control & PCFX_TIMER_REQUEST) != 0U;
-        bool counting =
-            (machine->timer_control &
-             (PCFX_TIMER_RUN | PCFX_TIMER_ENABLE)) ==
-            (PCFX_TIMER_RUN | PCFX_TIMER_ENABLE);
-        if (!timer_interrupt_accepted(machine) || (!pending && !counting)) {
+    advance_display(machine, machine->clock);
+    if (machine->halted && irq_accepted_level(machine) == 0U) {
+        /* A guest nothing modeled can wake stops instead of spinning, so a
+         * missing source shows. */
+        uint64_t wake = irq_next_wake(machine);
+        if (wake == UINT64_MAX) {
             /* HALT is a halfword, and the PC already follows it. */
             return stop_at(machine, PCFX_FAULT_HALT_WITHOUT_WAKE,
                            machine->pc - 2U, true, machine->pc - 2U);
         }
-        if (!pending) {
-            machine->clock += machine->timer_counter;
-            advance_timer(machine);
-        }
+        machine->clock = wake;
+        advance_timer(machine);
+        advance_display(machine, machine->clock);
     }
-    if ((machine->timer_control & PCFX_TIMER_REQUEST) != 0U &&
-        timer_interrupt_accepted(machine)) {
-        enter_interrupt(machine, timer_level(machine));
-        return PCFX_STEP_OK;
+    {
+        unsigned level = irq_accepted_level(machine);
+        if (level != 0U) {
+            enter_interrupt(machine, level);
+            return PCFX_STEP_OK;
+        }
     }
     instruction_pc = machine->pc;
     if ((instruction_pc & 1U) != 0U) {

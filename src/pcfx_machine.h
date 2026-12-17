@@ -118,6 +118,15 @@ struct pcfx_drive {
     uint8_t sense_code;
 };
 
+/* The part of a video display controller that raises the vertical blank
+ * interrupt. All zero after a cold reset. */
+struct pcfx_vdc {
+    uint16_t control;        /* Register 0x05, vertical blank enable only. */
+    uint16_t vertical_sync;  /* Register 0x0C: width bits 0-4, start 8-15. */
+    uint16_t display_height; /* Register 0x0D, bits 0-8. */
+    uint8_t status;          /* Bit 5: vertical blank seen; a read clears. */
+};
+
 /* Internal per-instance state. ROM bytes are borrowed and immutable. */
 struct pcfx_machine {
     const uint8_t *rom;
@@ -154,6 +163,7 @@ struct pcfx_machine {
     /* Built-in port latches, used only while io_context is NULL. */
     uint8_t king_select;
     uint8_t vdc_select[2];
+    struct pcfx_vdc vdc[2];
     /* Served by the built-in KING ports. */
     struct pcfx_drive drive;
     /* KING registers the guest can read back: DMA address (18 bits) and size
@@ -177,7 +187,7 @@ struct pcfx_machine {
     uint8_t backup_external[PCFX_BACKUP_SIZE];
     /* Guest time since cold reset in console master clock ticks (nominally
      * 21.47727 MHz). Executed instructions advance it, and a halted step
-     * moves it to the timer expiry that wakes the CPU. */
+     * moves it to the timer expiry or vertical blank that wakes the CPU. */
     uint64_t clock;
     bool stopped;
     struct pcfx_stop stop;

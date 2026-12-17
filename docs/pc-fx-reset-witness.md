@@ -77,8 +77,8 @@ attached; with one attached, the callbacks alone decide.
 | even ports `0x200` to `0x216` | writes | RAINBOW decoder settings, discarded; reads stop |
 | port `0x300` | writes, halfword reads | write: the selected encoder register, low 5 bits kept, 0 at reset; read: video encoder status from the [machine clock](#machine-clock-and-video-status), with the selected encoder register in bits 0 to 4; byte reads stop |
 | port `0x304` | writes | video encoder data for the selected register: `0x00` sets picture mode bits 0 and 1; `0x01`, `0x02` and `0x04` to `0x15` are display settings, discarded; every other register and all reads stop |
-| ports `0x400`, `0x500` | writes, byte and halfword reads | write: register select of the two video display controllers, low 5 bits kept, 0 at reset; read: status 0, since every event enable, transfer and VRAM access stops |
-| ports `0x404`, `0x504` | writes | video display controller data: discarded for registers that only keep a value (`0x00`, VRAM data `0x02`, `0x06` to `0x0E`, `0x10`, `0x11`), for `0x05` with the interrupt enables clear and for `0x0F` with interrupt enables and repeat clear; every other register and all reads stop |
+| ports `0x400`, `0x500` | writes, byte and halfword reads | write: register select of the two video display controllers, low 5 bits kept, 0 at reset; read: the [vertical blank](#vertical-blank-interrupt) status in bit 5, cleared by the read; every other status bit is 0, since its enable, transfer or VRAM read stops |
+| ports `0x404`, `0x504` | writes | video display controller data: discarded for registers that only keep a value (`0x00`, VRAM data `0x02`, `0x06` to `0x0E`, `0x10`, `0x11`), for `0x05` with the collision, overflow and raster enables clear (bit 3 enables the [vertical blank interrupt](#vertical-blank-interrupt)) and for `0x0F` with interrupt enables and repeat clear; every other register and all reads stop |
 | port `0x600` | writes, halfword reads | write: KING register select, low 7 bits kept, 0 at reset; read: the selected number with no interrupt pending, since every enable, transfer and disc stops; taken from pinned emulator behavior; byte reads stop |
 | ports `0x604`, `0x606` | writes | KING data, low and high half: accepted for registers that only keep a value (`0x09`, `0x0A`, `0x0C`, `0x0D`, `0x0F`, `0x10`, `0x12` to `0x16`, `0x20` to `0x25`, `0x28` to `0x3D`, `0x41` to `0x44`, `0x58` to `0x5A`, `0x5C` to `0x5E`, `0x61`), `0x00` to `0x03` drive the [empty CD drive](#empty-cd-drive), for `0x08` when bits 0 and 1 of the written half are clear, and for `0x0B`, `0x40` and `0x50` to `0x52` when the low half enables and starts nothing; every other register stops |
 | ports `0x604`, `0x606` | reads | KING sub-channel data, register `0x08`: 0, since no medium delivers any and enabling its capture stops; taken from pinned emulator behavior; the drive and kept registers are below; every other register and all other reads stop |
@@ -138,8 +138,8 @@ partly received command, so a command buffer cannot overflow.
 
 Each machine instance counts guest time in ticks of the console master clock,
 nominally 21.47727 MHz. Cold reset sets it to 0. An instruction that executes
-adds time, and a halted step moves the clock to the timer expiry that wakes the
-CPU; a guest stop and an interrupt entry add none. Host time never enters it. An
+adds time, and a halted step moves the clock to the timer expiry or vertical
+blank that wakes the CPU; a guest stop and an interrupt entry add none. Host time never enters it. An
 access observes the clock as it was before its own instruction is charged.
 
 The costs come from Table 5-11 of NEC's V810 Family user's manual,
@@ -208,8 +208,8 @@ callbacks, such as the diagnostic guest, never raises an interrupt.
 | Control | `0xF00` | bit 0 interrupt enable, bit 1 run, bit 2 interrupt request; 0 at reset. Writing bit 2 clear acknowledges, writing it set raises the request |
 | Period | `0xF80` | 16 bits, 0 counts as 65536; a write applies at the next reload or restart |
 | Counter | `0xFC0` | read only; master ticks left, divided by 15 and rounded up, low 16 bits |
-| Pending | `0xE00` | read only; bit `0x40` is the timer's request, masked or not |
-| Mask | `0xE40` | 7 bits, 1 masks; reads `0xFFFF` after reset until written. The timer is bit `0x40` |
+| Pending | `0xE00` | read only; bit `0x40` is the timer's request and bits `0x08` and `0x02` the vertical blank of the first and second video controller, masked or not |
+| Mask | `0xE40` | 7 bits, 1 masks; reads `0xFFFF` after reset until written. The bits are those of Pending |
 | Priorities | `0xE80`, `0xEC0` | 12 and 9 bits, 0 at reset; a write is kept only while the mask holds `0x7F`, otherwise accepted and ignored |
 
 The timer ticks once every 15 master clock ticks. A change of the run bit from
@@ -217,18 +217,20 @@ The timer ticks once every 15 master clock ticks. A change of the run bit from
 period and, with interrupt enable set, sets the request. With run clear the
 count is frozen.
 
-Delivery and `HALT` follow NEC U10082EJ1V0UM00. The timer's level is 8 plus bits
-6 to 8 of the `0xEC0` value. The interrupt is refused while PSW `NP`, `EP` or
-`ID` is set, or when the level is below PSW `I3` to `I0`. On entry `EIPC` takes
+Delivery and `HALT` follow NEC U10082EJ1V0UM00. A source's level is 8 plus a
+3-bit priority: bits 6 to 8 of the `0xEC0` value for the timer, and bits 9 to 11
+and 3 to 5 of the `0xE80` value for the first and second video controller. The
+highest level of the pending, unmasked sources is taken. It is refused while PSW
+`NP`, `EP` or `ID` is set, or when the level is below PSW `I3` to `I0`. On entry `EIPC` takes
 the next PC and `EIPSW` the PSW, the low half of `ECR` takes `0xFE00` plus the
 level times 16 (the upper half is kept), `EP` and `ID` are set, `AE` is cleared,
 `I` becomes the level plus 1, at most 15, and the PC moves to `0xFFFFFE00` plus
 the level times 16. Flags do not change.
 
 `HALT` waits for an accepted interrupt, and `EIPC` then holds the address after
-it. If PSW or the mask would refuse the timer, or no request is pending and the
-timer is not running with its interrupt enabled, the next step stops the guest
-with `halt-no-wake` instead of waiting.
+it. If no pending source would be accepted and neither the timer nor an enabled
+vertical blank can raise one that would, the next step stops the guest with
+`halt-no-wake` instead of waiting.
 
 Three simplifications:
 
@@ -239,6 +241,27 @@ Three simplifications:
   the next instruction boundary.
 
 No other interrupt source exists. Every enable for one still stops the guest.
+
+### Vertical blank interrupt
+
+Each video display controller can raise one interrupt at the start of its
+vertical blank. This follows the pinned emulator's behavior; it is not hardware
+evidence. Control register `0x05` bit 3 enables it. When the blank begins with
+the enable set, status bit 5 is set and the controller's line to the interrupt
+controller stays up until the status at port `0x400` or `0x500` is read.
+
+The blank's line comes from two registers, 0 at reset. Register `0x0C` holds a
+sync width in bits 0 to 4 and a display start in bits 8 to 15; register `0x0D`
+holds the display height in bits 0 to 8. The blank begins on raster line width
+plus start plus height plus 4. If that is past the last line but width plus
+start plus 2 is not, it begins at line 0; otherwise the window never opens and
+there is no interrupt. A byte write replaces the low half of these registers and
+of the control register.
+
+Approximations: the event is at the start of the line, not at a dot inside it;
+the registers are used as they stand when the line begins, not latched at sync;
+and a display window short enough to open twice in one frame raises once. No
+pixel, sprite or memory transfer is modeled.
 
 ## Witness scope
 

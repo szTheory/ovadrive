@@ -1851,7 +1851,7 @@ static void test_vdc_data(void)
             /* 00 02 05-11: address, VRAM data, control, scroll, timing and
              * DMA address. */
             bool latch = select == 0U || select == 2U || (select >= 5U && select <= 0x11U);
-            uint32_t enabling = select == 0x05U ? 0x0fU
+            uint32_t enabling = select == 0x05U ? 0x07U
                                 : select == 0x0fU ? 0x13U
                                                   : 0U;
             begin(0U, 0U);
@@ -1903,12 +1903,12 @@ static void test_vdc_data(void)
     report_test("video data neighbours and reads still stop", passed);
 }
 
-/* With no interrupt enable, transfer or VRAM access accepted, a video
- * controller status read is zero. */
+/* With the vertical blank enable clear and no other enable, transfer or VRAM
+ * access accepted, a video controller status read is zero. */
 static void test_vdc_status(void)
 {
     static const uint16_t reads[2] = {0xe041U, 0xe441U};
-    static const uint16_t enables[2][2] = {{0x05U, 0x08U}, {0x0fU, 0x01U}};
+    static const uint16_t enables[2][2] = {{0x05U, 0x04U}, {0x0fU, 0x01U}};
     bool passed = true;
     bool refused = true;
 
@@ -2508,6 +2508,162 @@ static void test_halt(void)
     }
 }
 
+/* Writes one video controller register of one chip. */
+static bool vdc_set(unsigned chip, uint32_t select, uint32_t value)
+{
+    uint32_t port = 0x400U + chip * 0x100U;
+    return port_write(port, select) && port_write(port + 4U, value);
+}
+
+/* Sync width 2, display start 5 and display height register 99: the window
+ * opens after 2 + 5 + 2 lines and the blank begins on line 110. */
+static bool vdc_program(unsigned chip, uint32_t control)
+{
+    return vdc_set(chip, 0x0cU, 0x0502U) && vdc_set(chip, 0x0dU, 99U) &&
+           vdc_set(chip, 0x05U, control);
+}
+
+/* The status one controller shows to a read at a clock. */
+static bool vdc_status_at(unsigned chip, uint64_t clock, uint32_t expected)
+{
+    machine->clock = clock;
+    return port_reads(0x400U + chip * 0x100U, expected);
+}
+
+#define LINE_AT(line) ((uint64_t)(line) * PCFX_LINE_CLOCKS)
+
+static void test_vertical_blank(void)
+{
+    static const uint16_t bits[2] = {0x08U, 0x02U};
+    static struct pcfx_machine other;
+    bool passed = true;
+    bool disabled = true;
+
+    for (unsigned chip = 0U; chip < 2U; ++chip) {
+        begin(0U, 0U);
+        passed = passed && vdc_program(chip, 0x08U) &&
+                 vdc_status_at(chip, LINE_AT(110) - 3U, 0U) &&
+                 vdc_status_at(chip, LINE_AT(110), 0x20U) &&
+                 port_reads(0x400U + chip * 0x100U, 0U) &&
+                 vdc_status_at(chip ^ 1U, LINE_AT(120), 0U) &&
+                 vdc_status_at(chip, LINE_AT(263 + 110) - 3U, 0U) &&
+                 vdc_status_at(chip, LINE_AT(263 + 110), 0x20U);
+        begin(0U, 0U);
+        disabled = disabled && vdc_program(chip, 0U) &&
+                   vdc_status_at(chip, LINE_AT(600), 0U) &&
+                   port_reads(0xe00U, 0U);
+    }
+    report_test("vertical blank sets the status once a frame and a read "
+                "clears it", passed);
+    report_test("a clear enable never sets the vertical blank status",
+                disabled);
+
+    passed = true;
+    for (unsigned chip = 0U; chip < 2U; ++chip) {
+        begin(0U, 0U);
+        passed = passed && vdc_program(chip, 0x08U);
+        machine->clock = LINE_AT(110);
+        passed = passed && port_reads(0xe00U, bits[chip]) &&
+                 port_reads(0xe00U, bits[chip]) &&
+                 port_reads(0x400U + chip * 0x100U, 0x20U) &&
+                 port_reads(0xe00U, 0U);
+    }
+    report_test("the pending register follows the status until the read",
+                passed);
+
+    /* A window past the frame ends at line 0; one that never opens does not
+     * raise. */
+    begin(0U, 0U);
+    passed = vdc_set(0U, 0x0cU, 0x0502U) && vdc_set(0U, 0x0dU, 0x1ffU) &&
+             vdc_set(0U, 0x05U, 0x08U) &&
+             vdc_status_at(0U, LINE_AT(263) - 3U, 0U) &&
+             vdc_status_at(0U, LINE_AT(263), 0x20U);
+    begin(0U, 0U);
+    passed = passed && vdc_set(0U, 0x0cU, 0xff1fU) &&
+             vdc_set(0U, 0x05U, 0x08U) &&
+             vdc_status_at(0U, LINE_AT(600), 0U);
+    report_test("a long display window ends on the next frame or never",
+                passed);
+
+    begin(0U, 0U);
+    passed = port_write(0x400U, 0x0cU) && port_write(0x404U, 0x0500U) &&
+             port_step(0xf041U, 0x404U, 0xffffff02U) == PCFX_STEP_OK &&
+             machine->vdc[0].vertical_sync == 0x0502U;
+    report_test("a byte write replaces the low half of a kept register",
+                passed);
+
+    if (!pcfx_machine_reset(&other, rom, PCFX_ROM_SIZE)) {
+        abort();
+    }
+    passed = other.vdc[0].control == 0U && other.vdc[0].vertical_sync == 0U;
+    begin(0U, 0U);
+    report_test("video controller state is per instance and reset to zero",
+                passed && machine->vdc[0].control == 0U &&
+                    machine->vdc[0].vertical_sync == 0U &&
+                    machine->vdc[0].display_height == 0U &&
+                    machine->vdc[0].status == 0U);
+
+    /* Delivery: priority 3 in the controller's field gives level 11, handler
+     * 0xfffffeb0. */
+    passed = true;
+    for (unsigned chip = 0U; chip < 2U; ++chip) {
+        put_halfword(0xfffffeb0U, 0x6400U); /* RETI */
+        begin(0U, 0U);
+        passed = passed && port_write(0xe40U, 0x7fU) &&
+                 port_write(0xe80U, 3U << (chip == 0U ? 9U : 3U)) &&
+                 port_write(0xe40U, 0x7fU & ~(uint32_t)bits[chip]) &&
+                 vdc_program(chip, 0x08U);
+        machine->clock = LINE_AT(110);
+        machine->system_register[5] = 0U;
+        machine->pc = PCFX_RESET_PC;
+        passed = passed && pcfx_machine_step(machine) == PCFX_STEP_OK &&
+                 machine->pc == 0xfffffeb0U &&
+                 (machine->system_register[4] & 0xffffU) == 0xfeb0U;
+        machine->irq_mask = 0x7fU;
+        machine->system_register[5] = 0U;
+        put_halfword(PCFX_RESET_PC, 0U);
+        machine->pc = PCFX_RESET_PC;
+        passed = passed && pcfx_machine_step(machine) == PCFX_STEP_OK &&
+                 machine->pc == PCFX_RESET_PC + 2U;
+    }
+    report_test("an unmasked vertical blank interrupt is taken and a masked "
+                "one is not", passed);
+
+    /* HALT runs to the blank line. */
+    passed = true;
+    for (unsigned chip = 0U; chip < 2U; ++chip) {
+        put_halfword(0xfffffe80U, 0x6400U);
+        begin(0U, 0U);
+        passed = passed && vdc_program(chip, 0x08U);
+        machine->irq_mask = (uint16_t)(0x7fU & ~(uint32_t)bits[chip]);
+        machine->system_register[5] = 0U;
+        put_halfword(PCFX_RESET_PC, 0x6800U); /* HALT */
+        machine->pc = PCFX_RESET_PC;
+        passed = passed && pcfx_machine_step(machine) == PCFX_STEP_OK &&
+                 pcfx_machine_step(machine) == PCFX_STEP_OK &&
+                 machine->clock == LINE_AT(110) &&
+                 machine->pc == 0xfffffe80U;
+    }
+    report_test("HALT waits to the vertical blank and is interrupted", passed);
+
+    begin(0U, 0U);
+    passed = vdc_program(0U, 0x08U);
+    machine->system_register[5] = 0U;
+    put_halfword(PCFX_RESET_PC, 0x6800U);
+    machine->pc = PCFX_RESET_PC;
+    passed = passed && pcfx_machine_step(machine) == PCFX_STEP_OK &&
+             pcfx_machine_step(machine) == PCFX_STEP_STOPPED &&
+             machine->stop.cause == PCFX_FAULT_HALT_WITHOUT_WAKE;
+    report_test("HALT with the vertical blank masked stops", passed);
+
+    begin(0U, 0U);
+    attach_ports(0U);
+    machine->vdc[0].status = 0x20U;
+    report_test("an attached device owns the video status with blank set",
+                port_step(0xe441U, 0x400U, 0x5aU) == PCFX_STEP_OK &&
+                    ports.count == 1U && machine->vdc[0].status == 0x20U);
+}
+
 static void test_clock_stops_and_replay(void)
 {
     static const struct {
@@ -2815,6 +2971,7 @@ int main(int argc, char **argv)
     test_interrupt_gates();
     test_interrupt_replay();
     test_halt();
+    test_vertical_blank();
     test_clock_stops_and_replay();
     test_video_status();
     test_video_status_port();
