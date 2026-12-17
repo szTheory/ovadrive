@@ -76,7 +76,7 @@ fi
 
 "$cc_command" -std=c11 -O2 -Wall -Wextra -Wpedantic -Werror \
     -fPIC -shared -Wl,-z,defs -Isrc -Ithird_party/libretro \
-    src/pcfx_machine.c src/ovadrive_libretro.c \
+    src/pcfx_machine.c src/pcfx_diagnostic.c src/ovadrive_libretro.c \
     -o "$stage/ovadrive_libretro.so"
 "$cc_command" -std=c11 -Wall -Wextra -Wpedantic -Werror \
     -Itests -Ithird_party/libretro tests/installed_preview.c -ldl \

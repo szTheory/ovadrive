@@ -65,20 +65,21 @@ fi
 "$scratch/v810-witness"
 
 "$cc_command" -std=c11 -Wall -Wextra -Wpedantic -Werror \
-    -Isrc src/pcfx_machine.c tests/data_disc_witness.c \
+    -Isrc src/pcfx_machine.c src/pcfx_diagnostic.c tests/data_disc_witness.c \
     -o "$scratch/data-disc-witness"
 "$scratch/data-disc-witness"
 
 "$cc_command" -std=c11 -Wall -Wextra -Wpedantic -Werror \
     -Isrc -Itests -Ithird_party/libretro src/pcfx_machine.c \
-    src/ovadrive_libretro.c tests/libretro_witness.c \
+    src/pcfx_diagnostic.c src/ovadrive_libretro.c tests/libretro_witness.c \
     -o "$scratch/libretro-witness"
 "$scratch/libretro-witness"
 
 # The shipped core is built with -O2, so run the witnesses that way too.
 for witness in reset v810 data_disc; do
     "$cc_command" -std=c11 -O2 -Wall -Wextra -Wpedantic -Werror \
-        -Isrc src/pcfx_machine.c "tests/${witness}_witness.c" \
+        -Isrc src/pcfx_machine.c src/pcfx_diagnostic.c \
+        "tests/${witness}_witness.c" \
         -o "$scratch/$witness-witness-optimized"
     "$scratch/$witness-witness-optimized" >"$scratch/optimized.tap" 2>&1 || {
         cat "$scratch/optimized.tap" >&2
@@ -87,7 +88,7 @@ for witness in reset v810 data_disc; do
 done
 "$cc_command" -std=c11 -O2 -Wall -Wextra -Wpedantic -Werror \
     -Isrc -Itests -Ithird_party/libretro src/pcfx_machine.c \
-    src/ovadrive_libretro.c tests/libretro_witness.c \
+    src/pcfx_diagnostic.c src/ovadrive_libretro.c tests/libretro_witness.c \
     -o "$scratch/libretro-witness-optimized"
 "$scratch/libretro-witness-optimized" >"$scratch/optimized.tap" 2>&1 || {
     cat "$scratch/optimized.tap" >&2
@@ -157,8 +158,8 @@ if ! "$clang_command" --analyze -std=c11 -Wall -Wextra -Wpedantic -Werror \
     exit 1
 fi
 if ! "$clang_command" --analyze -std=c11 -Wall -Wextra -Wpedantic -Werror \
-    -Xanalyzer -analyzer-output=plist -Isrc src/pcfx_machine.c \
-    -o "$scratch/pcfx-machine-data.plist" >>"$scratch/analyzer.log" 2>&1; then
+    -Xanalyzer -analyzer-output=plist -Isrc src/pcfx_diagnostic.c \
+    -o "$scratch/pcfx-diagnostic.plist" >>"$scratch/analyzer.log" 2>&1; then
     cat "$scratch/analyzer.log" >&2
     exit 1
 fi
@@ -215,7 +216,8 @@ if ! ASAN_OPTIONS=detect_leaks=0:halt_on_error=1 \
 fi
 "$clang_command" -std=c11 -Wall -Wextra -Wpedantic -Werror \
     -fsanitize=address,undefined -fno-sanitize-recover=all \
-    -fno-omit-frame-pointer -Isrc src/pcfx_machine.c tests/data_disc_witness.c \
+    -fno-omit-frame-pointer -Isrc src/pcfx_machine.c src/pcfx_diagnostic.c \
+    tests/data_disc_witness.c \
     -o "$scratch/data-disc-witness-sanitized"
 if ! ASAN_OPTIONS=detect_leaks=0:halt_on_error=1 \
     UBSAN_OPTIONS=halt_on_error=1 \
@@ -227,7 +229,8 @@ fi
 "$clang_command" -std=c11 -Wall -Wextra -Wpedantic -Werror \
     -fsanitize=address,undefined -fno-sanitize-recover=all \
     -fno-omit-frame-pointer -Isrc -Itests -Ithird_party/libretro \
-    src/pcfx_machine.c src/ovadrive_libretro.c tests/libretro_witness.c \
+    src/pcfx_machine.c src/pcfx_diagnostic.c src/ovadrive_libretro.c \
+    tests/libretro_witness.c \
     -o "$scratch/libretro-witness-sanitized"
 if ! ASAN_OPTIONS=detect_leaks=0:halt_on_error=1 \
     UBSAN_OPTIONS=halt_on_error=1 \
