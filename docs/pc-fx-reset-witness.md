@@ -74,8 +74,10 @@ attached; with one attached, the callbacks alone decide.
 
 The machine backs two bus windows with memory: 2 MiB RAM at `0x00000000`
 through `0x001fffff`, and a borrowed, immutable 1 MiB ROM span at `0xfff00000`
-through `0xffffffff`. Further regions are listed below. ROM admission requires a non-null pointer and exactly 1 MiB;
-rejected admission leaves an active instance intact. Reset clears RAM, sets
+through `0xffffffff`. Further regions are listed under
+[reference-behavior regions and ports](#reference-behavior-regions-and-ports).
+ROM admission requires a non-null pointer and exactly 1 MiB; rejected admission
+leaves an active instance intact. Reset clears RAM, sets
 the PC to `0xfffffff0`, initializes all general registers to zero, and keeps
 r0 hardwired to zero. System registers take their documented reset values and
 no port callback is attached.
@@ -195,7 +197,10 @@ conditions, without device behavior; the raw records stay private.
 
 ### No-disc reset
 
-**Status: pending.** Use a separate run with media absent. Record the exact
+**Status: pending.** The local stock boot now runs through the regions and
+ports listed above and stops where it reads backup memory, whose contents
+Ovadrive does not model. No drive access or absent-media response has been
+observed. Use a separate run with media absent. Record the exact
 initial CD/device state, including the drive's tray state and the controller's
 media-presence/status state. Before running, agree on a finite attempt ceiling
 and predeclare a revision-specific guest observation of the absent-media
