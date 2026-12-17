@@ -288,6 +288,21 @@ static uint32_t access_width(unsigned opcode)
     return size == 0U ? 1U : size == 1U ? 2U : 4U;
 }
 
+/* Ports read while no device callbacks are attached. Video controller status
+ * bits need an interrupt enable, a transfer or a VRAM access, and all of those
+ * stop the guest, so the status is zero. */
+static bool read_builtin_port(uint32_t address, uint32_t *value)
+{
+    switch (address) {
+    case PCFX_PORT_VDC_A:
+    case PCFX_PORT_VDC_B:
+        *value = 0U;
+        return true;
+    default:
+        return false;
+    }
+}
+
 static bool read_port(struct pcfx_machine *machine,
                       uint32_t address,
                       uint32_t width,
@@ -295,7 +310,7 @@ static bool read_port(struct pcfx_machine *machine,
 {
     uint16_t half = 0U;
     if (machine->io_context == NULL) {
-        return false;
+        return read_builtin_port(address, value);
     }
     if (width == 1U) {
         uint8_t byte = 0U;

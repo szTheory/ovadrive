@@ -1252,8 +1252,8 @@ static void test_vdc_select(void)
                 port_stops(0xf441U, 0x402U, 0x402U) &&
                     port_stops(0xf041U, 0x401U, 0x401U) &&
                     port_stops(0xf441U, 0x408U, 0x408U) &&
-                    port_stops(0xe441U, 0x400U, 0x400U) &&
-                    port_stops(0xe041U, 0x500U, 0x500U));
+                    port_stops(0xe441U, 0x402U, 0x402U) &&
+                    port_stops(0xe041U, 0x501U, 0x501U));
     begin(0xf441U, 0U);
     attach_ports(0U);
     machine->gpr[1] = 0x400U;
@@ -1325,6 +1325,49 @@ static void test_vdc_data(void)
         }
     }
     report_test("video data neighbours and reads still stop", passed);
+}
+
+/* With no interrupt enable, transfer or VRAM access accepted, a video
+ * controller status read is zero. */
+static void test_vdc_status(void)
+{
+    static const uint16_t reads[2] = {0xe041U, 0xe441U};
+    static const uint16_t enables[2][2] = {{0x05U, 0x08U}, {0x0fU, 0x01U}};
+    bool passed = true;
+    bool refused = true;
+
+    for (uint32_t port = 0x400U; port <= 0x500U; port += 0x100U) {
+        for (size_t index = 0U; index < 2U; ++index) {
+            begin(0U, 0U);
+            /* An accepted control write does not change the status. */
+            passed = passed && stores(0xf441U, port, 5U) &&
+                     stores(0xf441U, port + 4U, 0xfff0U) &&
+                     port_step(reads[index], port, 0x5aU) == PCFX_STEP_OK &&
+                     machine->gpr[2] == 0U &&
+                     port_step(reads[index], port, 0x5aU) == PCFX_STEP_OK &&
+                     machine->gpr[2] == 0U;
+        }
+        for (size_t index = 0U; index < 2U; ++index) {
+            begin(0U, 0U);
+            refused = refused && stores(0xf441U, port, enables[index][0]) &&
+                      port_step(0xf441U, port + 4U, enables[index][1]) ==
+                          PCFX_STEP_STOPPED;
+        }
+    }
+    report_test("video controller status reads zero", passed);
+    report_test("an event enable stops before the status could change",
+                refused);
+    report_test("video status neighbours still stop",
+                port_stops(0xe441U, 0x402U, 0x402U) &&
+                    port_stops(0xe041U, 0x401U, 0x401U) &&
+                    port_stops(0xe441U, 0x600U, 0x600U) &&
+                    port_stops(0xec41U, 0x400U, 0x402U));
+    begin(0xe441U, 0U);
+    attach_ports(1U);
+    machine->gpr[1] = 0x400U;
+    report_test("an attached port device owns the video status read",
+                stops_at_address(PCFX_FAULT_UNMAPPED_IO, 0x39U, 0x400U) &&
+                    ports.count == 1U);
 }
 
 static void test_jal_and_reti(void)
@@ -1457,6 +1500,7 @@ int main(int argc, char **argv)
     test_unused_range_loads();
     test_vdc_select();
     test_vdc_data();
+    test_vdc_status();
     test_jal_and_reti();
     test_halfword_sweep();
     if (!quiet) {
