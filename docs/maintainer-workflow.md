@@ -11,8 +11,16 @@ checksum and evidence together after smoke checks pass; `OUTPUT_DIR` must not
 already exist.
 
 The hooks and CI reject reserved private paths in the source index and
-reachable history. Hooks can be bypassed. Require the Actions job when
-configuring branch protection. Review staged content and package contents as
+reachable history. Hooks can be bypassed, so configure branch protection on
+`main` to require the `required` check.
+
+Pull requests run on Linux only. The `Platforms` workflow runs the same gate
+on macOS and Windows weekly when `main` has changed, and on manual dispatch;
+dispatch it on a branch that changes platform-specific code. A Linux pass is
+not evidence for macOS or Windows. To release, dispatch the `Release`
+workflow: it creates a draft only after Linux, macOS and Windows pass.
+
+Review staged content and package contents as
 well, since a path check cannot recognize private material copied to an
 ordinary source file or log. Use explicit package inputs.
 

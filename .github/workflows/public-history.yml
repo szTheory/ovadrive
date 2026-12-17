@@ -12,6 +12,7 @@ permissions:
 jobs:
   private-paths:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
@@ -31,3 +32,19 @@ jobs:
             dist/preview/ovadrive-preview-linux-x86_64.tar.gz.sha256
             dist/preview/ovadrive-preview-linux-x86_64.tar.gz.evidence.txt
           if-no-files-found: error
+
+  # The one check branch protection requires. Add new pull-request jobs to
+  # needs so the protection rule never has to name them.
+  required:
+    if: always()
+    needs: [private-paths]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Require every pull-request job to succeed
+        env:
+          RESULTS: ${{ join(needs.*.result, ' ') }}
+        run: |
+          for result in $RESULTS; do
+            test "$result" = success
+          done
