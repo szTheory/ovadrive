@@ -56,6 +56,10 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
+      - name: Put the Clang sanitizer runtime on PATH
+        if: runner.os == 'Windows'
+        shell: bash
+        run: cygpath -w "$(clang -print-resource-dir)/lib/windows" >>"$GITHUB_PATH"
       - name: Run the source gate
         shell: bash
         env:
