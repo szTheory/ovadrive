@@ -1,0 +1,63 @@
+name: Platforms
+
+# macOS and Windows are not required on pull requests. They run weekly when
+# main has changed, on demand, when this workflow changes, and before release.
+on:
+  schedule:
+    - cron: "17 6 * * 1"
+  workflow_dispatch:
+  workflow_call:
+  pull_request:
+    paths:
+      - .github/workflows/platforms.yml
+      - .github/workflows/release.yml
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  changed:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      run: ${{ steps.compare.outputs.run }}
+    steps:
+      - id: compare
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVENT: ${{ github.event_name }}
+        run: |
+          run=true
+          if [ "$EVENT" = schedule ]; then
+            last=$(gh run list --repo "$GITHUB_REPOSITORY" --workflow platforms.yml \
+              --branch main --status success --limit 1 --json headSha --jq '.[0].headSha // ""')
+            [ "$last" != "$GITHUB_SHA" ] || run=false
+          fi
+          echo "run=$run" >>"$GITHUB_OUTPUT"
+
+  gate:
+    needs: changed
+    if: needs.changed.outputs.run == 'true'
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-latest
+            cc: cc
+          - os: windows-latest
+            cc: gcc
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    steps:
+      - name: Keep LF line endings for shell scripts
+        run: git config --global core.autocrlf false
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Run the source gate
+        shell: bash
+        env:
+          CC: ${{ matrix.cc }}
+        run: tools/check.sh
