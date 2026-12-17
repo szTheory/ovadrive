@@ -920,16 +920,16 @@ static void test_king_data(void)
     static const uint64_t latch_only[2] = {
         /* 09 0A 0C-10 12-16 20-25 28-3D */
         UINT64_C(0x3fffff3f007df600),
-        /* 41-44 58-5A 5C-5E 61 */
-        UINT64_C(0x000000027700001e)
+        /* 40-44 58-5A 5C-5E 61 */
+        UINT64_C(0x000000027700001f)
     };
-    /* Registers 0B, 40 and 50-52 take only values that enable and start nothing:
+    /* Registers 0B and 50-52 take only values that enable and start nothing:
      * the listed bits of the low half must be clear. */
     static const struct {
         unsigned select;
         uint32_t enabling;
     } gated[] = {
-        {0x0bU, 3U}, {0x40U, 3U}, {0x50U, 3U}, {0x51U, 6U}, {0x52U, 6U}
+        {0x0bU, 3U}, {0x50U, 3U}, {0x51U, 6U}, {0x52U, 6U}
     };
     bool passed = true;
     bool refused = true;
@@ -937,7 +937,7 @@ static void test_king_data(void)
     for (unsigned select = 0U; select < 128U; ++select) {
         bool latch = ((latch_only[select / 64U] >> (select % 64U)) & 1U) != 0U;
         uint32_t enabling = 0U;
-        for (size_t index = 0U; index < 5U; ++index) {
+        for (size_t index = 0U; index < 4U; ++index) {
             if (gated[index].select == select) {
                 enabling = gated[index].enabling;
             }
@@ -3103,6 +3103,95 @@ static void test_vdc_busy(void)
                 idle);
 }
 
+/* Keeps the raster interrupt's line in register 0x44 and writes register
+ * 0x40, whose bit 1 enables it. */
+static bool raster_program(uint32_t line, uint32_t control)
+{
+    return port_write(0x600U, 0x44U) && port_write(0x604U, line) &&
+           port_write(0x600U, 0x40U) && port_write(0x604U, control);
+}
+
+static void test_raster_interrupt(void)
+{
+    static struct pcfx_machine other;
+    bool passed;
+    bool quiet_line;
+
+    begin(0U, 0U);
+    passed = raster_program(110U, 2U);
+    machine->clock = LINE_AT(110) - 4U;
+    passed = passed && port_reads(0x600U, 0x40U) && port_reads(0xe00U, 0U);
+    machine->clock = LINE_AT(110);
+    passed = passed && port_reads(0xe00U, 0x04U) &&
+             port_reads(0x600U, 0x840U) && port_reads(0x600U, 0x40U) &&
+             port_reads(0xe00U, 0U);
+    machine->clock = LINE_AT(263 + 110);
+    passed = passed && port_reads(0x600U, 0x840U);
+    report_test("the raster interrupt is raised on its line each frame and a "
+                "status read acknowledges it", passed);
+
+    begin(0U, 0U);
+    passed = raster_program(110U, 2U);
+    machine->clock = LINE_AT(110);
+    passed = passed && port_write(0x606U, 0U) && port_reads(0xe00U, 0U);
+    machine->clock = LINE_AT(263 + 110);
+    passed = passed && port_write(0x604U, 0U) && port_reads(0xe00U, 0U) &&
+             port_write(0x600U, 0x44U) && port_write(0x606U, 0x1ffU) &&
+             machine->king_raster_line == 110U;
+    report_test("a write of register 0x40 acknowledges and the high half of "
+                "the line does nothing", passed);
+
+    begin(0U, 0U);
+    quiet_line = raster_program(110U, 0U);
+    machine->clock = LINE_AT(600);
+    quiet_line = quiet_line && port_reads(0xe00U, 0U);
+    begin(0U, 0U);
+    quiet_line = quiet_line && raster_program(0x1ffU, 2U);
+    machine->clock = LINE_AT(600);
+    quiet_line = quiet_line && port_reads(0xe00U, 0U);
+    machine->irq_mask = 0x7bU;
+    machine->system_register[5] = 0U;
+    put_halfword(PCFX_RESET_PC, 0x6800U); /* HALT */
+    machine->pc = PCFX_RESET_PC;
+    quiet_line = quiet_line && pcfx_machine_step(machine) == PCFX_STEP_OK &&
+                 pcfx_machine_step(machine) == PCFX_STEP_STOPPED &&
+                 machine->stop.cause == PCFX_FAULT_HALT_WITHOUT_WAKE;
+    report_test("a clear enable or a line past the frame raises nothing",
+                quiet_line);
+
+    begin(0U, 0U);
+    passed = port_write(0x600U, 0x42U) && port_write(0x604U, 100U) &&
+             port_write(0x600U, 0x43U) && port_write(0x604U, 0x1fU) &&
+             raster_program(110U, 1U);
+    machine->clock = LINE_AT(600);
+    passed = passed && port_reads(0x600U, 0x40U) && port_reads(0xe00U, 0U) &&
+             !machine->king_raster_enabled;
+    report_test("the RAINBOW transfer enable is accepted and raises nothing",
+                passed);
+
+    put_halfword(0xfffffeb0U, 0x6400U); /* RETI */
+    begin(0U, 0U);
+    passed = port_write(0xe40U, 0x7fU) && port_write(0xe80U, 3U << 6) &&
+             port_write(0xe40U, 0x7bU) && raster_program(110U, 2U);
+    machine->system_register[5] = 0U;
+    put_halfword(PCFX_RESET_PC, 0x6800U);
+    machine->pc = PCFX_RESET_PC;
+    passed = passed && pcfx_machine_step(machine) == PCFX_STEP_OK &&
+             pcfx_machine_step(machine) == PCFX_STEP_OK &&
+             machine->clock == LINE_AT(110) && machine->pc == 0xfffffeb0U;
+    report_test("HALT waits to the raster line and is interrupted", passed);
+
+    if (!pcfx_machine_reset(&other, rom, PCFX_ROM_SIZE)) {
+        abort();
+    }
+    begin(0U, 0U);
+    report_test("raster interrupt state is per instance and reset to zero",
+                other.king_raster_line == 0U && !other.king_raster_enabled &&
+                    !other.king_raster_pending &&
+                    machine->king_raster_line == 0U &&
+                    !machine->king_raster_enabled);
+}
+
 static void test_vertical_blank(void)
 {
     static const uint16_t bits[2] = {0x08U, 0x02U};
@@ -3658,6 +3747,7 @@ int main(int argc, char **argv)
     test_vdc_sprite_transfer();
     test_vdc_copy();
     test_vdc_busy();
+    test_raster_interrupt();
     test_vertical_blank();
     test_idle_pad_ports();
     test_pad_scan();
