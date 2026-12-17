@@ -746,14 +746,35 @@ static void test_open_range_loads(void)
     }
     report_test("loads above RAM read all ones", passed);
 
+    {
+        static const uint16_t stores[3] = {0xd041U, 0xd441U, 0xdc41U};
+        passed = true;
+        for (size_t index = 0U; index < 3U; ++index) {
+            uint32_t address = 0x00200000U;
+            for (unsigned end = 0U; end < 2U; ++end) {
+                begin(stores[index], 0U);
+                fill_ram_pattern();
+                machine->gpr[1] = address;
+                machine->gpr[2] = 0x12345678U;
+                passed = passed &&
+                         pcfx_machine_step(machine) == PCFX_STEP_OK &&
+                         ram_word(0U) == 0U &&
+                         ram_word(0x100U) == 0x9234ff80U &&
+                         ram_word(0x1ffffcU) == 0U;
+                address = last[index];
+            }
+        }
+        report_test("stores above RAM keep nothing", passed);
+    }
+
     begin(0xcc41U, 0U);
     machine->gpr[1] = 0x01000000U;
     passed = stops_at_address(PCFX_FAULT_UNMAPPED_LOAD, 0x33U, 0x01000000U);
     begin(0xdc41U, 0U);
-    machine->gpr[1] = 0x00200000U;
+    machine->gpr[1] = 0x01000000U;
     passed = passed && stops_at_address(PCFX_FAULT_UNMAPPED_STORE, 0x37U,
-                                        0x00200000U);
-    report_test("loads past the range and stores into it still stop", passed);
+                                        0x01000000U);
+    report_test("accesses past the range above RAM still stop", passed);
 }
 
 static void test_access_stops(void)
@@ -788,9 +809,9 @@ static void test_access_stops(void)
     machine->gpr[2] = 0xffU;
     passed = stops_at_address(PCFX_FAULT_UNMAPPED_STORE, 0x34U, 0xfff00003U);
     begin(0xd441U, 0U);
-    machine->gpr[1] = 0x00200001U;
+    machine->gpr[1] = 0x01000001U;
     passed = passed && stops_at_address(PCFX_FAULT_UNMAPPED_STORE, 0x35U,
-                                        0x00200000U);
+                                        0x01000000U);
     report_test("byte and halfword stores outside RAM stop", passed);
 
     for (size_t index = 0U; index < 6U; ++index) {

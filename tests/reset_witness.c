@@ -721,8 +721,8 @@ static void test_bus_region_boundaries(void)
         {UINT32_C(0x001ffffb), true, UINT32_C(0x001ffff8)},
         {UINT32_C(0x001ffffc), true, UINT32_C(0x001ffffc)},
         {UINT32_C(0x001fffff), true, UINT32_C(0x001ffffc)},
-        {UINT32_C(0x00200000), false, UINT32_C(0x00200000)},
-        {UINT32_C(0x00200001), false, UINT32_C(0x00200000)},
+        {UINT32_C(0x01000000), false, UINT32_C(0x01000000)},
+        {UINT32_C(0x01000001), false, UINT32_C(0x01000000)},
         {UINT32_C(0xfff00000), false, UINT32_C(0xfff00000)},
         {UINT32_C(0xfffffffc), false, UINT32_C(0xfffffffc)}
     };
