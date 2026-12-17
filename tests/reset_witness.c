@@ -597,7 +597,7 @@ static void test_reset_replay_isolation_and_admission(void)
     struct witness_result initial = {OUTCOME_REJECTED_ADMISSION,
                                      PCFX_FAULT_NONE, 0U, false, 0U, 0U, 0U};
     struct witness_result replay = initial;
-    struct witness_result other = initial;
+    struct witness_result other;
     uint32_t marker = 0U;
     uint32_t first_pc = 0U;
     bool ready = rom != NULL && wrong_rom != NULL && first != NULL &&

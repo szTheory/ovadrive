@@ -150,72 +150,34 @@ sh tests/firmware_runner.sh "$scratch/firmware-runner" "$scratch/authored-runner
     "$scratch/drive-runner" "$scratch/irq-runner"
 fi
 
-if ! "$clang_command" --analyze -std=c11 -Wall -Wextra -Wpedantic -Werror \
-    -Xanalyzer -analyzer-output=plist -Isrc src/pcfx_machine.c \
-    -o "$scratch/pcfx-machine.plist" >"$scratch/analyzer.log" 2>&1; then
-    cat "$scratch/analyzer.log" >&2
-    exit 1
-fi
-if ! "$clang_command" --analyze -std=c11 -Wall -Wextra -Wpedantic -Werror \
-    -Xanalyzer -analyzer-output=plist -Isrc src/pcfx_adpcm.c \
-    -o "$scratch/pcfx-adpcm.plist" >>"$scratch/analyzer.log" 2>&1; then
-    cat "$scratch/analyzer.log" >&2
-    exit 1
-fi
-if ! "$clang_command" --analyze -std=c11 -Wall -Wextra -Wpedantic -Werror \
-    -Xanalyzer -analyzer-output=plist -Isrc src/pcfx_video.c \
-    -o "$scratch/pcfx-video.plist" >>"$scratch/analyzer.log" 2>&1; then
-    cat "$scratch/analyzer.log" >&2
-    exit 1
-fi
-if ! "$clang_command" --analyze -std=c11 -Wall -Wextra -Wpedantic -Werror \
-    -Xanalyzer -analyzer-output=plist -Isrc tests/reset_witness.c \
-    -o "$scratch/reset-witness.plist" >>"$scratch/analyzer.log" 2>&1; then
-    cat "$scratch/analyzer.log" >&2
-    exit 1
-fi
-if ! "$clang_command" --analyze -std=c11 -Wall -Wextra -Wpedantic -Werror \
-    -Xanalyzer -analyzer-output=plist -Isrc tests/v810_witness.c \
-    -o "$scratch/v810-witness.plist" >>"$scratch/analyzer.log" 2>&1; then
-    cat "$scratch/analyzer.log" >&2
-    exit 1
-fi
-if ! "$clang_command" --analyze -std=c11 -Wall -Wextra -Wpedantic -Werror \
-    -Xanalyzer -analyzer-output=plist -Isrc src/pcfx_diagnostic.c \
-    -o "$scratch/pcfx-diagnostic.plist" >>"$scratch/analyzer.log" 2>&1; then
-    cat "$scratch/analyzer.log" >&2
-    exit 1
-fi
-if ! "$clang_command" --analyze -std=c11 -Wall -Wextra -Wpedantic -Werror \
-    -Xanalyzer -analyzer-output=plist -Isrc tests/data_disc_witness.c \
-    -o "$scratch/data-disc-witness.plist" >>"$scratch/analyzer.log" 2>&1; then
-    cat "$scratch/analyzer.log" >&2
-    exit 1
-fi
-if ! "$clang_command" --analyze -std=c11 -Wall -Wextra -Wpedantic -Werror \
-    -Xanalyzer -analyzer-output=plist -Isrc -Ithird_party/libretro \
-    src/ovadrive_libretro.c -o "$scratch/ovadrive-libretro.plist" \
-    >>"$scratch/analyzer.log" 2>&1; then
-    cat "$scratch/analyzer.log" >&2
-    exit 1
-fi
-if ! "$clang_command" --analyze -std=c11 -Wall -Wextra -Wpedantic -Werror \
-    -Xanalyzer -analyzer-output=plist -Isrc -Itests -Ithird_party/libretro \
-    tests/libretro_witness.c -o "$scratch/libretro-witness.plist" \
-    >>"$scratch/analyzer.log" 2>&1; then
-    cat "$scratch/analyzer.log" >&2
+# -Werror does not cover analyzer findings; -analyzer-werror does.
+analyze() {
+    "$clang_command" --analyze -std=c11 -Wall -Wextra -Wpedantic -Werror \
+        -Xanalyzer -analyzer-werror -Xanalyzer -analyzer-output=text \
+        -Isrc -Itests -Ithird_party/libretro -o "$scratch/analysis.plist" "$1" \
+        >"$scratch/analyzer.log" 2>&1
+}
+
+# Planted failure: a null dereference must be rejected.
+printf '%s\n' 'int planted(void);' \
+    'int planted(void) { int *none = 0; return *none; }' >"$scratch/planted.c"
+if analyze "$scratch/planted.c"; then
+    printf '%s\n' 'The static analyzer accepted a planted null dereference.' >&2
     exit 1
 fi
 
+analyzed='src/pcfx_machine.c src/pcfx_adpcm.c src/pcfx_video.c src/pcfx_diagnostic.c
+    src/ovadrive_libretro.c tests/reset_witness.c tests/v810_witness.c
+    tests/data_disc_witness.c tests/libretro_witness.c'
 if [ "$posix_runner" = yes ]; then
-if ! "$clang_command" --analyze -std=c11 -Wall -Wextra -Wpedantic -Werror \
-    -Xanalyzer -analyzer-werror -Xanalyzer -analyzer-output=plist -Isrc \
-    tools/firmware-runner.c -o "$scratch/firmware-runner.plist" \
-    >>"$scratch/analyzer.log" 2>&1; then
-    cat "$scratch/analyzer.log" >&2
-    exit 1
+    analyzed="$analyzed tools/firmware-runner.c"
 fi
-fi
+for source in $analyzed; do
+    if ! analyze "$source"; then
+        cat "$scratch/analyzer.log" >&2
+        exit 1
+    fi
+done
 
 "$clang_command" -std=c11 -Wall -Wextra -Wpedantic -Werror \
     -fsanitize=address,undefined -fno-sanitize-recover=all \

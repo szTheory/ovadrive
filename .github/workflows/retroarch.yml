@@ -24,22 +24,34 @@ jobs:
           persist-credentials: false
       - name: Install the RetroArch build and capture dependencies
         run: |
-          sudo apt-get update -q
-          sudo apt-get install -q -y --no-install-recommends \
+          sudo apt-get update -q -o Acquire::Retries=3
+          sudo apt-get install -q -y --no-install-recommends -o Acquire::Retries=3 \
             pkg-config libsdl2-dev libavcodec-dev libavformat-dev \
             libavdevice-dev libavutil-dev libswscale-dev libswresample-dev \
             zlib1g-dev ffmpeg
       # The build takes 1 to 3 minutes on a hosted runner. The key covers the
-      # pinned commit and configure flags, which both live in the script.
+      # pinned commit and configure flags, which both live in the script. It is
+      # saved straight after the build, so a failing capture does not lose it.
       - name: Restore the built RetroArch
         id: retroarch
-        uses: actions/cache@5a3ec84eff668545956fd18022155c47e93e2684 # v4.2.3
+        uses: actions/cache/restore@5a3ec84eff668545956fd18022155c47e93e2684 # v4.2.3
         with:
           path: ${{ runner.temp }}/retroarch
           key: retroarch-ubuntu-24.04-${{ hashFiles('tools/build-retroarch.sh') }}
+      # A cached binary whose libraries moved with the runner image is rebuilt.
       - name: Build the pinned RetroArch
+        run: |
+          binary="$RUNNER_TEMP/retroarch/retroarch"
+          if [ -x "$binary" ] && ! ldd "$binary" | grep -q 'not found'; then
+            exit 0
+          fi
+          sh tools/build-retroarch.sh "$RUNNER_TEMP/retroarch"
+      - name: Save the built RetroArch
         if: steps.retroarch.outputs.cache-hit != 'true'
-        run: sh tools/build-retroarch.sh "$RUNNER_TEMP/retroarch"
+        uses: actions/cache/save@5a3ec84eff668545956fd18022155c47e93e2684 # v4.2.3
+        with:
+          path: ${{ runner.temp }}/retroarch
+          key: ${{ steps.retroarch.outputs.cache-primary-key }}
       - name: Build the preview package
         if: inputs.artifact == ''
         run: sh tools/package-preview.sh "$RUNNER_TEMP/preview"
@@ -54,6 +66,17 @@ jobs:
           python3 tools/retroarch-capture.py \
             --retroarch "$RUNNER_TEMP/retroarch/retroarch" \
             --package "$RUNNER_TEMP/preview" --out "$RUNNER_TEMP/capture"
+      # The preview published from main is the package the capture just judged.
+      - name: Upload the captured preview package
+        if: inputs.artifact == '' && github.event_name == 'push' && github.ref == 'refs/heads/main'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ovadrive-preview-linux-x86_64-${{ github.sha }}
+          path: |
+            ${{ runner.temp }}/preview/ovadrive-preview-linux-x86_64.tar.gz
+            ${{ runner.temp }}/preview/ovadrive-preview-linux-x86_64.tar.gz.sha256
+            ${{ runner.temp }}/preview/ovadrive-preview-linux-x86_64.tar.gz.evidence.txt
+          if-no-files-found: error
       - name: Keep the recording and logs of a failed run
         if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
