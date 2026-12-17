@@ -355,6 +355,10 @@ enum pcfx_step_result pcfx_machine_step(struct pcfx_machine *machine)
         return PCFX_STEP_OK;
     }
     switch (opcode) {
+    case 0x06U:
+        /* JMP [reg1]: the next fetch validates the target. */
+        next_pc = read_register(machine, reg1) & UINT32_C(0xfffffffe);
+        break;
     case 0x2aU: {
         uint32_t displacement =
             ((uint32_t)(first & UINT16_C(0x03ff)) << 16) |

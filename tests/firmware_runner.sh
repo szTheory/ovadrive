@@ -4,11 +4,13 @@ set -eu
 production=$1
 authored=$2
 scratch=$3
+jump=$4
 fixture="$scratch/authored image"
 wrong="$scratch/modified image"
 short="$scratch/short image"
 oversized="$scratch/oversized image"
 pipe="$scratch/non-regular image"
+jump_fixture="$scratch/register jump image"
 
 # Reset starts with MOVEA 0, r0, r3 and JR -0xf4. The handler executes
 # MOVEA 0x1234, r0, r1 and ST.W r1, 0x40[r0].
@@ -24,6 +26,14 @@ printf '\000' >"$short"
 cp "$fixture" "$oversized"
 printf '\000' >>"$oversized"
 mkfifo "$pipe"
+
+# Reset builds 0xffff6000 in r5 (MOVHI 0xffff, MOVEA 0x6000) and executes
+# JMP [r5]. The handler there is the same MOVEA and ST.W pair as above.
+dd if=/dev/zero of="$jump_fixture" bs=1048576 count=1 2>/dev/null
+printf '\240\274\377\377\245\240\000\140\005\030' |
+    dd of="$jump_fixture" bs=1 seek=1048560 conv=notrunc 2>/dev/null
+printf '\040\240\064\022\040\334\100\000' |
+    dd of="$jump_fixture" bs=1 seek=1007616 conv=notrunc 2>/dev/null
 
 check() {
     want_status=$1
@@ -76,5 +86,12 @@ check 3 'outcome=guest-stop fault=unsupported-opcode pc=0xffffff08 address=0xfff
     0xfffffff4 0xffffff00 0xffffff04 0xffffff08 0xffffff0a
 check 5 'outcome=host-error reason=usage' "$authored" --run-prefix "$fixture" 9 250 0 0xfffffff4 0xffffff00
 check 5 'outcome=host-error reason=usage' "$authored" --run-prefix "$fixture" 8 250 0 0xfffffff3 0xffffff00
+
+check 0 'outcome=reached pc=0xffff6004 stepped-pc=0xffff6000 ram-address=0x00000000 word=0x00000000 attempts=4' \
+    "$jump" --run-prefix "$jump_fixture" 8 250 0 0xfffffff4 0xfffffff8 0xffff6000 0xffff6004
+check 0 'outcome=reached pc=0xffff6008 stepped-pc=0xffff6004 ram-address=0x00000040 word=0x00001234 attempts=5' \
+    "$jump" --run "$jump_fixture" 5 5000 0xffff6008 0x40 0x1234
+check 2 'outcome=wrong-result reason=prefix-pc pc=0xffff6000 stepped-pc=0xfffffff8 expected-pc=0xffff6002 attempts=3' \
+    "$jump" --run-prefix "$jump_fixture" 8 250 0 0xfffffff4 0xfffffff8 0xffff6002 0xffff6004
 
 printf '%s\n' '# firmware admission and bounded cold-reset replay passed'
