@@ -26,8 +26,10 @@ RUN_FRAMES, PRESS_FRAME, RELEASE_FRAME = 120, 40, 80
 INPUT_SLACK = 4
 RETRO_A = 8  # RETRO_DEVICE_ID_JOYPAD_A
 BLACK, GRAY = bytes((0, 0, 0)), bytes((1, 1, 1))
-# The diagnostic guest's square wave: two levels, 256 samples each.
-LEVELS, HALF_PERIOD = {-8192, 7680}, 256
+# The diagnostic guest's square wave has two levels. Its PSG frequency word is
+# 128, or 129 while A is held: half periods of 256 samples, or about 254.
+LEVELS = {-8192, 7680}
+NEUTRAL_HALVES, A_HALVES = {256}, {254, 255}
 
 
 class Rejected(Exception):
@@ -153,8 +155,18 @@ def judge(frames, pcm):
          f"expected {RUN_FRAMES * SAMPLES_PER_FRAME} stereo samples, got {len(left)}")
     need(left == right, "the stereo channels differ")
     need(set(left) == LEVELS, f"audio levels are {sorted(set(left))[:8]}")
-    halves = {run[2] for run in runs(left)[1:-1]}
-    need(halves == {HALF_PERIOD}, f"square-wave half periods are {sorted(halves)[:8]}")
+    # Half periods wholly inside each stretch, one frame clear of the changes.
+    halves = runs(left)[1:-1]
+    for name, first, last, expected in (
+            ("before the press", 0, pressed - 1, NEUTRAL_HALVES),
+            ("while A is held", pressed + 1, released - 1, A_HALVES),
+            ("after the release", released + 1, RUN_FRAMES, NEUTRAL_HALVES)):
+        lengths = {length for _, start, length in halves
+                   if start >= first * SAMPLES_PER_FRAME
+                   and start + length <= last * SAMPLES_PER_FRAME}
+        need(lengths and lengths <= expected,
+             f"audio pitch {name}: half periods are {sorted(lengths)[:8]}, "
+             f"expected {sorted(expected)}")
     return pressed, released
 
 
@@ -186,11 +198,16 @@ def main():
         pressed, released = judge(frames, pcm)
         print(f"capture accepted: {len(frames)} frames, {len(pcm) // 2} stereo "
               f"samples at {SAMPLE_RATE} Hz; black, gray from frame {pressed}, "
-              f"black from frame {released}")
+              f"black from frame {released}; the pitch follows A")
 
-        # The same pipeline without the press, then the good video with no sound.
+        # The same pipeline without the press, its unchanged pitch under the
+        # good video, and the good video with no sound.
+        plain_frames, plain_pcm = decode(
+            record(retroarch, install, out / "no-press", False))
         must_reject("run without the A press", "no press-A change",
-                    *decode(record(retroarch, install, out / "no-press", False)))
+                    plain_frames, plain_pcm)
+        must_reject("audio without the A press", "audio pitch while A is held",
+                    frames, plain_pcm)
         must_reject("silent audio", "audio levels",
                     frames, array.array("h", bytes(len(pcm) * pcm.itemsize)))
     except (Rejected, OSError, subprocess.SubprocessError, tarfile.TarError) as error:
