@@ -22,7 +22,7 @@ order. The machine implements:
 - Logical and shift: `OR`, `AND`, `XOR`, `NOT`, `ORI`, `ANDI`, `XORI`, and
   `SHL`, `SHR`, `SAR` by register or immediate.
 - Flow and conditions: all 16 branch conditions, `SETF`, `JMP`, `JR`, `JAL`,
-  `RETI`.
+  `RETI`, `HALT`.
 - System registers: `LDSR` and `STSR`. Read-only and reserved registers ignore
   writes and reserved numbers read zero. No instruction cache is modeled: the
   cache control enable bit is stored and a clear command does nothing.
@@ -35,8 +35,8 @@ nine-bit byte offset with bit 0 ignored. `JMP` clears bit 0 of its target.
 
 Not implemented, and stopped as unsupported:
 
-- `TRAP` and `HALT` need exception or interrupt delivery, which does not exist.
-  The interrupt fields of the PSW are only stored and read back.
+- `TRAP` needs exception delivery, which does not exist. Only the maskable
+  [timer interrupt](#timer-and-interrupts) is delivered.
 - `EI` and `DI` encodings are Virtual Boy additions and are not valid here.
 - Bit-string, floating-point and `CAXI` instructions are outside this scope.
 - Reserved opcodes.
@@ -51,7 +51,8 @@ takes data stores), `unmapped-io` (a port with no
 callback and no built-in row, or a callback that refuses) and `zero-divide`. Causes raised after the instruction
 was fetched also record its opcode number. An access refused at the built-in
 KING data port also records the selected KING register number, and no other
-guest value. One effect can remain: if a device
+guest value. A `HALT` that nothing modeled can end stops with `halt-no-wake`
+at the `HALT` address. One effect can remain: if a device
 refuses the second half of `OUT.W`, the first halfword write stays in the
 device.
 
@@ -83,6 +84,8 @@ attached; with one attached, the callbacks alone decide.
 | ports `0x604`, `0x606` | reads | KING sub-channel data, register `0x08`: 0, since no medium delivers any and enabling its capture stops; taken from pinned emulator behavior; the drive and kept registers are below; every other register and all other reads stop |
 | ports `0x604`, `0x606` | halfword reads | what was written to the selected register, 0 at reset, for `0x09` (DMA address, 18 bits), `0x0A` (DMA size, 18 bits, even), `0x0C` and `0x0D` (KRAM addresses), `0x0F` (page setting, low half at either port), `0x10` (background mode, 16 bits) and `0x15` (1 bit, either port); `0x0B` reads 0, no transfer interrupt, since starting a transfer stops; apart from `0x00` to `0x08`, every other register and byte reads stop; no transfer is modeled |
 | port `0x602`; ports `0x604`, `0x606` | reads | [empty CD drive](#empty-cd-drive): the lines at `0x602`, and registers `0x00` to `0x07` at the data ports |
+| ports `0xE00`, `0xE40`, `0xE80`, `0xEC0` | halfword reads and writes | [interrupt controller](#timer-and-interrupts): pending (read only), mask and two priorities; byte accesses stop |
+| ports `0xF00`, `0xF80`, `0xFC0` | halfword reads and writes | [timer](#timer-and-interrupts): control, period and counter (read only); byte accesses stop |
 
 In both backup memories a halfword load returns one byte with a zero upper byte,
 a halfword store keeps the low byte, and a word is two halfwords. A store to a
@@ -133,8 +136,9 @@ partly received command, so a command buffer cannot overflow.
 ## Machine clock and video status
 
 Each machine instance counts guest time in ticks of the console master clock,
-nominally 21.47727 MHz. Cold reset sets it to 0. Only an instruction that
-executes adds time; a guest stop adds none. Host time never enters it. An
+nominally 21.47727 MHz. Cold reset sets it to 0. An instruction that executes
+adds time, and a halted step moves the clock to the timer expiry that wakes the
+CPU; a guest stop and an interrupt entry add none. Host time never enters it. An
 access observes the clock as it was before its own instruction is charged.
 
 The costs come from Table 5-11 of NEC's V810 Family user's manual,
@@ -157,6 +161,7 @@ U10082EJ1V0UM00.
 | `IN.W` | 5 | NEC Table 5-11 |
 | `OUT.B`, `OUT.H`, `OUT.W` | 1 | NEC Table 5-11, a single output |
 | `LDSR`, `STSR` | 1 | the pinned emulator; the table gives no figure, so this is the least certain row |
+| `HALT` | 1 | Ovadrive's choice; no figure was found in the table |
 
 The NEC counts are minimums with a cache hit, no hazard and no wait, so the
 clock is an approximate lower bound. Instruction fetch, wait states, pipeline
@@ -189,6 +194,50 @@ offset is not copied, and the hardware phase at reset is unknown.
 The video display controller can stay busy for a few dot clocks after a VRAM
 data write. Ovadrive completes that write at once, and the status at `0x400`
 and `0x500` stays 0.
+
+## Timer and interrupts
+
+The timer and the interrupt controller are not described by NEC's V810 books.
+Both follow one pinned emulator; this is emulator behavior, not hardware
+evidence. They exist only in the built-in ports, so a guest behind port
+callbacks, such as the diagnostic guest, never raises an interrupt.
+
+| Register | Port | Behavior |
+| --- | --- | --- |
+| Control | `0xF00` | bit 0 interrupt enable, bit 1 run, bit 2 interrupt request; 0 at reset. Writing bit 2 clear acknowledges, writing it set raises the request |
+| Period | `0xF80` | 16 bits, 0 counts as 65536; a write applies at the next reload or restart |
+| Counter | `0xFC0` | read only; master ticks left, divided by 15 and rounded up, low 16 bits |
+| Pending | `0xE00` | read only; bit `0x40` is the timer's request, masked or not |
+| Mask | `0xE40` | 7 bits, 1 masks; reads `0xFFFF` after reset until written. The timer is bit `0x40` |
+| Priorities | `0xE80`, `0xEC0` | 12 and 9 bits, 0 at reset; a write is kept only while the mask holds `0x7F`, otherwise accepted and ignored |
+
+The timer ticks once every 15 master clock ticks. A change of the run bit from
+0 to 1 loads a full period. While it runs, each expiry reloads the current
+period and, with interrupt enable set, sets the request. With run clear the
+count is frozen.
+
+Delivery and `HALT` follow NEC U10082EJ1V0UM00. The timer's level is 8 plus bits
+6 to 8 of the `0xEC0` value. The interrupt is refused while PSW `NP`, `EP` or
+`ID` is set, or when the level is below PSW `I3` to `I0`. On entry `EIPC` takes
+the next PC and `EIPSW` the PSW, the low half of `ECR` takes `0xFE00` plus the
+level times 16 (the upper half is kept), `EP` and `ID` are set, `AE` is cleared,
+`I` becomes the level plus 1, at most 15, and the PC moves to `0xFFFFFE00` plus
+the level times 16. Flags do not change.
+
+`HALT` waits for an accepted interrupt, and `EIPC` then holds the address after
+it. If PSW or the mask would refuse the timer, or no request is pending and the
+timer is not running with its interrupt enabled, the next step stops the guest
+with `halt-no-wake` instead of waiting.
+
+Three simplifications:
+
+- Interrupts are accepted only between instructions. A `DIV` or other long
+  instruction is not aborted.
+- Entry costs 0 ticks, as in the emulator. It is its own instruction attempt.
+- The timer is evaluated at the start of each step, so an expiry takes effect at
+  the next instruction boundary.
+
+No other interrupt source exists. Every enable for one still stops the guest.
 
 ## Witness scope
 
@@ -323,8 +372,10 @@ ports listed above, with blank backup memory, into video setup. It passes the
 raster and blanking status read, answered from the machine clock, and the video
 encoder's register select and data writes, then reads empty KING sub-channel
 data, the KING status, kept KING registers, the DMA registers and a register of
-the empty drive, and writes the sound registers. It stops next at a write to the
-timer ports, which Ovadrive does not model. A stop at the KING data port names
+the empty drive, writes the sound registers and passes the timer write. It stops
+next at a halfword read of KING data with register `0x53` selected, which
+Ovadrive does not model. Whether any interrupt was taken before that stop was
+not observed. A stop at the KING data port names
 the selected register. No drive command has completed up to that stop, and no
 absent-media response has been observed. Use a separate run with media absent. Record the exact
 initial CD/device state, including the drive's tray state and the controller's
@@ -348,8 +399,8 @@ Record:
 | Private evidence record | Pending private destination |
 
 The witness does not implement firmware-specific initialization, the CD
-controller, media responses, interrupts, cycle-accurate timing, audio, or
-video output. Identify
+controller, media responses, interrupt sources other than the timer,
+cycle-accurate timing, audio, or video output. Identify
 any behavior needed for either predicate that falls outside this scope before
 claiming the checkpoint result. The authored witness results are not evidence
 for either pending firmware checkpoint.
