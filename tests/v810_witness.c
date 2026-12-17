@@ -918,8 +918,8 @@ static void test_king_data(void)
 {
     /* One bit per register number 0x00 to 0x7f. */
     static const uint64_t latch_only[2] = {
-        /* 09 0A 0C 0D 0F 10 12-16 20-25 28-3D */
-        UINT64_C(0x3fffff3f007db600),
+        /* 09 0A 0C-10 12-16 20-25 28-3D */
+        UINT64_C(0x3fffff3f007df600),
         /* 41-44 58-5A 5C-5E 61 */
         UINT64_C(0x000000027700001e)
     };
@@ -1069,7 +1069,7 @@ static void test_king_subchannel_read(void)
             uint32_t port;
         } stops[] = {
             {0x08U, 0xe041U, 0x605U}, {0x08U, 0xe041U, 0x607U},
-            {0x08U, 0xe441U, 0x608U}, {0x0eU, 0xe441U, 0x604U}
+            {0x08U, 0xe441U, 0x608U}, {0x07U, 0xe441U, 0x604U}
         };
         begin(0U, 0U);
         passed = passed &&
@@ -1165,7 +1165,7 @@ static void test_king_read_back(void)
 
     passed = true;
     for (size_t index = 0U; index < 4U; ++index) {
-        static const unsigned refused[] = {0x09U, 0x0bU, 0x0eU, 0x16U};
+        static const unsigned refused[] = {0x09U, 0x0bU, 0x11U, 0x16U};
         begin(0U, 0U);
         passed = passed &&
                  port_step(0xf441U, 0x600U, refused[index]) == PCFX_STEP_OK &&
@@ -1174,6 +1174,157 @@ static void test_king_read_back(void)
                  machine->stop.address == 0x604U;
     }
     report_test("neighbouring KING data reads stop", passed);
+}
+
+/* OUT.W of the KING memory write address, leaving the data register selected. */
+static bool king_write_at(uint32_t address)
+{
+    return port_step(0xf441U, 0x600U, 0x0dU) == PCFX_STEP_OK &&
+           port_step(0xfc41U, 0x604U, address) == PCFX_STEP_OK &&
+           port_step(0xf441U, 0x600U, 0x0eU) == PCFX_STEP_OK;
+}
+
+static void test_king_memory(void)
+{
+    static struct pcfx_machine other;
+    bool passed;
+
+    begin(0U, 0U);
+    passed = king_write_at(UINT32_C(0x00040000)) &&
+             port_step(0xf441U, 0x604U, 0x1234U) == PCFX_STEP_OK &&
+             port_step(0xf441U, 0x606U, 0x5678U) == PCFX_STEP_OK &&
+             machine->king_memory[0][0] == 0x1234U &&
+             machine->king_memory[0][1] == 0x5678U &&
+             machine->king_write_address == UINT32_C(0x00040002);
+    report_test("KING memory halfword writes advance by the step", passed);
+
+    passed = port_step(0xfc41U, 0x604U, 0xbeefcafeU) == PCFX_STEP_OK &&
+             machine->king_memory[0][2] == 0xcafeU &&
+             machine->king_memory[0][3] == 0xbeefU &&
+             machine->king_write_address == UINT32_C(0x00040004);
+    report_test("a KING memory word write stores two halfwords", passed);
+
+    begin(0U, 0U);
+    passed = king_write_at(UINT32_C(0x80040000)) &&
+             port_step(0xf441U, 0x604U, 0x2222U) == PCFX_STEP_OK &&
+             machine->king_memory[1][0] == 0x2222U &&
+             machine->king_memory[0][0] == 0U &&
+             machine->king_write_address == UINT32_C(0x80040001);
+    report_test("write address bit 31 picks the KING memory page", passed);
+
+    begin(0U, 0U);
+    passed = king_write_at(UINT32_C(0x0ffc0000)) &&
+             port_step(0xf441U, 0x604U, 0x3333U) == PCFX_STEP_OK &&
+             machine->king_memory[0][0] == 0x3333U &&
+             machine->king_write_address == UINT32_C(0x0ffdffff);
+    report_test("a negative step wraps inside 17 bits", passed);
+
+    begin(0U, 0U);
+    passed = king_write_at(UINT32_C(0x0007ffff)) &&
+             port_step(0xf441U, 0x604U, 0x4444U) == PCFX_STEP_OK &&
+             machine->king_memory[0][0x3ffff] == 0x4444U &&
+             machine->king_write_address == UINT32_C(0x00060000);
+    report_test("the last KING memory index keeps the upper bits", passed);
+
+    begin(0U, 0U);
+    passed = king_write_at(0U) &&
+             port_step(0xf441U, 0x604U, 0x5555U) == PCFX_STEP_OK &&
+             port_step(0xf441U, 0x604U, 0x6666U) == PCFX_STEP_OK &&
+             machine->king_memory[0][0] == 0x6666U &&
+             machine->king_write_address == 0U;
+    report_test("a zero step rewrites one halfword", passed);
+
+    passed = port_step(0xf041U, 0x604U, 0xabcdU) == PCFX_STEP_OK &&
+             machine->king_memory[0][0] == 0x00cdU;
+    report_test("a KING memory byte write is zero extended", passed);
+
+    if (!pcfx_machine_reset(&other, rom, PCFX_ROM_SIZE)) {
+        abort();
+    }
+    report_test("another instance keeps its own KING memory",
+                other.king_memory[0][0] == 0U && other.king_write_address == 0U);
+
+    passed = king_write_at(UINT32_C(0x80040000)) &&
+             port_step(0xf441U, 0x604U, 0x7777U) == PCFX_STEP_OK;
+    begin(0U, 0U);
+    report_test("reset blanks KING memory and its write address",
+                passed && machine->king_write_address == 0U &&
+                    machine->king_memory[0][0] == 0U &&
+                    machine->king_memory[1][0] == 0U);
+
+    passed = true;
+    for (size_t index = 0U; index < 3U; ++index) {
+        static const struct {
+            uint16_t first;
+            uint32_t port;
+        } stops[] = {{0xf041U, 0x605U}, {0xe041U, 0x604U}, {0xe041U, 0x606U}};
+        begin(0U, 0U);
+        passed = passed && king_write_at(0U) &&
+                 port_step(stops[index].first, stops[index].port, 0U) ==
+                     PCFX_STEP_STOPPED &&
+                 machine->stop.cause == PCFX_FAULT_UNMAPPED_IO &&
+                 machine->stop.address == stops[index].port &&
+                 machine->king_write_address == 0U &&
+                 machine->king_read_address == 0U;
+    }
+    report_test("KING memory byte reads and odd byte writes stop", passed);
+}
+
+/* OUT.W of the KING memory read address, leaving the data register selected. */
+static bool king_read_at(uint32_t address)
+{
+    return port_step(0xf441U, 0x600U, 0x0cU) == PCFX_STEP_OK &&
+           port_step(0xfc41U, 0x604U, address) == PCFX_STEP_OK &&
+           port_step(0xf441U, 0x600U, 0x0eU) == PCFX_STEP_OK;
+}
+
+static bool king_memory_reads(uint32_t port, uint32_t expected)
+{
+    return port_step(0xe441U, port, 0x5a5a5a5aU) == PCFX_STEP_OK &&
+           machine->gpr[2] == expected;
+}
+
+static void test_king_memory_reads(void)
+{
+    bool passed;
+
+    begin(0U, 0U);
+    passed = port_step(0xf441U, 0x600U, 0x0eU) == PCFX_STEP_OK &&
+             king_memory_reads(0x604U, 0U) && machine->king_read_address == 0U;
+    report_test("fresh KING memory reads zero", passed);
+
+    /* Written through 0x0D and read back through 0x0C, at step 1. */
+    passed = king_write_at(UINT32_C(0x00040000)) &&
+             port_step(0xfc41U, 0x604U, 0xbeefcafeU) == PCFX_STEP_OK &&
+             king_read_at(UINT32_C(0x00040000)) &&
+             king_memory_reads(0x604U, 0xcafeU) && king_memory_reads(0x606U, 0xbeefU) &&
+             machine->king_read_address == UINT32_C(0x00040002) &&
+             machine->king_write_address == UINT32_C(0x00040002);
+    report_test("KING memory reads what was written, by either port", passed);
+
+    passed = king_read_at(UINT32_C(0x00040000)) &&
+             port_step(0xec41U, 0x604U, 0x5a5a5a5aU) == PCFX_STEP_OK &&
+             machine->gpr[2] == 0xbeefcafeU;
+    report_test("a KING memory word read takes two halfwords", passed);
+
+    begin(0U, 0U);
+    passed = king_write_at(UINT32_C(0x80000001)) &&
+             port_step(0xf441U, 0x604U, 0x1111U) == PCFX_STEP_OK &&
+             king_read_at(UINT32_C(0x00000001)) && king_memory_reads(0x604U, 0U) &&
+             king_read_at(UINT32_C(0x80000001)) && king_memory_reads(0x604U, 0x1111U);
+    report_test("read address bit 31 picks the KING memory page", passed);
+
+    begin(0U, 0U);
+    passed = king_read_at(UINT32_C(0x0ffc0000)) && king_memory_reads(0x604U, 0U) &&
+             machine->king_read_address == UINT32_C(0x0ffdffff) &&
+             king_read_at(UINT32_C(0x0007ffff)) && king_memory_reads(0x604U, 0U) &&
+             machine->king_read_address == UINT32_C(0x00060000);
+    report_test("the KING read step is signed and wraps inside 17 bits",
+                passed);
+
+    begin(0U, 0U);
+    report_test("reset clears the KING read address",
+                machine->king_read_address == 0U);
 }
 
 static void test_bus_reset_port(void)
@@ -2003,6 +2154,8 @@ int main(int argc, char **argv)
     test_king_subchannel_read();
     test_king_status();
     test_king_read_back();
+    test_king_memory();
+    test_king_memory_reads();
     test_bus_reset_port();
     test_backup_control_port();
     test_backup_blank();

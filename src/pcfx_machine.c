@@ -387,6 +387,26 @@ static void keep_king_register(struct pcfx_machine *machine,
     }
 }
 
+/* A KING memory address after one access: only its low 17 bits move by the
+ * signed step in bits 18 to 27, so a run stays in its half page. */
+static uint32_t next_king_address(uint32_t address)
+{
+    uint32_t step = (address >> 18) & UINT32_C(0x3ff);
+    if ((step & UINT32_C(0x200)) != 0U) {
+        step -= UINT32_C(0x400);
+    }
+    return (address & ~UINT32_C(0x1ffff)) |
+           ((address + step) & UINT32_C(0x1ffff));
+}
+
+/* The halfword a KING memory address names: page in bit 31, index in bits 0
+ * to 17. */
+static uint16_t *king_halfword(struct pcfx_machine *machine, uint32_t address)
+{
+    return &machine->king_memory[address >> 31]
+                                [address & (PCFX_KING_PAGE_HALFWORDS - 1U)];
+}
+
 /* Ports read while no device callbacks are attached. Video controller status
  * bits need an interrupt enable, a transfer or a VRAM access, and all of those
  * stop the guest, so the status is zero. The encoder status carries the
@@ -394,7 +414,8 @@ static void keep_king_register(struct pcfx_machine *machine,
  * current clock. KING sub-channel data is constantly zero: no medium delivers
  * any, and enabling its capture stays refused. Every KING interrupt source
  * needs an enable, a transfer or a disc, all of which stop, so the KING status
- * is the selected register number alone. */
+ * is the selected register number alone. KING memory is read at the read
+ * address, which then moves by its step. */
 static bool read_builtin_port(struct pcfx_machine *machine,
                               uint32_t address,
                               uint32_t width,
@@ -423,6 +444,15 @@ static bool read_builtin_port(struct pcfx_machine *machine,
     case PCFX_PORT_KING_DATA + 2U:
         if (machine->king_select == 0x08U) {
             *value = 0U;
+            return true;
+        }
+        if (machine->king_select == 0x0eU) {
+            if (width != 2U) {
+                return false;
+            }
+            *value = *king_halfword(machine, machine->king_read_address);
+            machine->king_read_address =
+                next_king_address(machine->king_read_address);
             return true;
         }
         return width == 2U &&
@@ -460,8 +490,8 @@ static bool read_port(struct pcfx_machine *machine,
 }
 
 /* A KING data write can be discarded only when it merely sets a value that
- * the video, sound, RAINBOW or DMA side would use later. SCSI registers, KRAM
- * data, unknown numbers and values that enable an interrupt or start playback
+ * the video, sound, RAINBOW or DMA side would use later. SCSI registers,
+ * unknown numbers and values that enable an interrupt or start playback
  * or a transfer are refused. */
 static bool king_write_is_inert(unsigned select, bool high, uint32_t value)
 {
@@ -493,6 +523,22 @@ static bool king_write_is_inert(unsigned select, bool high, uint32_t value)
         return high || (value & UINT32_C(6)) == 0U;
     default:
         return false;
+    }
+}
+
+/* A KING data write, low or high half of the selected register. */
+static bool write_king_register(struct pcfx_machine *machine,
+                                bool high,
+                                uint32_t value)
+{
+    switch (machine->king_select) {
+    case 0x0eU: /* KRAM data */
+        *king_halfword(machine, machine->king_write_address) = (uint16_t)value;
+        machine->king_write_address =
+            next_king_address(machine->king_write_address);
+        return true;
+    default:
+        return king_write_is_inert(machine->king_select, high, value);
     }
 }
 
@@ -570,8 +616,8 @@ static bool write_builtin_port(struct pcfx_machine *machine,
     case PCFX_PORT_KING_DATA:
     case PCFX_PORT_KING_DATA + 2U:
         keep_king_register(machine, address != PCFX_PORT_KING_DATA, value);
-        return king_write_is_inert(machine->king_select,
-                                   address != PCFX_PORT_KING_DATA, value);
+        return write_king_register(machine, address != PCFX_PORT_KING_DATA,
+                                   value);
     default:
         return false;
     }
@@ -583,7 +629,8 @@ static bool write_port(struct pcfx_machine *machine,
                        uint32_t value)
 {
     if (machine->io_context == NULL) {
-        return write_builtin_port(machine, address, value);
+        uint32_t mask = width == 1U ? UINT32_C(0xff) : UINT32_C(0xffff);
+        return write_builtin_port(machine, address, value & mask);
     }
     if (width == 1U) {
         return machine->io_write8 != NULL &&
