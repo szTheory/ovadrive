@@ -62,9 +62,10 @@ Apache-2.0 with the project source. `LIBRETRO-MIT.txt` contains the complete
 copyright and MIT license notice from the pinned `libretro.h` API header.
 
 The automated smoke observes the exact extracted module and metadata and
-confirms software callbacks and ABI teardown. Actual RetroArch or ES-DE
-dispatch, effective ES-DE core selection, presented video, audible sound and
-frontend quit have not been observed and remain pending. Steam Deck launch and
+confirms software callbacks and ABI teardown. Separately, CI loads the packaged
+core in a headless RetroArch with dummy display and audio drivers and judges
+its recording. ES-DE dispatch and core selection, presented video, audible
+sound and quit from the frontend have not been observed and remain pending. Steam Deck launch and
 core selection, physical controls, presented video, audible sound and quit are
 also pending. The callback checks are not claims of frontend presentation or
 physical-device behavior.

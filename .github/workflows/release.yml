@@ -1,7 +1,8 @@
 name: Release
 
-# Manual only. Publishing depends on the Linux gate and on macOS and Windows,
-# and creates a draft for the maintainer to review and publish.
+# Manual only. Publishing depends on the Linux gate, the RetroArch capture of
+# the archive being published, and macOS and Windows. It creates a draft for the
+# maintainer to review and publish.
 on:
   workflow_dispatch:
     inputs:
@@ -37,8 +38,14 @@ jobs:
   platforms:
     uses: ./.github/workflows/platforms.yml
 
+  retroarch:
+    needs: linux
+    uses: ./.github/workflows/retroarch.yml
+    with:
+      artifact: release-preview
+
   publish:
-    needs: [linux, platforms]
+    needs: [linux, platforms, retroarch]
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
