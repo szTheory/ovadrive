@@ -15,6 +15,13 @@
 #define FLAG_CY 0x8U
 #define FLAGS_ALL 0xfU
 
+#define SR_EIPC 0U
+#define SR_EIPSW 1U
+#define SR_FEPC 2U
+#define SR_FEPSW 3U
+#define SR_ECR 4U
+#define SR_PSW 5U
+
 static int failures;
 static unsigned test_number;
 static bool quiet;
@@ -335,6 +342,77 @@ static void test_zero_divide(void)
                     stops_unchanged(PCFX_FAULT_ZERO_DIVIDE,
                                     cases[index].opcode));
     }
+}
+
+/* LDSR r3, PSW at the reset PC, then one divide. The PSW written sets all four
+ * flags, AE and level 5 and clears NP and EP. */
+#define DIVIDE_PSW UINT32_C(0x0005200f)
+
+static bool begin_divide(uint16_t divide, uint32_t divisor, uint32_t psw)
+{
+    begin(0x7065U, divide);
+    machine->gpr[1] = divisor;
+    machine->gpr[2] = 17U;
+    machine->gpr[3] = psw;
+    machine->gpr[30] = 9U;
+    machine->system_register[SR_ECR] = UINT32_C(0x12340000);
+    machine->system_register[SR_EIPC] = UINT32_C(0x11111110);
+    machine->system_register[SR_FEPC] = UINT32_C(0x22222220);
+    return pcfx_machine_step(machine) == PCFX_STEP_OK;
+}
+
+static uint32_t sysreg(unsigned index)
+{
+    return pcfx_machine_read_system_register(machine, index);
+}
+
+static void test_divide_exception(void)
+{
+    static const uint16_t divides[] = {0x2441U, 0x2c41U};
+    static const char *names[] = {"DIV", "DIVU"};
+    const uint32_t divide_pc = PCFX_RESET_PC + 2U;
+
+    /* MOVEA 2, r0, r1 then RETI. */
+    put_halfword(UINT32_C(0xffffff80), 0xa020U);
+    put_halfword(UINT32_C(0xffffff82), 0x0002U);
+    put_halfword(UINT32_C(0xffffff84), 0x6400U);
+    for (size_t index = 0U; index < 2U; ++index) {
+        char name[96];
+        uint64_t ticks;
+        bool passed = begin_divide(divides[index], 0U, DIVIDE_PSW);
+
+        ticks = machine->clock;
+        passed = passed && pcfx_machine_step(machine) == PCFX_STEP_OK &&
+                 machine->pc == UINT32_C(0xffffff80) &&
+                 sysreg(SR_EIPC) == divide_pc &&
+                 sysreg(SR_EIPSW) == DIVIDE_PSW &&
+                 sysreg(SR_PSW) == UINT32_C(0x0005500f) &&
+                 sysreg(SR_ECR) == UINT32_C(0x1234ff80) &&
+                 machine->gpr[2] == 17U && machine->gpr[30] == 9U &&
+                 machine->clock == ticks;
+        snprintf(name, sizeof(name), "%s by zero enters the handler",
+                 names[index]);
+        report_test(name, passed);
+
+        for (unsigned step = 0U; step < 3U; ++step) {
+            passed = passed && pcfx_machine_step(machine) == PCFX_STEP_OK;
+        }
+        passed = passed && machine->gpr[2] == 8U && machine->gpr[30] == 1U;
+        snprintf(name, sizeof(name), "%s retries after RETI", names[index]);
+        report_test(name, passed);
+
+        passed = begin_divide(divides[index], 3U, DIVIDE_PSW) &&
+                 pcfx_machine_step(machine) == PCFX_STEP_OK &&
+                 machine->pc == divide_pc + 2U &&
+                 sysreg(SR_EIPC) == UINT32_C(0x11111110) &&
+                 sysreg(SR_ECR) == UINT32_C(0x12340000);
+        snprintf(name, sizeof(name), "%s by non-zero takes no exception",
+                 names[index]);
+        report_test(name, passed);
+    }
+    put_halfword(UINT32_C(0xffffff80), 0U);
+    put_halfword(UINT32_C(0xffffff82), 0U);
+    put_halfword(UINT32_C(0xffffff84), 0U);
 }
 
 static void test_excluded_opcodes(void)
@@ -3965,6 +4043,7 @@ int main(int argc, char **argv)
     test_register_aliases();
     test_conditions();
     test_zero_divide();
+    test_divide_exception();
     test_excluded_opcodes();
     test_system_registers();
     test_loads();
