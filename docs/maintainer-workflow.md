@@ -40,3 +40,7 @@ ordinary source file or log. Use explicit package inputs.
 
 Keep machine-specific assets in ignored local directories or external storage.
 The source-only clone contains everything needed to run the source gate.
+
+The publish job runs `tools/publish-release.sh`, which checks the downloaded
+checksum and evidence before anything else. The workflow's `dry_run` input
+defaults to true and creates nothing; clear it, on `main`, to create the draft.

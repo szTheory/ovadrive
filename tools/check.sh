@@ -48,7 +48,7 @@ posix_runner=yes
 case $(uname -s) in
     MINGW* | MSYS* | CYGWIN*)
         posix_runner=no
-        printf '%s\n' '# firmware-runner=skipped, machine-speed=skipped (require POSIX)'
+        printf '%s\n' '# firmware-runner=skipped, machine-speed=skipped, publish-release=skipped (require POSIX)'
         ;;
 esac
 
@@ -171,6 +171,75 @@ for planted in '0 bad-duration' '10x bad-duration' '10 guest-stopped --plant-sto
         exit 1
     fi
 done
+
+# The release publish step, with a stub in place of gh. The token and repository
+# are invalid so a broken script cannot create a release from any machine.
+(
+    good=$scratch/publish/good
+    asset=ovadrive-preview-linux-x86_64.tar.gz
+    mkdir -p "$good"
+    printf '%s\n' 'authored stand-in archive' >"$good/$asset"
+    if command -v sha256sum >/dev/null 2>&1; then
+        digest=$(sha256sum "$good/$asset")
+    else
+        digest=$(shasum -a 256 "$good/$asset")
+    fi
+    digest=${digest%% *}
+    printf '%s  %s\n' "$digest" "$asset" >"$good/$asset.sha256"
+    printf 'Source revision: abc123\nArchive SHA-256: %s\n' "$digest" \
+        >"$good/$asset.evidence.txt"
+    printf '%s\n' '#!/bin/sh' 'printf "%s\n" "$*" >>"$STUB_LOG"' \
+        >"$scratch/publish/gh"
+    chmod +x "$scratch/publish/gh"
+    export GH="$scratch/publish/gh" STUB_LOG="$scratch/publish/stub.log" \
+        GH_TOKEN=invalid GITHUB_REPOSITORY=example.invalid/none \
+        GITHUB_SHA=abc123 TAG=v0.0-test
+
+    # publish_case NAME DRY_RUN REF MESSAGE DIRECTORY
+    publish_case() {
+        rm -f "$STUB_LOG"
+        status=0
+        got=$(DRY_RUN=$2 GITHUB_REF=$3 sh tools/publish-release.sh "$5") ||
+            status=$?
+        want=1
+        case $4 in publish=dry-run | '') want=0 ;; esac
+        if [ "$status" -ne "$want" ] || [ "$got" != "$4" ] ||
+            { [ -n "$4" ] && [ -e "$STUB_LOG" ]; }; then
+            printf 'Publish control failed: %s (%s)\n' "$1" "$got" >&2
+            exit 1
+        fi
+    }
+    main=refs/heads/main
+    publish_case dry-run true refs/heads/topic publish=dry-run "$good"
+    publish_case other-ref false refs/heads/topic publish=refused-ref "$good"
+    publish_case empty-dry-run '' "$main" publish=bad-dry-run "$good"
+    publish_case odd-dry-run yes "$main" publish=bad-dry-run "$good"
+    publish_case main false "$main" '' "$good"
+    expected="release create v0.0-test --repo example.invalid/none --target abc123 --draft --prerelease --title Ovadrive v0.0-test --generate-notes $good/$asset $good/$asset.sha256 $good/$asset.evidence.txt"
+    [ "$(cat "$STUB_LOG")" = "$expected" ] || {
+        printf '%s\n' 'Publish control failed: wrong release command.' >&2
+        exit 1
+    }
+
+    # publish_defect MESSAGE SHELL-COMMAND, run in a copy of the good set
+    publish_defect() {
+        bad=$scratch/publish/bad
+        rm -rf "$bad"
+        cp -R "$good" "$bad"
+        (cd "$bad" && eval "$2")
+        publish_case "$1" false "$main" "publish=$1" "$bad"
+    }
+    publish_defect missing-archive "rm $asset"
+    publish_defect missing-checksum "rm $asset.sha256"
+    publish_defect checksum-names-other-file \
+        "printf '%s  other\n' $digest >$asset.sha256"
+    publish_defect digest-mismatch "echo altered >>$asset"
+    publish_defect missing-evidence "rm $asset.evidence.txt"
+    publish_defect evidence-digest-mismatch \
+        "printf 'Source revision: abc123\nArchive SHA-256: 0\n' >$asset.evidence.txt"
+    publish_defect evidence-revision-mismatch \
+        "printf 'Source revision: def456\nArchive SHA-256: $digest\n' >$asset.evidence.txt"
+)
 fi
 
 # -Werror does not cover analyzer findings; -analyzer-werror does.
