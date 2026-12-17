@@ -444,6 +444,405 @@ static void test_system_registers(void)
     }
 }
 
+/* A port device that logs each access and can refuse one of them. */
+struct port_log {
+    unsigned count;
+    unsigned refuse; /* 1-based access to refuse; 0 refuses none. */
+    uint32_t address[2];
+    uint32_t value[2];
+    unsigned width[2];
+};
+
+static struct port_log ports;
+
+static bool log_port(uint32_t address, uint32_t value, unsigned width)
+{
+    if (ports.count < 2U) {
+        ports.address[ports.count] = address;
+        ports.value[ports.count] = value;
+        ports.width[ports.count] = width;
+    }
+    ++ports.count;
+    return ports.count != ports.refuse;
+}
+
+static bool read_port8(void *context, uint32_t address, uint8_t *value)
+{
+    (void)context;
+    *value = UINT8_C(0x80);
+    return log_port(address, 0U, 1U);
+}
+
+static bool write_port8(void *context, uint32_t address, uint8_t value)
+{
+    (void)context;
+    return log_port(address, value, 1U);
+}
+
+/* The halfword read from a port depends on address bit 1. */
+static bool read_port16(void *context, uint32_t address, uint16_t *value)
+{
+    (void)context;
+    *value = (address & 2U) != 0U ? UINT16_C(0x9abc) : UINT16_C(0x8001);
+    return log_port(address, 0U, 2U);
+}
+
+static bool write_port16(void *context, uint32_t address, uint16_t value)
+{
+    (void)context;
+    return log_port(address, value, 2U);
+}
+
+static void attach_ports(unsigned refuse)
+{
+    memset(&ports, 0, sizeof(ports));
+    ports.refuse = refuse;
+    machine->io_context = &ports;
+    machine->io_read8 = read_port8;
+    machine->io_write8 = write_port8;
+    machine->io_read16 = read_port16;
+    machine->io_write16 = write_port16;
+}
+
+static uint32_t ram_word(uint32_t address)
+{
+    uint32_t value = 0xffffffffU;
+    if (!pcfx_machine_read_ram_word(machine, address, &value)) {
+        abort();
+    }
+    return value;
+}
+
+/* Little-endian bytes 80 ff 34 92 at RAM address 0x100. */
+static void fill_ram_pattern(void)
+{
+    machine->ram[0x100] = UINT8_C(0x80);
+    machine->ram[0x101] = UINT8_C(0xff);
+    machine->ram[0x102] = UINT8_C(0x34);
+    machine->ram[0x103] = UINT8_C(0x92);
+}
+
+static void test_loads(void)
+{
+    static const struct {
+        const char *name;
+        uint16_t first;
+        uint16_t displacement;
+        uint32_t base;
+        uint32_t expected;
+    } cases[] = {
+        {"LD.B sign-extends", 0xc041U, 0U, 0x100U, 0xffffff80U},
+        {"LD.B reads an odd address", 0xc041U, 3U, 0x100U, 0xffffff92U},
+        {"LD.H sign-extends", 0xc441U, 2U, 0x100U, 0xffff9234U},
+        {"LD.H masks address bit 0", 0xc441U, 0U, 0x101U, 0xffffff80U},
+        {"LD.W masks two address bits", 0xcc41U, 0U, 0x103U, 0x9234ff80U},
+        {"a load sign-extends its displacement", 0xcc41U, 0xfffcU, 0x104U,
+         0x9234ff80U},
+        {"LD.W reads ROM", 0xcc41U, 0U, 0xfff00000U, 0x04030201U},
+        {"LD.B reads the last ROM byte", 0xc041U, 0U, 0xffffffffU, 0x7fU}
+    };
+    rom[0] = 1U;
+    rom[1] = 2U;
+    rom[2] = 3U;
+    rom[3] = 4U;
+    rom[PCFX_ROM_SIZE - 1U] = 0x7fU;
+    for (size_t index = 0U; index < sizeof(cases) / sizeof(cases[0]);
+         ++index) {
+        begin(cases[index].first, cases[index].displacement);
+        fill_ram_pattern();
+        machine->gpr[1] = cases[index].base;
+        set_flags(FLAGS_ALL);
+        report_test(cases[index].name,
+                    pcfx_machine_step(machine) == PCFX_STEP_OK &&
+                        machine->gpr[2] == cases[index].expected &&
+                        machine->gpr[1] == cases[index].base &&
+                        get_flags() == FLAGS_ALL &&
+                        machine->pc == PCFX_RESET_PC + 4U);
+    }
+    {
+        /* The high half of an LD.H value with bit 15 set. */
+        begin(0xc441U, 0U);
+        machine->ram[1] = UINT8_C(0x80);
+        report_test("LD.H of 0x8000",
+                    pcfx_machine_step(machine) == PCFX_STEP_OK &&
+                        machine->gpr[2] == 0xffff8000U);
+    }
+}
+
+static void test_stores(void)
+{
+    static const struct {
+        const char *name;
+        uint16_t first;
+        uint32_t address;
+        uint32_t expected;
+    } cases[] = {
+        {"ST.B changes one byte", 0xd041U, 0x101U, 0xcccc78ccU},
+        {"ST.H changes two bytes and masks bit 0", 0xd441U, 0x103U,
+         0x5678ccccU},
+        {"ST.W masks two address bits", 0xdc41U, 0x103U, 0x12345678U}
+    };
+    for (size_t index = 0U; index < 3U; ++index) {
+        begin(cases[index].first, 0U);
+        memset(&machine->ram[0x0fc], 0xcc, 12U);
+        machine->gpr[1] = cases[index].address;
+        machine->gpr[2] = 0x12345678U;
+        report_test(cases[index].name,
+                    pcfx_machine_step(machine) == PCFX_STEP_OK &&
+                        ram_word(0x100U) == cases[index].expected &&
+                        ram_word(0x0fcU) == 0xccccccccU &&
+                        ram_word(0x104U) == 0xccccccccU);
+    }
+}
+
+static void test_ports(void)
+{
+    static const struct {
+        const char *name;
+        uint16_t first;
+        uint32_t expected;
+        uint32_t port;
+        unsigned width;
+        unsigned accesses;
+    } inputs[] = {
+        {"IN.B zero-extends", 0xe041U, 0x80U, 0x207U, 1U, 1U},
+        {"IN.H zero-extends and masks bit 0", 0xe441U, 0x9abcU, 0x206U, 2U,
+         1U},
+        {"IN.W reads two halfwords, low first", 0xec41U, 0x9abc8001U, 0x204U,
+         2U, 2U}
+    };
+    static const struct {
+        const char *name;
+        uint16_t first;
+        uint32_t port;
+        uint32_t value;
+        unsigned width;
+        unsigned accesses;
+    } outputs[] = {
+        {"OUT.B writes the low byte", 0xf041U, 0x207U, 0x78U, 1U, 1U},
+        {"OUT.H writes the low half and masks bit 0", 0xf441U, 0x206U,
+         0x5678U, 2U, 1U},
+        {"OUT.W writes two halfwords, low first", 0xfc41U, 0x204U, 0x5678U,
+         2U, 2U}
+    };
+    for (size_t index = 0U; index < 3U; ++index) {
+        /* 3[r1] with r1 = 0x204: the address register is bits 4..0. */
+        begin(inputs[index].first, 3U);
+        attach_ports(0U);
+        machine->gpr[1] = 0x204U;
+        report_test(inputs[index].name,
+                    pcfx_machine_step(machine) == PCFX_STEP_OK &&
+                        machine->gpr[2] == inputs[index].expected &&
+                        machine->gpr[1] == 0x204U &&
+                        ports.count == inputs[index].accesses &&
+                        ports.address[0] == inputs[index].port &&
+                        ports.width[0] == inputs[index].width &&
+                        (inputs[index].accesses == 1U ||
+                         ports.address[1] == 0x206U));
+
+        begin(outputs[index].first, 3U);
+        attach_ports(0U);
+        machine->gpr[1] = 0x204U;
+        machine->gpr[2] = 0x12345678U;
+        report_test(outputs[index].name,
+                    pcfx_machine_step(machine) == PCFX_STEP_OK &&
+                        machine->gpr[2] == 0x12345678U &&
+                        ports.count == outputs[index].accesses &&
+                        ports.address[0] == outputs[index].port &&
+                        ports.value[0] == outputs[index].value &&
+                        ports.width[0] == outputs[index].width &&
+                        (outputs[index].accesses == 1U ||
+                         (ports.address[1] == 0x206U &&
+                          ports.value[1] == 0x1234U)));
+    }
+
+    begin(0xe001U, 0U); /* IN.B 0[r1], r0 */
+    attach_ports(0U);
+    report_test("a port read into r0 still reads the port",
+                pcfx_machine_step(machine) == PCFX_STEP_OK &&
+                    ports.count == 1U && machine->gpr[0] == 0U);
+}
+
+static bool stops_at_address(enum pcfx_fault_cause cause,
+                             unsigned opcode,
+                             uint32_t address)
+{
+    return stops_unchanged(cause, opcode) && machine->stop.has_address &&
+           machine->stop.address == address;
+}
+
+static void test_access_stops(void)
+{
+    static const uint16_t port_words[6] = {
+        0xe041U, 0xe441U, 0xec41U, 0xf041U, 0xf441U, 0xfc41U
+    };
+    static const unsigned port_opcodes[6] = {
+        0x38U, 0x39U, 0x3bU, 0x3cU, 0x3dU, 0x3fU
+    };
+    static const uint32_t port_addresses[6] = {
+        0x207U, 0x206U, 0x204U, 0x207U, 0x206U, 0x204U
+    };
+    bool missing = true;
+    bool refused = true;
+    bool passed;
+
+    begin(0xcc41U, 0U);
+    machine->gpr[1] = 0x00200002U;
+    machine->gpr[2] = 7U;
+    report_test("an unmapped load stops with its own cause",
+                stops_at_address(PCFX_FAULT_UNMAPPED_LOAD, 0x33U,
+                                 0x00200000U));
+    begin(0xc001U, 0U); /* LD.B 0[r1], r0 */
+    machine->gpr[1] = 0x00200001U;
+    report_test("a load into r0 still accesses memory",
+                stops_at_address(PCFX_FAULT_UNMAPPED_LOAD, 0x30U,
+                                 0x00200001U));
+
+    begin(0xd041U, 0U);
+    machine->gpr[1] = 0xfff00003U;
+    machine->gpr[2] = 0xffU;
+    passed = stops_at_address(PCFX_FAULT_UNMAPPED_STORE, 0x34U, 0xfff00003U);
+    begin(0xd441U, 0U);
+    machine->gpr[1] = 0x00200001U;
+    passed = passed && stops_at_address(PCFX_FAULT_UNMAPPED_STORE, 0x35U,
+                                        0x00200000U);
+    report_test("byte and halfword stores outside RAM stop", passed);
+
+    for (size_t index = 0U; index < 6U; ++index) {
+        begin(port_words[index], 3U);
+        machine->gpr[1] = 0x204U;
+        missing = missing && stops_at_address(PCFX_FAULT_UNMAPPED_IO,
+                                              port_opcodes[index],
+                                              port_addresses[index]);
+        begin(port_words[index], 3U);
+        attach_ports(1U);
+        machine->gpr[1] = 0x204U;
+        refused = refused && stops_at_address(PCFX_FAULT_UNMAPPED_IO,
+                                              port_opcodes[index],
+                                              port_addresses[index]) &&
+                  ports.count == 1U;
+    }
+    report_test("every port instruction stops without a callback", missing);
+    report_test("every port instruction stops on a refusal", refused);
+
+    begin(0xec41U, 0U);
+    attach_ports(2U);
+    machine->gpr[1] = 0x204U;
+    machine->gpr[2] = 7U;
+    report_test("a refused second half leaves the IN.W destination",
+                stops_at_address(PCFX_FAULT_UNMAPPED_IO, 0x3bU, 0x206U));
+    begin(0xfc41U, 0U);
+    attach_ports(2U);
+    machine->gpr[1] = 0x204U;
+    machine->gpr[2] = 0x12345678U;
+    report_test("a refused second half keeps the first OUT.W write",
+                stops_at_address(PCFX_FAULT_UNMAPPED_IO, 0x3fU, 0x206U) &&
+                    ports.count == 2U && ports.value[0] == 0x5678U);
+
+    begin(0xe441U, 0U);
+    attach_ports(0U);
+    machine->io_context = NULL;
+    report_test("a port callback without a context is not called",
+                stops_at_address(PCFX_FAULT_UNMAPPED_IO, 0x39U, 0U) &&
+                    ports.count == 0U);
+
+    begin(0U, 0U);
+    attach_ports(0U);
+    passed = pcfx_machine_reset(machine, rom, PCFX_ROM_SIZE) &&
+             machine->io_read8 == NULL && machine->io_write8 == NULL &&
+             machine->io_read16 == NULL && machine->io_write16 == NULL;
+    report_test("reset detaches every port callback", passed);
+}
+
+static void test_jal_and_reti(void)
+{
+    bool passed;
+
+    begin(0xafffU, 0xff00U); /* JAL -0x100 */
+    set_flags(FLAGS_ALL);
+    report_test("JAL links r31 and jumps",
+                pcfx_machine_step(machine) == PCFX_STEP_OK &&
+                    machine->gpr[31] == PCFX_RESET_PC + 4U &&
+                    machine->pc == PCFX_RESET_PC - 0x100U &&
+                    get_flags() == FLAGS_ALL);
+
+    begin(0x6400U, 0U); /* Reset leaves PSW NP set. */
+    machine->system_register[0] = 0x2000U;
+    machine->system_register[1] = 0U;
+    machine->system_register[2] = 0x1001U;
+    machine->system_register[3] = 0x0004000fU;
+    passed = pcfx_machine_step(machine) == PCFX_STEP_OK &&
+             machine->pc == 0x1000U && get_flags() == FLAGS_ALL &&
+             pcfx_machine_read_system_register(machine, 5U) == 0x0004000fU;
+    report_test("RETI with NP set restores FEPC and FEPSW", passed);
+
+    begin(0x6400U, 0U);
+    machine->system_register[5] = 0U;
+    machine->system_register[0] = 0x2000U;
+    machine->system_register[1] = 0x5U;
+    machine->system_register[2] = 0x1000U;
+    machine->system_register[3] = 0xaU;
+    set_flags(FLAG_CY | FLAG_S);
+    passed = pcfx_machine_step(machine) == PCFX_STEP_OK &&
+             machine->pc == 0x2000U && get_flags() == (FLAG_Z | FLAG_OV) &&
+             pcfx_machine_read_system_register(machine, 5U) == 0x5U;
+    report_test("RETI with NP clear restores EIPC and EIPSW", passed);
+}
+
+/* Every first halfword, with a zero second halfword, either steps or stops
+ * for a stated reason without changing state. */
+static void test_halfword_sweep(void)
+{
+    uint32_t registers[32];
+    uint32_t system_registers[32];
+    bool passed = true;
+
+    begin(0U, 0U);
+    memcpy(system_registers, machine->system_register,
+           sizeof(system_registers));
+    /* Non-zero multiples of 0x40 in RAM: valid addresses, non-zero divisors
+     * and no CHCW dump or restore command. */
+    registers[0] = 0U;
+    for (unsigned index = 1U; index < 32U; ++index) {
+        registers[index] = 0x40U * index;
+    }
+    for (uint32_t first = 0U; passed && first <= 0xffffU; ++first) {
+        unsigned opcode = (unsigned)(first >> 10);
+        unsigned reg1 = (unsigned)(first & 31U);
+        bool excluded = opcode == 0x16U || opcode == 0x18U ||
+                        opcode == 0x1aU || opcode == 0x1bU ||
+                        opcode == 0x1eU || opcode == 0x1fU ||
+                        opcode == 0x32U || opcode == 0x36U ||
+                        opcode == 0x3aU || opcode == 0x3eU;
+        bool zero_divide =
+            (opcode == 0x09U || opcode == 0x0bU) && reg1 == 0U;
+
+        put_halfword(PCFX_RESET_PC, (uint16_t)first);
+        machine->pc = PCFX_RESET_PC;
+        memcpy(machine->gpr, registers, sizeof(registers));
+        memcpy(machine->system_register, system_registers,
+               sizeof(system_registers));
+        set_flags(0U);
+        machine->stopped = false;
+        memset(&machine->stop, 0, sizeof(machine->stop));
+        attach_ports(0U);
+
+        if (excluded || zero_divide) {
+            passed = stops_unchanged(zero_divide
+                                         ? PCFX_FAULT_ZERO_DIVIDE
+                                         : PCFX_FAULT_UNSUPPORTED_OPCODE,
+                                     opcode);
+        } else {
+            passed = pcfx_machine_step(machine) == PCFX_STEP_OK;
+        }
+        passed = passed && machine->gpr[0] == 0U;
+        if (!passed) {
+            fprintf(stderr, "# halfword 0x%04" PRIx32 "\n", first);
+        }
+    }
+    report_test("all 65536 first halfwords step or stop cleanly", passed);
+}
+
 int main(int argc, char **argv)
 {
     if (argc == 2 && strcmp(argv[1], "--quiet") == 0) {
@@ -468,6 +867,12 @@ int main(int argc, char **argv)
     test_zero_divide();
     test_excluded_opcodes();
     test_system_registers();
+    test_loads();
+    test_stores();
+    test_ports();
+    test_access_stops();
+    test_jal_and_reti();
+    test_halfword_sweep();
     if (!quiet) {
         printf("1..%u\n", test_number);
     }

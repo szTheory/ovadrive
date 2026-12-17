@@ -2,9 +2,56 @@
 
 `tools/check.sh` runs a source-only V810 reset witness. It builds an original
 1 MiB ROM image in test-owned memory, resets the internal machine at
-`0xfffffff0`, fetches through the PC-FX ROM window, executes the documented
-instruction subset, and observes a RAM marker through the checked machine
+`0xfffffff0`, fetches through the PC-FX ROM window, executes the
+[implemented instructions](#instructions), and observes a RAM marker through the checked machine
 interface.
+
+## Instructions
+
+Instruction halfwords and RAM words are assembled explicitly in little-endian
+order. The machine implements:
+
+- Loads and stores: `LD.B`, `LD.H`, `LD.W`, `ST.B`, `ST.H`, `ST.W`. Byte and
+  halfword loads sign-extend.
+- Ports: `IN.B`, `IN.H`, `IN.W`, `OUT.B`, `OUT.H`, `OUT.W`. Byte and halfword
+  reads zero-extend. A word access is two halfword accesses, port `p` (low
+  half) then `p|2`.
+- Moves and arithmetic: `MOV`, `MOVEA`, `MOVHI`, `ADD`, `ADDI`, `SUB`, `CMP`,
+  `MUL`, `MULU`, `DIV`, `DIVU`, including the five-bit immediate forms of
+  `MOV`, `ADD` and `CMP`.
+- Logical and shift: `OR`, `AND`, `XOR`, `NOT`, `ORI`, `ANDI`, `XORI`, and
+  `SHL`, `SHR`, `SAR` by register or immediate.
+- Flow and conditions: all 16 branch conditions, `SETF`, `JMP`, `JR`, `JAL`,
+  `RETI`.
+- System registers: `LDSR` and `STSR`. Read-only and reserved registers ignore
+  writes and reserved numbers read zero. No instruction cache is modeled: the
+  cache control enable bit is stored and a clear command does nothing.
+
+Loads, stores and ports take a signed 16-bit displacement and clear the low
+address bit for halfwords or the low two bits for words. r0 reads as zero and
+ignores writes, while flags and accesses still happen. `JR` and `JAL` use the
+current PC plus a signed, even 26-bit displacement. Branches take a signed
+nine-bit byte offset with bit 0 ignored. `JMP` clears bit 0 of its target.
+
+Not implemented, and stopped as unsupported:
+
+- `TRAP` and `HALT` need exception or interrupt delivery, which does not exist.
+  The interrupt fields of the PSW are only stored and read back.
+- `EI` and `DI` encodings are Virtual Boy additions and are not valid here.
+- Bit-string, floating-point and `CAXI` instructions are outside this scope.
+- Reserved opcodes.
+- Cache dump and restore commands, which depend on cache contents. The `LDSR`
+  changes nothing.
+
+A guest stop records the first cause and changes no PC, register, flag or RAM:
+`unaligned-fetch`, `unmapped-fetch`, `unsupported-opcode`, `unmapped-load`,
+`unmapped-store` (including any write to ROM), `unmapped-io` (no port callback,
+or one that refuses) and `zero-divide`. Causes raised after the instruction
+was fetched also record its opcode number. One effect can remain: if a device
+refuses the second half of `OUT.W`, the first halfword write stays in the
+device.
+
+This behavior was checked against a pinned emulator, not against hardware.
 
 ## Witness scope
 
@@ -13,22 +60,15 @@ The machine implements two bus windows: 2 MiB RAM at `0x00000000` through
 `0xffffffff`. ROM admission requires a non-null pointer and exactly 1 MiB;
 rejected admission leaves an active instance intact. Reset clears RAM, sets
 the PC to `0xfffffff0`, initializes all general registers to zero, and keeps
-r0 hardwired to zero.
+r0 hardwired to zero. System registers take their documented reset values and
+no port callback is attached.
 
-The reset witness and the register-jump runner fixture exercise `JR`, `MOVHI`,
-`MOVEA`, `ST.W`, and `JMP`. The machine also decodes further instructions used
-by the authored disc diagnostic. Those are outside this document's claims and
-are not stated here to match the V810 encodings. Instruction
-halfwords and RAM words are assembled explicitly in little-endian order.
-`JR` uses the current PC plus a signed, even 26-bit displacement. `MOVHI`
-adds its unsigned immediate shifted left by 16. `MOVEA` adds a signed 16-bit
-immediate. `JMP` is a two-byte instruction that sets the PC to the reg1 value
-with bit 0 cleared and changes no register or flag. `BE` and `BNE` take a signed nine-bit byte offset with bit 0 ignored. `IN.H` and `OUT.H` reach a host port callback when one is attached. `ST.W` adds a signed displacement, clears the low two effective
-address bits, validates the complete four-byte RAM span, and then stores.
 Fetches must be even, and an extended instruction must fit entirely within a
-single mapped window before its second halfword is read. ROM writes, unsupported
-opcodes, and unmapped fetches stop at the first fault. A failing instruction
-does not change the guest PC, registers, or RAM.
+single mapped window before its second halfword is read.
+
+`tests/v810_witness.c` checks each instruction group from literal halfwords,
+with expected results and flags stated in the test, and steps every possible
+first halfword under the sanitizers.
 
 The test fixture is authored project code, not copied or downloaded media. Its
 literal reset halfwords encode `JR -0xf0` (`0xabff`, `0xff10`). The target
@@ -103,7 +143,7 @@ The runner emits a single path-free terminal record. Exit status 0 means
 qualified or reached, 1 means admission refused, 2 means an observed PC
 or RAM word differs from the expectation, 3 means the guest stopped,
 4 means a budget expired, and 5 means a host error or invalid invocation.
-A first guest stop includes its cause, PC, relevant address and, for an unsupported instruction, the opcode number. The monotonic runtime
+A first guest stop includes its cause, PC, relevant address and, after a successful fetch, the opcode number. The monotonic runtime
 budget includes reset and is checked before each step. A separate
 10-second process watchdog also covers admission and output. It exits with
 status 4 if the invocation stalls, which can leave no terminal record.

@@ -24,7 +24,9 @@ enum pcfx_fault_cause {
     PCFX_FAULT_UNMAPPED_FETCH,
     PCFX_FAULT_UNSUPPORTED_OPCODE,
     PCFX_FAULT_UNMAPPED_STORE,
-    PCFX_FAULT_ZERO_DIVIDE
+    PCFX_FAULT_ZERO_DIVIDE,
+    PCFX_FAULT_UNMAPPED_LOAD,
+    PCFX_FAULT_UNMAPPED_IO
 };
 
 enum pcfx_step_result {
@@ -32,6 +34,14 @@ enum pcfx_step_result {
     PCFX_STEP_STOPPED
 };
 
+/* Port callbacks return false to refuse an access. Word port instructions
+ * make two halfword accesses, so there is no 32-bit callback. */
+typedef bool (*pcfx_io_read8_fn)(void *context,
+                                 uint32_t address,
+                                 uint8_t *value);
+typedef bool (*pcfx_io_write8_fn)(void *context,
+                                  uint32_t address,
+                                  uint8_t value);
 typedef bool (*pcfx_io_read16_fn)(void *context,
                                   uint32_t address,
                                   uint16_t *value);
@@ -44,7 +54,7 @@ struct pcfx_stop {
     uint32_t pc;
     bool has_address;
     uint32_t address;
-    uint8_t opcode; /* Set for unsupported-opcode and zero-divide. */
+    uint8_t opcode; /* Set for every stop after a successful fetch. */
 };
 
 /* Internal per-instance state. ROM bytes are borrowed and immutable. */
@@ -61,6 +71,8 @@ struct pcfx_machine {
     /* Indexed by system register number. The PSW slot omits the four
      * arithmetic flags, which live only in the bools above. */
     uint32_t system_register[32];
+    pcfx_io_read8_fn io_read8;
+    pcfx_io_write8_fn io_write8;
     pcfx_io_read16_fn io_read16;
     pcfx_io_write16_fn io_write16;
     void *io_context;

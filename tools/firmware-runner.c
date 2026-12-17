@@ -240,6 +240,8 @@ static const char *fault_name(enum pcfx_fault_cause cause)
     case PCFX_FAULT_UNSUPPORTED_OPCODE: return "unsupported-opcode";
     case PCFX_FAULT_UNMAPPED_STORE: return "unmapped-store";
     case PCFX_FAULT_ZERO_DIVIDE: return "zero-divide";
+    case PCFX_FAULT_UNMAPPED_LOAD: return "unmapped-load";
+    case PCFX_FAULT_UNMAPPED_IO: return "unmapped-io";
     case PCFX_FAULT_NONE: return "none";
     }
     return "unknown";
@@ -275,8 +277,9 @@ static int run_machine(struct pcfx_machine *machine, const uint8_t *bytes,
         ++attempts;
         if (pcfx_machine_step(machine) != PCFX_STEP_OK) {
             const struct pcfx_stop *stop = &machine->stop;
-            if (stop->cause == PCFX_FAULT_UNSUPPORTED_OPCODE ||
-                stop->cause == PCFX_FAULT_ZERO_DIVIDE) {
+            /* Every cause past a successful fetch has an opcode. */
+            if (stop->cause != PCFX_FAULT_UNALIGNED_FETCH &&
+                stop->cause != PCFX_FAULT_UNMAPPED_FETCH) {
                 printf("outcome=guest-stop fault=%s pc=0x%08" PRIx32
                        " address=0x%08" PRIx32 " opcode=0x%02x attempts=%" PRIu32 "\n",
                        fault_name(stop->cause), stop->pc, stop->address,

@@ -43,6 +43,7 @@
 #define PCFX_PSW_OVERFLOW UINT32_C(0x00000004)
 #define PCFX_PSW_CARRY UINT32_C(0x00000008)
 #define PCFX_PSW_FLAGS UINT32_C(0x0000000f)
+#define PCFX_PSW_NP UINT32_C(0x00008000)
 #define PCFX_PSW_WRITABLE UINT32_C(0x000ff3ff)
 #define PCFX_CACHE_STORED UINT32_C(0x00000002)
 #define PCFX_CACHE_COMMAND UINT32_C(0x00000031)
@@ -174,21 +175,76 @@ static bool read_bus(const struct pcfx_machine *machine,
     return true;
 }
 
-static bool write_ram_word(struct pcfx_machine *machine,
-                           uint32_t address,
-                           uint32_t value)
+/* Stores 1, 2 or 4 little-endian bytes, checking the whole span first. */
+static bool write_ram(struct pcfx_machine *machine,
+                      uint32_t address,
+                      size_t width,
+                      uint32_t value)
 {
     size_t offset;
+    size_t index;
     if (machine == NULL ||
-        !span_fits(address, 4U, PCFX_RAM_BASE, PCFX_RAM_SIZE)) {
+        !span_fits(address, width, PCFX_RAM_BASE, PCFX_RAM_SIZE)) {
         return false;
     }
     offset = (size_t)address;
-    machine->ram[offset] = (uint8_t)(value & UINT32_C(0x000000ff));
-    machine->ram[offset + 1U] = (uint8_t)((value >> 8) & UINT32_C(0xff));
-    machine->ram[offset + 2U] = (uint8_t)((value >> 16) & UINT32_C(0xff));
-    machine->ram[offset + 3U] = (uint8_t)((value >> 24) & UINT32_C(0xff));
+    for (index = 0U; index < width; ++index) {
+        machine->ram[offset + index] =
+            (uint8_t)((value >> (unsigned)(index * 8U)) & UINT32_C(0xff));
+    }
     return true;
+}
+
+/* Loads, stores and port instructions encode their width in the low two
+ * opcode bits (byte, halfword, unused, word). */
+static uint32_t access_width(unsigned opcode)
+{
+    unsigned size = opcode & 3U;
+    return size == 0U ? 1U : size == 1U ? 2U : 4U;
+}
+
+static bool read_port(struct pcfx_machine *machine,
+                      uint32_t address,
+                      uint32_t width,
+                      uint32_t *value)
+{
+    uint16_t half = 0U;
+    if (machine->io_context == NULL) {
+        return false;
+    }
+    if (width == 1U) {
+        uint8_t byte = 0U;
+        if (machine->io_read8 == NULL ||
+            !machine->io_read8(machine->io_context, address, &byte)) {
+            return false;
+        }
+        *value = byte;
+        return true;
+    }
+    if (machine->io_read16 == NULL ||
+        !machine->io_read16(machine->io_context, address, &half)) {
+        return false;
+    }
+    *value = half;
+    return true;
+}
+
+static bool write_port(struct pcfx_machine *machine,
+                       uint32_t address,
+                       uint32_t width,
+                       uint32_t value)
+{
+    if (machine->io_context == NULL) {
+        return false;
+    }
+    if (width == 1U) {
+        return machine->io_write8 != NULL &&
+               machine->io_write8(machine->io_context, address,
+                                  (uint8_t)(value & UINT32_C(0xff)));
+    }
+    return machine->io_write16 != NULL &&
+           machine->io_write16(machine->io_context, address,
+                               (uint16_t)(value & UINT32_C(0xffff)));
 }
 
 static uint32_t sign_extend_16(uint16_t immediate)
@@ -247,8 +303,8 @@ static enum pcfx_step_result stop_at(struct pcfx_machine *machine,
     if (!machine->stopped) {
         machine->stopped = true;
         machine->stop.cause = cause;
-        if (cause == PCFX_FAULT_UNSUPPORTED_OPCODE ||
-            cause == PCFX_FAULT_ZERO_DIVIDE) {
+        if (cause != PCFX_FAULT_UNALIGNED_FETCH &&
+            cause != PCFX_FAULT_UNMAPPED_FETCH) {
             machine->stop.opcode = (uint8_t)(machine->current_instruction >> 10);
         }
         machine->stop.pc = pc;
@@ -642,6 +698,18 @@ enum pcfx_step_result pcfx_machine_step(struct pcfx_machine *machine)
         shift_right(machine, reg2, read_register(machine, reg2), reg1,
                     opcode == 0x17U);
         break;
+    case 0x19U: { /* RETI */
+        /* NP selects the pair saved for a nested (duplexed) exception. */
+        bool nested = (machine->system_register[PCFX_SYSREG_PSW] &
+                       PCFX_PSW_NP) != 0U;
+        next_pc = machine->system_register[nested ? PCFX_SYSREG_FEPC
+                                                  : PCFX_SYSREG_EIPC] &
+                  UINT32_C(0xfffffffe);
+        write_psw(machine,
+                  machine->system_register[nested ? PCFX_SYSREG_FEPSW
+                                                  : PCFX_SYSREG_EIPSW]);
+        break;
+    }
     case 0x1cU: /* LDSR reg2, sr */
         if (!write_system_register(machine, reg1,
                                    read_register(machine, reg2))) {
@@ -670,6 +738,15 @@ enum pcfx_step_result pcfx_machine_step(struct pcfx_machine *machine)
         next_pc = instruction_pc + sign_extend_26(displacement);
         break;
     }
+    case 0x2bU: { /* JAL */
+        uint32_t displacement =
+            ((uint32_t)(first & UINT16_C(0x03ff)) << 16) |
+            (uint32_t)second;
+        displacement &= UINT32_C(0x03fffffe);
+        write_register(machine, 31U, next_pc);
+        next_pc = instruction_pc + sign_extend_26(displacement);
+        break;
+    }
     case 0x2cU: /* ORI */
         write_with_sz_flags(machine, reg2,
                             read_register(machine, reg1) | (uint32_t)second);
@@ -687,38 +764,80 @@ enum pcfx_step_result pcfx_machine_step(struct pcfx_machine *machine)
                        read_register(machine, reg1) +
                            ((uint32_t)second << 16));
         break;
-    case 0x37U: {
-        uint32_t address = read_register(machine, reg1) +
-                           sign_extend_16(second);
-        address &= UINT32_C(0xfffffffc);
-        if (!write_ram_word(machine, address, read_register(machine, reg2))) {
+    case 0x30U:   /* LD.B */
+    case 0x31U:   /* LD.H */
+    case 0x33U: { /* LD.W */
+        uint32_t width = access_width(opcode);
+        uint32_t address = (read_register(machine, reg1) +
+                            sign_extend_16(second)) &
+                           ~(width - 1U);
+        uint32_t value = 0U;
+        if (!read_bus(machine, address, width, &value)) {
+            return stop_at(machine, PCFX_FAULT_UNMAPPED_LOAD,
+                           instruction_pc, true, address);
+        }
+        if (width == 1U && (value & UINT32_C(0x80)) != 0U) {
+            value |= UINT32_C(0xffffff00);
+        } else if (width == 2U) {
+            value = sign_extend_16((uint16_t)value);
+        }
+        write_register(machine, reg2, value);
+        break;
+    }
+    case 0x34U:   /* ST.B */
+    case 0x35U:   /* ST.H */
+    case 0x37U: { /* ST.W */
+        uint32_t width = access_width(opcode);
+        uint32_t address = (read_register(machine, reg1) +
+                            sign_extend_16(second)) &
+                           ~(width - 1U);
+        if (!write_ram(machine, address, width,
+                       read_register(machine, reg2))) {
             return stop_at(machine, PCFX_FAULT_UNMAPPED_STORE,
                            instruction_pc, true, address);
         }
         break;
     }
-    case 0x39U: { /* IN.H */
-        uint32_t port = read_register(machine, reg1) +
-                        sign_extend_16(second);
-        uint16_t value = 0U;
-        if (machine->io_read16 == NULL || machine->io_context == NULL ||
-            (port & 1U) != 0U ||
-            !machine->io_read16(machine->io_context, port, &value)) {
-            return stop_at(machine, PCFX_FAULT_UNSUPPORTED_OPCODE,
-                           instruction_pc, true, port);
+    case 0x38U:   /* IN.B */
+    case 0x39U:   /* IN.H */
+    case 0x3bU: { /* IN.W */
+        uint32_t width = access_width(opcode);
+        uint32_t port = (read_register(machine, reg1) +
+                         sign_extend_16(second)) &
+                        ~(width - 1U);
+        uint32_t value = 0U;
+        uint32_t high = 0U;
+        if (!read_port(machine, port, width == 1U ? 1U : 2U, &value)) {
+            return stop_at(machine, PCFX_FAULT_UNMAPPED_IO, instruction_pc,
+                           true, port);
         }
-        write_register(machine, reg2, (uint32_t)value);
+        if (width == 4U) {
+            if (!read_port(machine, port | 2U, 2U, &high)) {
+                return stop_at(machine, PCFX_FAULT_UNMAPPED_IO,
+                               instruction_pc, true, port | 2U);
+            }
+            value |= high << 16;
+        }
+        write_register(machine, reg2, value);
         break;
     }
-    case 0x3dU: { /* OUT.H */
-        uint32_t port = read_register(machine, reg1) +
-                        sign_extend_16(second);
-        if (machine->io_write16 == NULL || machine->io_context == NULL ||
-            (port & 1U) != 0U ||
-            !machine->io_write16(machine->io_context, port,
-                                 (uint16_t)read_register(machine, reg2))) {
-            return stop_at(machine, PCFX_FAULT_UNSUPPORTED_OPCODE,
-                           instruction_pc, true, port);
+    case 0x3cU:   /* OUT.B */
+    case 0x3dU:   /* OUT.H */
+    case 0x3fU: { /* OUT.W */
+        uint32_t width = access_width(opcode);
+        uint32_t port = (read_register(machine, reg1) +
+                         sign_extend_16(second)) &
+                        ~(width - 1U);
+        uint32_t value = read_register(machine, reg2);
+        if (!write_port(machine, port, width == 1U ? 1U : 2U, value)) {
+            return stop_at(machine, PCFX_FAULT_UNMAPPED_IO, instruction_pc,
+                           true, port);
+        }
+        /* A refused high half leaves the low half in the device. */
+        if (width == 4U &&
+            !write_port(machine, port | 2U, 2U, value >> 16)) {
+            return stop_at(machine, PCFX_FAULT_UNMAPPED_IO, instruction_pc,
+                           true, port | 2U);
         }
         break;
     }

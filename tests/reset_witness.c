@@ -154,6 +154,8 @@ static const char *fault_name(enum pcfx_fault_cause cause)
     case PCFX_FAULT_UNSUPPORTED_OPCODE: return "unsupported-opcode";
     case PCFX_FAULT_UNMAPPED_STORE: return "unmapped-store";
     case PCFX_FAULT_ZERO_DIVIDE: return "zero-divide";
+    case PCFX_FAULT_UNMAPPED_LOAD: return "unmapped-load";
+    case PCFX_FAULT_UNMAPPED_IO: return "unmapped-io";
     }
     return "invalid";
 }
@@ -965,6 +967,7 @@ static void test_port_opcodes(void)
 
     passed = step_one(machine, rom, UINT16_C(0xe4c5), 2U) &&
              pcfx_machine_step(machine) == PCFX_STEP_STOPPED &&
+             machine->stop.cause == PCFX_FAULT_UNMAPPED_IO &&
              machine->stop.opcode == 0x39U;
     report_test("an unhandled port read reports its opcode", passed, NULL);
     free(machine);
