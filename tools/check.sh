@@ -45,15 +45,18 @@ fi
 # Independently computed SHA-256 of the 1 MiB image in tests/firmware_runner.sh.
 fixture_identity='-DOVADRIVE_TEST_FIRMWARE_SHA256="377941342906631b3fd45774f4d1fad001a5575315253f161b0d1c23934bf5d9"'
 jump_identity='-DOVADRIVE_TEST_FIRMWARE_SHA256="b633c60413eff5b331bd15aaaea8a6290122154ff78241935ecafb51888099fe"'
+sysreg_identity='-DOVADRIVE_TEST_FIRMWARE_SHA256="a6f2ba627cf12473fab9c62e821ac3c715d91cadc26f928c3683603017cf996d"'
 "$cc_command" -std=c11 -Wall -Wextra -Wpedantic -Werror \
     -Isrc src/pcfx_machine.c tools/firmware-runner.c -o "$scratch/firmware-runner"
 "$cc_command" -std=c11 -Wall -Wextra -Wpedantic -Werror "$fixture_identity" \
     -Isrc src/pcfx_machine.c tools/firmware-runner.c -o "$scratch/authored-runner"
 "$cc_command" -std=c11 -Wall -Wextra -Wpedantic -Werror "$jump_identity" \
     -Isrc src/pcfx_machine.c tools/firmware-runner.c -o "$scratch/jump-runner"
+"$cc_command" -std=c11 -Wall -Wextra -Wpedantic -Werror "$sysreg_identity" \
+    -Isrc src/pcfx_machine.c tools/firmware-runner.c -o "$scratch/sysreg-runner"
 mkdir "$scratch/firmware-controls" "$scratch/firmware-controls-sanitized"
 sh tests/firmware_runner.sh "$scratch/firmware-runner" "$scratch/authored-runner" \
-    "$scratch/firmware-controls" "$scratch/jump-runner"
+    "$scratch/firmware-controls" "$scratch/jump-runner" "$scratch/sysreg-runner"
 
 if ! "$clang_command" --analyze -std=c11 -Wall -Wextra -Wpedantic -Werror \
     -Xanalyzer -analyzer-output=plist -Isrc src/pcfx_machine.c \
@@ -144,8 +147,12 @@ fi
     -fsanitize=address,undefined -fno-sanitize-recover=all \
     -fno-omit-frame-pointer -Isrc src/pcfx_machine.c tools/firmware-runner.c \
     -o "$scratch/jump-runner-sanitized"
+"$clang_command" -std=c11 -Wall -Wextra -Wpedantic -Werror "$sysreg_identity" \
+    -fsanitize=address,undefined -fno-sanitize-recover=all \
+    -fno-omit-frame-pointer -Isrc src/pcfx_machine.c tools/firmware-runner.c \
+    -o "$scratch/sysreg-runner-sanitized"
 ASAN_OPTIONS=detect_leaks=0:halt_on_error=1 UBSAN_OPTIONS=halt_on_error=1 \
     sh tests/firmware_runner.sh "$scratch/firmware-runner" \
     "$scratch/authored-runner-sanitized" "$scratch/firmware-controls-sanitized" \
-    "$scratch/jump-runner-sanitized"
+    "$scratch/jump-runner-sanitized" "$scratch/sysreg-runner-sanitized"
 printf '%s\n' '# clang-static-analysis=passed asan-ubsan=passed'

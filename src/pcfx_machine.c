@@ -28,6 +28,27 @@
 #define PCFX_KING_SELECT UINT8_C(0x04)
 #define PCFX_DIAG_PAD_SCAN_DELAY 4U
 
+#define PCFX_SYSREG_EIPC 0U
+#define PCFX_SYSREG_EIPSW 1U
+#define PCFX_SYSREG_FEPC 2U
+#define PCFX_SYSREG_FEPSW 3U
+#define PCFX_SYSREG_ECR 4U
+#define PCFX_SYSREG_PSW 5U
+#define PCFX_SYSREG_PIR 6U
+#define PCFX_SYSREG_TKCW 7U
+#define PCFX_SYSREG_CHCW 24U
+#define PCFX_SYSREG_ADDTRE 25U
+#define PCFX_PSW_ZERO UINT32_C(0x00000001)
+#define PCFX_PSW_SIGN UINT32_C(0x00000002)
+#define PCFX_PSW_OVERFLOW UINT32_C(0x00000004)
+#define PCFX_PSW_CARRY UINT32_C(0x00000008)
+#define PCFX_PSW_FLAGS UINT32_C(0x0000000f)
+#define PCFX_PSW_WRITABLE UINT32_C(0x000ff3ff)
+#define PCFX_CACHE_STORED UINT32_C(0x00000002)
+#define PCFX_CACHE_COMMAND UINT32_C(0x00000031)
+#define PCFX_CACHE_DUMP UINT32_C(0x00000010)
+#define PCFX_CACHE_RESTORE UINT32_C(0x00000020)
+
 struct pcfx_diagnostic {
     struct pcfx_machine machine;
     uint8_t *rom;
@@ -286,6 +307,67 @@ static bool branch_condition(const struct pcfx_machine *machine,
     return false;
 }
 
+uint32_t pcfx_machine_read_system_register(const struct pcfx_machine *machine,
+                                           unsigned index)
+{
+    uint32_t value;
+    if (machine == NULL) {
+        return 0U;
+    }
+    index &= 31U;
+    value = machine->system_register[index];
+    if (index == PCFX_SYSREG_PSW) {
+        value |= (machine->flag_zero ? PCFX_PSW_ZERO : 0U) |
+                 (machine->flag_sign ? PCFX_PSW_SIGN : 0U) |
+                 (machine->flag_ov ? PCFX_PSW_OVERFLOW : 0U) |
+                 (machine->flag_cy ? PCFX_PSW_CARRY : 0U);
+    }
+    return value;
+}
+
+static void write_psw(struct pcfx_machine *machine, uint32_t value)
+{
+    value &= PCFX_PSW_WRITABLE;
+    machine->flag_zero = (value & PCFX_PSW_ZERO) != 0U;
+    machine->flag_sign = (value & PCFX_PSW_SIGN) != 0U;
+    machine->flag_ov = (value & PCFX_PSW_OVERFLOW) != 0U;
+    machine->flag_cy = (value & PCFX_PSW_CARRY) != 0U;
+    machine->system_register[PCFX_SYSREG_PSW] = value & ~PCFX_PSW_FLAGS;
+}
+
+/* Returns false, changing nothing, for a write Ovadrive cannot honor. */
+static bool write_system_register(struct pcfx_machine *machine,
+                                  unsigned index,
+                                  uint32_t value)
+{
+    switch (index) {
+    case PCFX_SYSREG_EIPC:
+    case PCFX_SYSREG_FEPC:
+    case PCFX_SYSREG_ADDTRE:
+        machine->system_register[index] = value & UINT32_C(0xfffffffe);
+        break;
+    case PCFX_SYSREG_EIPSW:
+    case PCFX_SYSREG_FEPSW:
+        machine->system_register[index] = value & PCFX_PSW_WRITABLE;
+        break;
+    case PCFX_SYSREG_PSW:
+        write_psw(machine, value);
+        break;
+    case PCFX_SYSREG_CHCW:
+        /* No instruction cache is modeled, so its contents cannot move. */
+        if ((value & PCFX_CACHE_COMMAND) == PCFX_CACHE_DUMP ||
+            (value & PCFX_CACHE_COMMAND) == PCFX_CACHE_RESTORE) {
+            return false;
+        }
+        machine->system_register[index] = value & PCFX_CACHE_STORED;
+        break;
+    default:
+        /* Read-only and reserved registers ignore writes. */
+        break;
+    }
+    return true;
+}
+
 bool pcfx_machine_reset(struct pcfx_machine *machine,
                         const uint8_t *rom,
                         size_t rom_size)
@@ -297,6 +379,10 @@ bool pcfx_machine_reset(struct pcfx_machine *machine,
     machine->rom = rom;
     machine->rom_size = rom_size;
     machine->pc = PCFX_RESET_PC;
+    machine->system_register[PCFX_SYSREG_ECR] = UINT32_C(0x0000fff0);
+    machine->system_register[PCFX_SYSREG_PSW] = UINT32_C(0x00008000);
+    machine->system_register[PCFX_SYSREG_PIR] = UINT32_C(0x00008100);
+    machine->system_register[PCFX_SYSREG_TKCW] = UINT32_C(0x000000e0);
     return true;
 }
 
@@ -404,6 +490,17 @@ enum pcfx_step_result pcfx_machine_step(struct pcfx_machine *machine)
         set_sub_flags(machine, left, right, left - right);
         break;
     }
+    case 0x1cU: /* LDSR reg2, sr */
+        if (!write_system_register(machine, reg1,
+                                   read_register(machine, reg2))) {
+            return stop_at(machine, PCFX_FAULT_UNSUPPORTED_OPCODE,
+                           instruction_pc, true, instruction_pc);
+        }
+        break;
+    case 0x1dU: /* STSR sr, reg2 */
+        write_register(machine, reg2,
+                       pcfx_machine_read_system_register(machine, reg1));
+        break;
     case 0x28U:
         write_register(machine, reg2,
                        read_register(machine, reg1) +

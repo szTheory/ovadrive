@@ -57,6 +57,9 @@ struct pcfx_machine {
     bool flag_ov;
     bool flag_sign;
     bool flag_zero;
+    /* Indexed by system register number. The PSW slot omits the four
+     * arithmetic flags, which live only in the bools above. */
+    uint32_t system_register[32];
     pcfx_io_read16_fn io_read16;
     pcfx_io_write16_fn io_write16;
     void *io_context;
@@ -169,6 +172,9 @@ bool pcfx_machine_reset(struct pcfx_machine *machine,
                         const uint8_t *rom,
                         size_t rom_size);
 enum pcfx_step_result pcfx_machine_step(struct pcfx_machine *machine);
+/* The index is masked to five bits. A null machine reads zero. */
+uint32_t pcfx_machine_read_system_register(const struct pcfx_machine *machine,
+                                           unsigned index);
 bool pcfx_machine_read_ram_word(const struct pcfx_machine *machine,
                                 uint32_t address,
                                 uint32_t *value);

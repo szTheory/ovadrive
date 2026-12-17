@@ -5,12 +5,14 @@ production=$1
 authored=$2
 scratch=$3
 jump=$4
+sysreg=$5
 fixture="$scratch/authored image"
 wrong="$scratch/modified image"
 short="$scratch/short image"
 oversized="$scratch/oversized image"
 pipe="$scratch/non-regular image"
 jump_fixture="$scratch/register jump image"
+sysreg_fixture="$scratch/system register image"
 
 # Reset starts with MOVEA 0, r0, r3 and JR -0xf4. The handler executes
 # MOVEA 0x1234, r0, r1 and ST.W r1, 0x40[r0].
@@ -34,6 +36,15 @@ printf '\240\274\377\377\245\240\000\140\005\030' |
     dd of="$jump_fixture" bs=1 seek=1048560 conv=notrunc 2>/dev/null
 printf '\040\240\064\022\040\334\100\000' |
     dd of="$jump_fixture" bs=1 seek=1007616 conv=notrunc 2>/dev/null
+
+# Reset is the same MOVEA and JR pair as the first fixture. The handler moves
+# 0x1235 into r1, writes it to system register 0 (EIPC, which drops bit 0),
+# reads it back into r2 and stores r2 at 0x40.
+dd if=/dev/zero of="$sysreg_fixture" bs=1048576 count=1 2>/dev/null
+printf '\140\240\000\000\377\253\014\377' |
+    dd of="$sysreg_fixture" bs=1 seek=1048560 conv=notrunc 2>/dev/null
+printf '\040\240\065\022\040\160\100\164\100\334\100\000' |
+    dd of="$sysreg_fixture" bs=1 seek=1048320 conv=notrunc 2>/dev/null
 
 check() {
     want_status=$1
@@ -93,5 +104,10 @@ check 0 'outcome=reached pc=0xffff6008 stepped-pc=0xffff6004 ram-address=0x00000
     "$jump" --run "$jump_fixture" 5 5000 0xffff6008 0x40 0x1234
 check 2 'outcome=wrong-result reason=prefix-pc pc=0xffff6000 stepped-pc=0xfffffff8 expected-pc=0xffff6002 attempts=3' \
     "$jump" --run-prefix "$jump_fixture" 8 250 0 0xfffffff4 0xfffffff8 0xffff6002 0xffff6004
+
+check 0 'outcome=reached pc=0xffffff0c stepped-pc=0xffffff08 ram-address=0x00000040 word=0x00001234 attempts=6' \
+    "$sysreg" --run "$sysreg_fixture" 6 5000 0xffffff0c 0x40 0x1234
+check 2 'outcome=wrong-result pc=0xffffff0c stepped-pc=0xffffff08 ram-address=0x00000040 word=0x00001234 attempts=6' \
+    "$sysreg" --run "$sysreg_fixture" 6 5000 0xffffff0c 0x40 0x1235
 
 printf '%s\n' '# firmware admission and bounded cold-reset replay passed'
