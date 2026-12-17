@@ -110,10 +110,10 @@ register is 0 and no sense is pending.
 
 The console writes through KING registers: `0x00` the data lines, `0x01` SEL
 (`0x04`), ACK (`0x10`) and RST (`0x80`), `0x02` the mode and `0x03` the
-expected phase (3 bits). ATN and DMA mode stop the guest. While RST is held,
+expected phase (3 bits). ATN stops the guest. While RST is held,
 writes to `0x00`, `0x02` and `0x03` are ignored; its rising edge frees the bus
 and clears the data lines, mode and expected phase. High halves are ignored.
-Writes to `0x04` to `0x07` are not part of the drive model.
+Writes to `0x04` to `0x06` are not part of the drive model.
 
 | Read | Value |
 | --- | --- |
@@ -121,9 +121,10 @@ Writes to `0x04` to `0x07` are not part of the drive model.
 | `0x01` | control bits `0x97` as written, or `0x80` alone while RST is set |
 | `0x02`, `0x03` | the mode and expected phase |
 | `0x04`, port `0x602` | the lines: SEL `0x02`, I/O `0x04`, C/D `0x08`, MSG `0x10`, REQ `0x20`, BSY `0x40`, RST `0x80` |
-| `0x05` | ACK `0x01` and `0x08` when I/O, C/D and MSG match the expected phase; 0 while RST is set, and in the high half |
-| `0x06` | 0, since no transfer runs |
-| `0x07` | `0xFF`, since no drive interrupt is ever pending |
+| `0x05`, low half | ACK `0x01`, `0x08` when I/O, C/D and MSG match the expected phase, the interrupt `0x10` and a ready byte `0x40`; 0 while RST is set |
+| `0x05`, high half | the received byte; see transfer mode |
+| `0x06` | the last received byte, 0 before one |
+| `0x07` | `0xFF`; the read acknowledges the interrupt |
 
 SEL while the bus is free starts the command phase. Every command that needs a
 disc (`0x00`, `0x08`, `0x0B`, `0x1B`, `0x25`, `0x28`, `0x2B`, `0x34`, `0x42`
@@ -133,10 +134,22 @@ to `0xDE`) returns check condition (`0x02`) with sense not ready, no disc (key
 sense. Every other command stops the guest at the write that completes it.
 Status and message are each acknowledged before the bus is free.
 
+### Transfer mode
+
+Mode bit 1 turns it on. A request for a byte outside the expected phase then
+raises the drive's interrupt: the KING interrupt source, and bit 14 of the
+status at port `0x600`. A write of register `0x07` starts a receive. In the
+data-in phase each requested byte becomes ready, and reading it at the high
+half of register `0x05` takes it and moves the drive on. Clearing mode bit 1
+ends the receive, drops the interrupt and releases ACK; a drive reset does the
+same. Reading that half with no byte ready during a receive stops the guest, as
+do sending and transfers to KING memory.
+
 Two choices differ from the pinned emulator. The drive changes phase on the
 console write that causes it, including raising REQ for the first byte of a
 reply, where the emulator does so a little later. A drive reset also drops a
-partly received command, so a command buffer cannot overflow.
+partly received command, so a command buffer cannot overflow. In transfer mode
+a byte is ready as soon as it is requested, where the emulator takes 10 clocks.
 
 ## Machine clock and video status
 

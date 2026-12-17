@@ -918,8 +918,8 @@ static void test_king_data(void)
 {
     /* One bit per register number 0x00 to 0x7f. */
     static const uint64_t latch_only[2] = {
-        /* 09 0A 0C-10 12-16 20-25 28-3D */
-        UINT64_C(0x3fffff3f007df600),
+        /* 07 09 0A 0C-10 12-16 20-25 28-3D */
+        UINT64_C(0x3fffff3f007df680),
         /* 40-44 50-52 58-5A 5C-5E 61 */
         UINT64_C(0x000000027707001f)
     };
@@ -1428,6 +1428,79 @@ static bool drive_refuses(unsigned select, uint32_t value)
            machine->stop.address == 0x604U;
 }
 
+static bool port_reads(uint32_t port, uint32_t expected);
+
+/* Request sense in transfer mode, expecting data in, with the receive
+ * started. */
+static bool drive_start_receive(void)
+{
+    return drive_command(0x00U, 6U, 0x6cU) && drive_finish(0x02U) &&
+           drive_command(0x03U, 6U, 0x64U) && drive_write(0x03U, 1U) &&
+           drive_write(0x02U, 2U) && drive_write(0x07U, 0U);
+}
+
+/* The received byte, taken at the high half of register 0x05. */
+static bool drive_takes(uint32_t byte)
+{
+    return drive_reads(0x05U, 0x604U, 0x48U) &&
+           drive_reads(0x05U, 0x606U, byte);
+}
+
+static void test_drive_receive(void)
+{
+    bool passed;
+
+    begin(0U, 0U);
+    passed = drive_start_receive() && port_reads(0xe00U, 0U);
+    for (unsigned index = 0U; index < 18U; ++index) {
+        uint8_t expected = index == 0U    ? 0x70U
+                           : index == 2U  ? 0x02U
+                           : index == 7U  ? 0x0aU
+                           : index == 12U ? 0x0bU
+                                          : 0U;
+        passed = passed && drive_takes(expected);
+    }
+    /* Status is outside the expected phase, so its request interrupts. */
+    passed = passed && drive_reads(0x05U, 0x604U, 0x10U) &&
+             drive_reads(0x06U, 0x604U, 0U) && drive_lines(0x6cU) &&
+             port_reads(0xe00U, 0x04U) &&
+             port_step(0xf441U, 0x600U, 0x07U) == PCFX_STEP_OK &&
+             port_reads(0x600U, 0x4007U) && port_reads(0x604U, 0xffU) &&
+             port_reads(0xe00U, 0U) && drive_finish(0U);
+    report_test("transfer mode receives the sense bytes and interrupts at "
+                "status", passed);
+
+    begin(0U, 0U);
+    passed = drive_start_receive() && drive_takes(0x70U) &&
+             drive_write(0x02U, 0U) && drive_reads(0x05U, 0x604U, 8U) &&
+             drive_reads(0x05U, 0x606U, 0U) && drive_lines(0x64U);
+    report_test("leaving transfer mode ends the receive", passed);
+
+    begin(0U, 0U);
+    passed = drive_command(0x03U, 6U, 0x64U) && drive_write(0x07U, 0U) &&
+             drive_reads(0x05U, 0x604U, 0U) && drive_reads(0x05U, 0x606U, 0U) &&
+             drive_lines(0x64U) && port_reads(0xe00U, 0U);
+    report_test("without transfer mode a start receives nothing", passed);
+
+    begin(0U, 0U);
+    passed = drive_write(0x02U, 2U) && drive_write(0x07U, 0U) &&
+             port_step(0xf441U, 0x600U, 0x05U) == PCFX_STEP_OK &&
+             port_step(0xe441U, 0x606U, 0U) == PCFX_STEP_STOPPED &&
+             machine->stop.cause == PCFX_FAULT_UNMAPPED_IO;
+    report_test("taking a byte that is not there stops", passed);
+
+    begin(0U, 0U);
+    passed = drive_start_receive() && drive_write(0x01U, 0x80U) &&
+             !machine->drive.receiving && !machine->drive.byte_ready &&
+             !machine->drive.interrupt && machine->drive.received == 0U;
+    report_test("a drive reset drops the receive", passed);
+
+    begin(0U, 0U);
+    passed = drive_write(0x03U, 1U) && drive_write(0x02U, 2U) &&
+             drive_select() && port_reads(0xe00U, 0x04U);
+    report_test("a request outside the expected phase interrupts", passed);
+}
+
 static void test_drive(void)
 {
     static const struct {
@@ -1503,13 +1576,11 @@ static void test_drive(void)
 
     begin(0U, 0U);
     passed = drive_refuses(0x01U, 0x02U);
-    begin(0U, 0U);
-    passed = passed && drive_refuses(0x02U, 0x02U);
-    for (unsigned select = 0x04U; select <= 0x07U; ++select) {
+    for (unsigned select = 0x04U; select <= 0x06U; ++select) {
         begin(0U, 0U);
         passed = passed && drive_refuses(select, 0U);
     }
-    report_test("ATN, DMA mode and later drive registers stop", passed);
+    report_test("ATN and writes of registers 04 to 06 stop", passed);
 
     passed = true;
     for (size_t index = 0U; index < 3U; ++index) {
@@ -3850,6 +3921,7 @@ int main(int argc, char **argv)
     test_king_select();
     test_king_data();
     test_drive();
+    test_drive_receive();
     test_king_subchannel();
     test_king_subchannel_read();
     test_king_status();
