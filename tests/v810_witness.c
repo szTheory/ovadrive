@@ -723,6 +723,39 @@ static void test_ignored_window(void)
                 passed);
 }
 
+/* Data loads from 0x00200000 to 0x00ffffff read all ones. */
+static void test_open_range_loads(void)
+{
+    static const uint16_t loads[3] = {0xc041U, 0xc441U, 0xcc41U};
+    static const uint32_t last[3] = {
+        0x00ffffffU, 0x00fffffeU, 0x00fffffcU
+    };
+    bool passed = true;
+
+    for (size_t index = 0U; index < 3U; ++index) {
+        uint32_t address = 0x00200000U;
+        for (unsigned end = 0U; end < 2U; ++end) {
+            begin(loads[index], 0U);
+            machine->gpr[1] = address;
+            set_flags(FLAGS_ALL);
+            passed = passed && pcfx_machine_step(machine) == PCFX_STEP_OK &&
+                     machine->gpr[2] == 0xffffffffU &&
+                     get_flags() == FLAGS_ALL;
+            address = last[index];
+        }
+    }
+    report_test("loads above RAM read all ones", passed);
+
+    begin(0xcc41U, 0U);
+    machine->gpr[1] = 0x01000000U;
+    passed = stops_at_address(PCFX_FAULT_UNMAPPED_LOAD, 0x33U, 0x01000000U);
+    begin(0xdc41U, 0U);
+    machine->gpr[1] = 0x00200000U;
+    passed = passed && stops_at_address(PCFX_FAULT_UNMAPPED_STORE, 0x37U,
+                                        0x00200000U);
+    report_test("loads past the range and stores into it still stop", passed);
+}
+
 static void test_access_stops(void)
 {
     static const uint16_t port_words[6] = {
@@ -739,16 +772,16 @@ static void test_access_stops(void)
     bool passed;
 
     begin(0xcc41U, 0U);
-    machine->gpr[1] = 0x00200002U;
+    machine->gpr[1] = 0x01000002U;
     machine->gpr[2] = 7U;
     report_test("an unmapped load stops with its own cause",
                 stops_at_address(PCFX_FAULT_UNMAPPED_LOAD, 0x33U,
-                                 0x00200000U));
+                                 0x01000000U));
     begin(0xc001U, 0U); /* LD.B 0[r1], r0 */
-    machine->gpr[1] = 0x00200001U;
+    machine->gpr[1] = 0x01000001U;
     report_test("a load into r0 still accesses memory",
                 stops_at_address(PCFX_FAULT_UNMAPPED_LOAD, 0x30U,
-                                 0x00200001U));
+                                 0x01000001U));
 
     begin(0xd041U, 0U);
     machine->gpr[1] = 0xfff00003U;
@@ -1079,6 +1112,7 @@ int main(int argc, char **argv)
     test_ports();
     test_access_stops();
     test_ignored_window();
+    test_open_range_loads();
     test_king_select();
     test_king_data();
     test_bus_reset_port();

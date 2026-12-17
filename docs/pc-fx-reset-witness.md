@@ -63,6 +63,7 @@ attached; with one attached, the callbacks alone decide.
 
 | Region or port | Access | Modeled behavior |
 | --- | --- | --- |
+| `0x00200000` to `0x00ffffff` | data loads, all widths | all one bits; stores stop |
 | `0xf8000000` to `0xffefffff` | data stores, all widths | ignored |
 | port `0x700` | writes | external bus reset latch, discarded; reads stop |
 | port `0x600` | writes | KING register select, low 7 bits kept; 0 at reset |
