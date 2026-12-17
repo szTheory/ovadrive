@@ -153,6 +153,10 @@ static const char *fault_name(enum pcfx_fault_cause cause)
     case PCFX_FAULT_UNMAPPED_FETCH: return "unmapped-fetch";
     case PCFX_FAULT_UNSUPPORTED_OPCODE: return "unsupported-opcode";
     case PCFX_FAULT_UNMAPPED_STORE: return "unmapped-store";
+    case PCFX_FAULT_ZERO_DIVIDE: return "zero-divide";
+    case PCFX_FAULT_UNMAPPED_LOAD: return "unmapped-load";
+    case PCFX_FAULT_UNMAPPED_IO: return "unmapped-io";
+    case PCFX_FAULT_HALT_WITHOUT_WAKE: return "halt-no-wake";
     }
     return "invalid";
 }
@@ -236,7 +240,9 @@ static bool same_stop(const struct pcfx_stop *left,
 {
     return left->cause == right->cause && left->pc == right->pc &&
            left->has_address == right->has_address &&
-           (!left->has_address || left->address == right->address);
+           (!left->has_address || left->address == right->address) &&
+           left->has_king_register == right->has_king_register &&
+           left->king_register == right->king_register;
 }
 
 static bool stop_is_stable(struct pcfx_machine *machine)
@@ -389,7 +395,7 @@ static void test_unsupported_opcode_at_budget_edge(void)
     struct pcfx_stop later_stop;
     uint32_t pc_after;
     bool ready = rom != NULL && machine != NULL &&
-                 emit_halfword(rom, PCFX_RESET_PC, UINT16_C(0x8000));
+                 emit_halfword(rom, PCFX_RESET_PC, UINT16_C(0x6c00));
     bool passed = false;
     char detail[224];
     if (ready) {
@@ -718,8 +724,8 @@ static void test_bus_region_boundaries(void)
         {UINT32_C(0x001ffffb), true, UINT32_C(0x001ffff8)},
         {UINT32_C(0x001ffffc), true, UINT32_C(0x001ffffc)},
         {UINT32_C(0x001fffff), true, UINT32_C(0x001ffffc)},
-        {UINT32_C(0x00200000), false, UINT32_C(0x00200000)},
-        {UINT32_C(0x00200001), false, UINT32_C(0x00200000)},
+        {UINT32_C(0x01000000), false, UINT32_C(0x01000000)},
+        {UINT32_C(0x01000001), false, UINT32_C(0x01000000)},
         {UINT32_C(0xfff00000), false, UINT32_C(0xfff00000)},
         {UINT32_C(0xfffffffc), false, UINT32_C(0xfffffffc)}
     };
@@ -790,6 +796,7 @@ static void test_ram_fetch_maps_before_decode(void)
                   pcfx_machine_reset(machine, rom, PCFX_ROM_SIZE);
     if (passed) {
         machine->pc = 0U;
+        machine->ram[1] = UINT8_C(0x6c);
         passed = pcfx_machine_step(machine) == PCFX_STEP_STOPPED &&
                  machine->stop.cause == PCFX_FAULT_UNSUPPORTED_OPCODE &&
                  machine->stop.pc == 0U && machine->stop.has_address &&
@@ -797,6 +804,182 @@ static void test_ram_fetch_maps_before_decode(void)
     }
     report_test("RAM is mapped for fetch before unsupported decode", passed,
                 "outcome=guest-stop fault=unsupported-opcode pc=0x00000000 address=0x00000000 attempts=1 marker=0x00000000");
+    free(machine);
+    free(rom);
+}
+
+/* Reset with one JMP [reg1] halfword at the reset PC. */
+static bool load_jmp(struct pcfx_machine *machine,
+                     uint8_t *rom,
+                     unsigned reg1,
+                     unsigned reg2)
+{
+    return rom != NULL && machine != NULL &&
+           emit_halfword(rom, PCFX_RESET_PC,
+                         imm_opcode(UINT16_C(0x06), reg1, reg2)) &&
+           pcfx_machine_reset(machine, rom, PCFX_ROM_SIZE);
+}
+
+static void test_jmp_register(void)
+{
+    const uint32_t target = UINT32_C(0xffff6000);
+    const uint32_t unmapped = UINT32_C(0x00200000);
+    uint8_t *rom = new_rom();
+    struct pcfx_machine *machine = new_machine();
+    uint32_t registers[32];
+    bool passed = load_jmp(machine, rom, 5U, 0U);
+
+    if (passed) {
+        for (unsigned index = 1U; index < 32U; ++index) {
+            machine->gpr[index] = UINT32_C(0x01010101) * index;
+        }
+        machine->gpr[5] = target + 1U;
+        machine->flag_cy = true;
+        machine->flag_ov = true;
+        machine->flag_sign = true;
+        machine->flag_zero = true;
+        memcpy(registers, machine->gpr, sizeof(registers));
+        passed = pcfx_machine_step(machine) == PCFX_STEP_OK &&
+                 machine->pc == target &&
+                 memcmp(registers, machine->gpr, sizeof(registers)) == 0 &&
+                 machine->flag_cy && machine->flag_ov &&
+                 machine->flag_sign && machine->flag_zero;
+    }
+    report_test("JMP clears target bit 0 and keeps registers and flags",
+                passed, NULL);
+
+    passed = load_jmp(machine, rom, 5U, 9U);
+    if (passed) {
+        machine->gpr[5] = target;
+        machine->gpr[9] = UINT32_C(0x00001000);
+        passed = pcfx_machine_step(machine) == PCFX_STEP_OK &&
+                 machine->pc == target;
+    }
+    report_test("JMP takes its target from the reg1 field", passed, NULL);
+
+    passed = load_jmp(machine, rom, 0U, 0U);
+    if (passed) {
+        machine->gpr[0] = target;
+        passed = pcfx_machine_step(machine) == PCFX_STEP_OK &&
+                 machine->pc == 0U;
+    }
+    report_test("JMP through r0 goes to address zero", passed, NULL);
+
+    passed = load_jmp(machine, rom, 5U, 0U);
+    if (passed) {
+        machine->gpr[5] = unmapped;
+        passed = pcfx_machine_step(machine) == PCFX_STEP_OK &&
+                 machine->pc == unmapped &&
+                 pcfx_machine_step(machine) == PCFX_STEP_STOPPED &&
+                 machine->stop.cause == PCFX_FAULT_UNMAPPED_FETCH &&
+                 machine->stop.pc == unmapped &&
+                 machine->stop.has_address &&
+                 machine->stop.address == unmapped;
+    }
+    report_test("JMP to an unmapped target stops on the next fetch", passed,
+                NULL);
+    free(machine);
+    free(rom);
+}
+
+static uint32_t port_seen;
+static uint16_t port_value;
+
+static bool port_read(void *context, uint32_t address, uint16_t *value)
+{
+    (void)context;
+    port_seen = address;
+    *value = UINT16_C(0xbeef);
+    return true;
+}
+
+static bool port_write(void *context, uint32_t address, uint16_t value)
+{
+    (void)context;
+    port_seen = address;
+    port_value = value;
+    return true;
+}
+
+/* Literal halfwords, so the oracle does not share an encoder with the machine. */
+static bool step_one(struct pcfx_machine *machine, uint8_t *rom,
+                     uint16_t first, uint16_t second)
+{
+    return machine != NULL && rom != NULL &&
+           emit_instruction(rom, PCFX_RESET_PC, first, second) &&
+           pcfx_machine_reset(machine, rom, PCFX_ROM_SIZE);
+}
+
+static void test_branch_displacement(void)
+{
+    uint8_t *rom = new_rom();
+    struct pcfx_machine *machine = new_machine();
+    /* BE +6 with Z set; BNE -4 with Z clear. */
+    bool passed = step_one(machine, rom, UINT16_C(0x8406), 0U);
+
+    if (passed) {
+        machine->flag_zero = true;
+        passed = pcfx_machine_step(machine) == PCFX_STEP_OK &&
+                 machine->pc == PCFX_RESET_PC + 6U;
+    }
+    report_test("conditional branch takes a forward byte offset", passed, NULL);
+
+    passed = step_one(machine, rom, UINT16_C(0x95fc), 0U) &&
+             pcfx_machine_step(machine) == PCFX_STEP_OK &&
+             machine->pc == PCFX_RESET_PC - 4U;
+    report_test("conditional branch sign-extends nine bits", passed, NULL);
+    free(machine);
+    free(rom);
+}
+
+static void test_port_opcodes(void)
+{
+    uint8_t *rom = new_rom();
+    struct pcfx_machine *machine = new_machine();
+    /* IN.H 2[r5], r6 and OUT.H r6, 4[r5]. */
+    bool passed = step_one(machine, rom, UINT16_C(0xe4c5), 2U);
+
+    if (passed) {
+        machine->io_context = machine;
+        machine->io_read16 = port_read;
+        machine->gpr[5] = UINT32_C(0x100);
+        passed = pcfx_machine_step(machine) == PCFX_STEP_OK &&
+                 port_seen == UINT32_C(0x102) &&
+                 machine->gpr[6] == UINT32_C(0xbeef) &&
+                 machine->pc == PCFX_RESET_PC + 4U;
+    }
+    report_test("IN.H reads a port at opcode 0x39", passed, NULL);
+
+    passed = step_one(machine, rom, UINT16_C(0xf4c5), 4U);
+    if (passed) {
+        machine->io_context = machine;
+        machine->io_write16 = port_write;
+        machine->gpr[5] = UINT32_C(0x100);
+        machine->gpr[6] = UINT32_C(0x12345678);
+        passed = pcfx_machine_step(machine) == PCFX_STEP_OK &&
+                 port_seen == UINT32_C(0x104) &&
+                 port_value == UINT16_C(0x5678);
+    }
+    report_test("OUT.H writes a port at opcode 0x3d", passed, NULL);
+
+    passed = step_one(machine, rom, UINT16_C(0x6800), 0U);
+    if (passed) {
+        port_seen = 0U;
+        machine->io_context = machine;
+        machine->io_read16 = port_read;
+        passed = pcfx_machine_step(machine) == PCFX_STEP_OK &&
+                 port_seen == 0U &&
+                 pcfx_machine_step(machine) == PCFX_STEP_STOPPED &&
+                 machine->stop.cause == PCFX_FAULT_HALT_WITHOUT_WAKE &&
+                 machine->stop.opcode == 0x1aU;
+    }
+    report_test("HALT is not decoded as a port read", passed, NULL);
+
+    passed = step_one(machine, rom, UINT16_C(0xe4c5), 2U) &&
+             pcfx_machine_step(machine) == PCFX_STEP_STOPPED &&
+             machine->stop.cause == PCFX_FAULT_UNMAPPED_IO &&
+             machine->stop.opcode == 0x39U;
+    report_test("an unhandled port read reports its opcode", passed, NULL);
     free(machine);
     free(rom);
 }
@@ -826,8 +1009,13 @@ int main(int argc, char **argv)
     test_rom_length_boundaries();
     test_bus_region_boundaries();
     test_ram_fetch_maps_before_decode();
+    test_jmp_register();
+    test_branch_displacement();
+    test_port_opcodes();
     if (!quiet) {
         printf("1..%u\n", test_number);
     }
-    return failures == 0 ? EXIT_SUCCESS : EXIT_FAILURE;
+    /* A run that checked nothing has not passed. */
+    return failures == 0 && test_number != 0U ? EXIT_SUCCESS
+                                             : EXIT_FAILURE;
 }

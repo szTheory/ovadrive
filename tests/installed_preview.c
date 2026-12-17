@@ -61,6 +61,7 @@ struct host_state {
     bool accept_xrgb8888;
     uint32_t input_mask;
     unsigned pixel_format_requests;
+    unsigned input_descriptors;
     unsigned video_calls;
     unsigned audio_batch_calls;
     unsigned audio_sample_calls;
@@ -295,6 +296,15 @@ static bool RETRO_CALLCONV host_environment(unsigned command, void *data)
         log_interface->log = host_log;
         return true;
     }
+    if (command == RETRO_ENVIRONMENT_SET_INPUT_DESCRIPTORS && data != NULL) {
+        const struct retro_input_descriptor *entry =
+            (const struct retro_input_descriptor *)data;
+        host.input_descriptors = 0U;
+        while (entry[host.input_descriptors].description != NULL) {
+            ++host.input_descriptors;
+        }
+        return true;
+    }
     if (command != RETRO_ENVIRONMENT_SET_PIXEL_FORMAT || data == NULL) {
         return false;
     }
@@ -497,6 +507,10 @@ static bool run_smoke(const char *module_path, const char *metadata_path,
     game.size = sizeof(track);
     if (!api.load_game(&game) || host.pixel_format_requests != 2U) {
         (void)fail("authored memory-backed content was not admitted");
+        goto done;
+    }
+    if (host.input_descriptors != 5U) {
+        (void)fail("content load did not name the five input buttons");
         goto done;
     }
     memset(&av_info, 0, sizeof(av_info));

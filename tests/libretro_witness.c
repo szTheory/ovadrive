@@ -24,6 +24,7 @@ struct host_state {
     bool accept_xrgb8888;
     uint32_t input_mask;
     unsigned pixel_format_requests;
+    const struct retro_input_descriptor *descriptors;
     unsigned input_polls;
     unsigned input_queries;
     unsigned video_calls;
@@ -36,6 +37,8 @@ struct host_state {
     size_t video_pitch;
     uint32_t first_pixel;
     size_t audio_frames;
+    bool audio_partial; /* Accept at most audio_accept frames per call. */
+    size_t audio_accept;
     int16_t first_left;
     int16_t first_right;
     int16_t last_sample_left;
@@ -75,6 +78,10 @@ static bool RETRO_CALLCONV host_environment(unsigned command, void *data)
         struct retro_log_callback *log_interface =
             (struct retro_log_callback *)data;
         log_interface->log = host_log;
+        return true;
+    }
+    if (command == RETRO_ENVIRONMENT_SET_INPUT_DESCRIPTORS && data != NULL) {
+        host.descriptors = (const struct retro_input_descriptor *)data;
         return true;
     }
     if (command != RETRO_ENVIRONMENT_SET_PIXEL_FORMAT || data == NULL) {
@@ -122,6 +129,16 @@ static size_t RETRO_CALLCONV host_audio_sample_batch(const int16_t *data,
                                                     size_t frames)
 {
     ++host.audio_batch_calls;
+    if (host.audio_partial) {
+        size_t taken = frames < host.audio_accept ? frames : host.audio_accept;
+        if (data == NULL || taken > EXPECTED_AUDIO_FRAMES - host.audio_frames) {
+            return 0U;
+        }
+        memcpy(&host.audio_samples[host.audio_frames * 2U], data,
+               taken * 2U * sizeof(host.audio_samples[0]));
+        host.audio_frames += taken;
+        return taken;
+    }
     host.audio_frames = frames;
     host.first_left = 0;
     host.first_right = 0;
@@ -331,6 +348,36 @@ static bool test_load_run_input_reset_and_audio(uint8_t *track)
            host.audio_samples[2U * 256U] == EXPECTED_HIGH_PCM;
 }
 
+static bool test_partial_audio_writes(void)
+{
+    int16_t whole[EXPECTED_AUDIO_FRAMES * 2U];
+    bool delivered;
+    bool refused;
+
+    host.input_mask = 0U;
+    retro_reset();
+    clear_outputs();
+    retro_run();
+    memcpy(whole, host.audio_samples, sizeof(whole));
+
+    host.audio_partial = true;
+    host.audio_accept = 100U;
+    retro_reset();
+    clear_outputs();
+    retro_run();
+    delivered = host.audio_batch_calls == 8U &&
+                host.audio_frames == EXPECTED_AUDIO_FRAMES &&
+                memcmp(host.audio_samples, whole, sizeof(whole)) == 0;
+
+    /* A frontend that takes nothing ends the delivery. */
+    host.audio_accept = 0U;
+    clear_outputs();
+    retro_run();
+    refused = host.audio_batch_calls == 1U && host.audio_frames == 0U;
+    host.audio_partial = false;
+    return delivered && refused;
+}
+
 static bool test_bad_replacements_preserve_active_game(uint8_t *track)
 {
     static const uint32_t input_sequence[3] = {
@@ -407,6 +454,31 @@ static bool test_mutated_track_changes_guest_output(uint8_t *track)
            host.first_pixel != EXPECTED_NEUTRAL_PIXEL;
 }
 
+/* Exactly the port-0 joypad buttons the core reads, each named once. */
+static bool test_input_descriptors(void)
+{
+    const uint32_t wanted = UINT32_C(1) << RETRO_DEVICE_ID_JOYPAD_A |
+                            UINT32_C(1) << RETRO_DEVICE_ID_JOYPAD_B |
+                            UINT32_C(1) << RETRO_DEVICE_ID_JOYPAD_X |
+                            UINT32_C(1) << RETRO_DEVICE_ID_JOYPAD_Y |
+                            UINT32_C(1) << RETRO_DEVICE_ID_JOYPAD_START;
+    const struct retro_input_descriptor *entry = host.descriptors;
+    uint32_t named = 0U;
+
+    if (entry == NULL) {
+        return false;
+    }
+    for (; entry->description != NULL; ++entry) {
+        if (entry->port != 0U || entry->device != RETRO_DEVICE_JOYPAD ||
+            entry->index != 0U || entry->id >= 32U ||
+            (named & UINT32_C(1) << entry->id) != 0U) {
+            return false;
+        }
+        named |= UINT32_C(1) << entry->id;
+    }
+    return named == wanted;
+}
+
 static bool test_unload_suppresses_output(void)
 {
     unsigned frames_before = host.video_calls;
@@ -450,9 +522,13 @@ int main(void)
                host.first_right, host.audio_frames, host.input_polls,
                host.input_queries);
     }
+    report_test("partial audio batch writes deliver every frame in order",
+                run_ok && test_partial_audio_writes());
     replacements_ok = run_ok && test_bad_replacements_preserve_active_game(track);
     report_test("malformed replacements preserve the running diagnostic",
                 replacements_ok);
+    report_test("content load names the buttons the core reads",
+                test_input_descriptors());
     mutation_ok = replacements_ok && test_mutated_track_changes_guest_output(track);
     report_test("admitted sector mutation changes guest-derived output",
                 mutation_ok);
@@ -470,5 +546,7 @@ int main(void)
     retro_deinit();
 
     printf("1..%u\n", test_number);
-    return failures == 0U ? EXIT_SUCCESS : EXIT_FAILURE;
+    /* A run that checked nothing has not passed. */
+    return failures == 0U && test_number != 0U ? EXIT_SUCCESS
+                                             : EXIT_FAILURE;
 }

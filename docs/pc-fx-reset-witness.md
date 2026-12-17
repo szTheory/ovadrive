@@ -2,29 +2,302 @@
 
 `tools/check.sh` runs a source-only V810 reset witness. It builds an original
 1 MiB ROM image in test-owned memory, resets the internal machine at
-`0xfffffff0`, fetches through the PC-FX ROM window, executes the documented
-instruction subset, and observes a RAM marker through the checked machine
+`0xfffffff0`, fetches through the PC-FX ROM window, executes the
+[implemented instructions](#instructions), and observes a RAM marker through the checked machine
 interface.
+
+## Instructions
+
+Instruction halfwords and RAM words are assembled explicitly in little-endian
+order. The machine implements:
+
+- Loads and stores: `LD.B`, `LD.H`, `LD.W`, `ST.B`, `ST.H`, `ST.W`. Byte and
+  halfword loads sign-extend.
+- Ports: `IN.B`, `IN.H`, `IN.W`, `OUT.B`, `OUT.H`, `OUT.W`. Byte and halfword
+  reads zero-extend. A word access is two halfword accesses, port `p` (low
+  half) then `p|2`.
+- Moves and arithmetic: `MOV`, `MOVEA`, `MOVHI`, `ADD`, `ADDI`, `SUB`, `CMP`,
+  `MUL`, `MULU`, `DIV`, `DIVU`, including the five-bit immediate forms of
+  `MOV`, `ADD` and `CMP`.
+- Logical and shift: `OR`, `AND`, `XOR`, `NOT`, `ORI`, `ANDI`, `XORI`, and
+  `SHL`, `SHR`, `SAR` by register or immediate.
+- Flow and conditions: all 16 branch conditions, `SETF`, `JMP`, `JR`, `JAL`,
+  `RETI`, `HALT`.
+- System registers: `LDSR` and `STSR`. Read-only and reserved registers ignore
+  writes and reserved numbers read zero. No instruction cache is modeled: the
+  cache control enable bit is stored and a clear command does nothing.
+
+Loads, stores and ports take a signed 16-bit displacement and clear the low
+address bit for halfwords or the low two bits for words. r0 reads as zero and
+ignores writes, while flags and accesses still happen. `JR` and `JAL` use the
+current PC plus a signed, even 26-bit displacement. Branches take a signed
+nine-bit byte offset with bit 0 ignored. `JMP` clears bit 0 of its target.
+
+Not implemented, and stopped as unsupported:
+
+- `TRAP` needs exception delivery, which does not exist. Only the maskable
+  [timer interrupt](#timer-and-interrupts) is delivered.
+- `EI` and `DI` encodings are Virtual Boy additions and are not valid here.
+- Bit-string, floating-point and `CAXI` instructions are outside this scope.
+- Reserved opcodes.
+- Cache dump and restore commands, which depend on cache contents. The `LDSR`
+  changes nothing.
+
+A guest stop records the first cause and changes no PC, register, flag or RAM:
+`unaligned-fetch`, `unmapped-fetch`, `unsupported-opcode`, `unmapped-load`,
+`unmapped-store` (including any write to ROM; the ignored window listed under
+[reference-behavior regions and ports](#reference-behavior-regions-and-ports)
+takes data stores), `unmapped-io` (a port with no
+callback and no built-in row, or a callback that refuses) and `zero-divide`. Causes raised after the instruction
+was fetched also record its opcode number. An access refused at the built-in
+KING data port also records the selected KING register number, and no other
+guest value. A `HALT` that nothing modeled can end stops with `halt-no-wake`
+at the `HALT` address. One effect can remain: if a device
+refuses the second half of `OUT.W`, the first halfword write stays in the
+device.
+
+This behavior was checked against a pinned emulator, not against hardware.
+
+## Reference-behavior regions and ports
+
+Each row follows one pinned emulator, not hardware. Anything not listed still
+stops the guest. The port rows apply only while no port callback context is
+attached; with one attached, the callbacks alone decide.
+
+| Region or port | Access | Modeled behavior |
+| --- | --- | --- |
+| `0x00200000` to `0x00ffffff` | data loads and stores, all widths | loads read all one bits; stores ignored |
+| `0xf8000000` to `0xffefffff` | data stores, all widths | ignored |
+| port `0x700` | writes | external bus reset latch, discarded; reads stop |
+| `0xe0000000` to `0xe7ffffff` | data loads and stores, all widths | internal backup memory, 32 KiB of bytes at even addresses, repeating every `0x10000`; odd bytes read all ones and ignore stores |
+| `0xe8000000` to `0xe9ffffff` | data loads and stores, all widths | external backup memory, a second 32 KiB with the same repeat; an odd byte address reaches the byte below it |
+| `0xea000000` to `0xefffffff` | data loads, all widths | read all one bits; stores stop |
+| port `0xC80` | writes | backup memory write enables: bit 0 internal, bit 1 external; 0 at reset; reads of the port stop |
+| ports `0x00`, `0x80`, `0x40`, `0x42`, `0xC0`, `0xC2` | halfword reads | [pad scan](#pad-scan) status and data of an idle console; byte reads and data writes stop |
+| ports `0x00`, `0x80` | writes | [pad scan](#pad-scan) control, low 3 bits kept, 0 at reset |
+| even ports `0x100` to `0x13E` | writes | sound registers, discarded, since they change only what is heard; reads stop |
+| even ports `0x200` to `0x216` | writes | RAINBOW decoder settings, discarded; reads stop |
+| port `0x300` | writes, halfword reads | write: the selected encoder register, low 5 bits kept, 0 at reset; read: video encoder status from the [machine clock](#machine-clock-and-video-status), with the selected encoder register in bits 0 to 4; byte reads stop |
+| port `0x304` | writes | video encoder data for the selected register: `0x00` sets picture mode bits 0 and 1; `0x01`, `0x02` and `0x04` to `0x15` are display settings, discarded; every other register and all reads stop |
+| ports `0x400`, `0x500` | writes, byte and halfword reads | write: register select of the two video display controllers, low 5 bits kept, 0 at reset; read: the [vertical blank](#vertical-blank-interrupt) status in bit 5, cleared by the read; every other status bit is 0, since its enable, transfer or VRAM read stops |
+| ports `0x404`, `0x504` | writes | video display controller data: discarded for registers that only keep a value (`0x00`, VRAM data `0x02`, `0x06` to `0x0E`, `0x10`, `0x11`), for `0x05` with the collision, overflow and raster enables clear (bit 3 enables the [vertical blank interrupt](#vertical-blank-interrupt)) and for `0x0F` with interrupt enables and repeat clear; every other register and all reads stop |
+| port `0x600` | writes, halfword reads | write: KING register select, low 7 bits kept, 0 at reset; read: the selected number with no interrupt pending, since every enable, transfer and disc stops; taken from pinned emulator behavior; byte reads stop |
+| ports `0x604`, `0x606` | writes | KING data, low and high half: accepted for registers that only keep a value (`0x09`, `0x0A`, `0x0C`, `0x0D`, `0x0F`, `0x10`, `0x12` to `0x16`, `0x20` to `0x25`, `0x28` to `0x3D`, `0x41` to `0x44`, `0x58` to `0x5A`, `0x5C` to `0x5E`, `0x61`), `0x00` to `0x03` drive the [empty CD drive](#empty-cd-drive), for `0x08` when bits 0 and 1 of the written half are clear, and for `0x0B`, `0x40` and `0x50` to `0x52` when the low half enables and starts nothing; every other register stops |
+| ports `0x604`, `0x606` | reads | KING sub-channel data, register `0x08`: 0, since no medium delivers any and enabling its capture stops; taken from pinned emulator behavior; the drive and kept registers are below; every other register and all other reads stop |
+| ports `0x604`, `0x606` | halfword reads and writes | KING memory data, register `0x0E`: one halfword at the kept read address (`0x0C`) or write address (`0x0D`), which then moves by its signed 10-bit step (bits 18 to 27) inside its low 17 bits; bit 31 picks one of two pages of 262144 halfwords, zeroed at reset (the pinned emulator preloads a fill value); emulator behavior; byte reads stop |
+| ports `0x604`, `0x606` | halfword reads | nothing to report: 0 for register `0x53` (sound playback status, since starting playback and its interrupt enables stop) and for numbers with no readable register (any but `0x00` to `0x10`, `0x15` and `0x53`); emulator behavior; byte reads stop |
+| ports `0x604`, `0x606` | halfword reads | what was written to the selected register, 0 at reset, for `0x09` (DMA address, 18 bits), `0x0A` (DMA size, 18 bits, even), `0x0C` and `0x0D` (KRAM addresses), `0x0F` (page setting, low half at either port), `0x10` (background mode, 16 bits) and `0x15` (1 bit, either port); `0x0B` reads 0, no transfer interrupt, since starting a transfer stops; apart from `0x00` to `0x08` and the reads with nothing to report, every other register and byte reads stop; no transfer is modeled; a port write carries only its access width |
+| port `0x602`; ports `0x604`, `0x606` | reads | [empty CD drive](#empty-cd-drive): the lines at `0x602`, and registers `0x00` to `0x07` at the data ports |
+| ports `0xE00`, `0xE40`, `0xE80`, `0xEC0` | halfword reads and writes | [interrupt controller](#timer-and-interrupts): pending (read only), mask and two priorities; byte accesses stop |
+| ports `0xF00`, `0xF80`, `0xFC0` | halfword reads and writes | [timer](#timer-and-interrupts): control, period and counter (read only); byte accesses stop |
+
+In both backup memories a halfword load returns one byte with a zero upper byte,
+a halfword store keeps the low byte, and a word is two halfwords. A store to a
+disabled memory succeeds and changes nothing; loads are never gated. The pinned
+emulator's setting that disables backup memory is not modeled.
+
+Backup memory starts blank in Ovadrive: every cold reset fills both with zeros
+and nothing is persisted. The pinned emulator preloads a structure there, which
+is not copied, so the boot path may differ from it. This choice is reversible.
+
+## Empty CD drive
+
+The built-in drive has its tray closed and no disc. This follows the pinned
+emulator, whose libretro build is not known to boot without a disc, so the path
+has no reference run. After a cold reset the bus is free, every line and
+register is 0 and no sense is pending.
+
+The console writes through KING registers: `0x00` the data lines, `0x01` SEL
+(`0x04`), ACK (`0x10`) and RST (`0x80`), `0x02` the mode and `0x03` the
+expected phase (3 bits). ATN and DMA mode stop the guest. While RST is held,
+writes to `0x00`, `0x02` and `0x03` are ignored; its rising edge frees the bus
+and clears the data lines, mode and expected phase. High halves are ignored.
+Writes to `0x04` to `0x07` are not part of the drive model.
+
+| Read | Value |
+| --- | --- |
+| `0x00` | the data lines |
+| `0x01` | control bits `0x97` as written, or `0x80` alone while RST is set |
+| `0x02`, `0x03` | the mode and expected phase |
+| `0x04`, port `0x602` | the lines: SEL `0x02`, I/O `0x04`, C/D `0x08`, MSG `0x10`, REQ `0x20`, BSY `0x40`, RST `0x80` |
+| `0x05` | ACK `0x01` and `0x08` when I/O, C/D and MSG match the expected phase; 0 while RST is set, and in the high half |
+| `0x06` | 0, since no transfer runs |
+| `0x07` | `0xFF`, since no drive interrupt is ever pending |
+
+SEL while the bus is free starts the command phase. Every command that needs a
+disc (`0x00`, `0x08`, `0x0B`, `0x1B`, `0x25`, `0x28`, `0x2B`, `0x34`, `0x42`
+to `0x45`, `0x47` to `0x49`, `0x4B`, `0xA5`, `0xA8`, `0xA9`, `0xD2` and `0xD8`
+to `0xDE`) returns check condition (`0x02`) with sense not ready, no disc (key
+`0x2`, code `0x0B`). Request sense (`0x03`) returns 18 bytes and clears the
+sense. Every other command stops the guest at the write that completes it.
+Status and message are each acknowledged before the bus is free.
+
+Two choices differ from the pinned emulator. The drive changes phase on the
+console write that causes it, including raising REQ for the first byte of a
+reply, where the emulator does so a little later. A drive reset also drops a
+partly received command, so a command buffer cannot overflow.
+
+## Machine clock and video status
+
+Each machine instance counts guest time in ticks of the console master clock,
+nominally 21.47727 MHz. Cold reset sets it to 0. An instruction that executes
+adds time, and a halted step moves the clock to the timer expiry or vertical
+blank that wakes the CPU; a guest stop and an interrupt entry add none. Host time never enters it. An
+access observes the clock as it was before its own instruction is charged.
+
+The costs come from Table 5-11 of NEC's V810 Family user's manual,
+U10082EJ1V0UM00.
+
+| Instructions | Ticks | Source |
+| --- | --- | --- |
+| `MOV`, `ADD`, `SUB`, `CMP`, logic, shifts, `SETF`, five-bit immediate forms, `MOVEA`, `ADDI`, `MOVHI`, `ORI`, `ANDI`, `XORI` | 1 | NEC U10082EJ1V0UM00 Table 5-11 |
+| `MUL`, `MULU` | 13 | NEC Table 5-11 |
+| `DIV` | 38 | NEC Table 5-11 |
+| `DIVU` | 36 | NEC Table 5-11 |
+| `JMP`, `JR`, `JAL`, taken branch | 3 | NEC Table 5-11 |
+| Branch not taken, including the never condition | 1 | NEC Table 5-11 |
+| `RETI` | 10 | NEC Table 5-11 |
+| `LD.B`, `LD.H` | 3 | NEC Table 5-11, a load executed alone |
+| `LD.W` below `0x01000000` (32-bit bus) | 3 | NEC Table 5-11; bus width from the pinned emulator |
+| `LD.W` elsewhere (16-bit bus) | 5 | NEC Table 5-11; bus width from the pinned emulator |
+| `ST.B`, `ST.H`, `ST.W` | 1 | NEC Table 5-11, a single store |
+| `IN.B`, `IN.H` | 3 | NEC Table 5-11 |
+| `IN.W` | 5 | NEC Table 5-11 |
+| `OUT.B`, `OUT.H`, `OUT.W` | 1 | NEC Table 5-11, a single output |
+| `LDSR`, `STSR` | 1 | the pinned emulator; the table gives no figure, so this is the least certain row |
+| `HALT` | 1 | Ovadrive's choice; no figure was found in the table |
+
+The NEC counts are minimums with a cache hit, no hazard and no wait, so the
+clock is an approximate lower bound. Instruction fetch, wait states, pipeline
+and cache effects and the counts that depend on the preceding instruction are
+not modeled.
+
+The video encoder status follows one pinned emulator, not hardware:
+
+| Item | Behavior |
+| --- | --- |
+| Line | 1365 ticks; a frame is 263 lines, or 262 when video mode bit 0 is set |
+| Line start | the point where the line number increments, inside horizontal blanking |
+| Active span | ticks 293 to 1316 of a line, on lines 22 to 261 |
+| Bits 0 to 4 | selected encoder register, as last written to port `0x300` |
+| Bits 5 to 13 | line number |
+| Bit 14 | 1 on the odd field of interlaced output, else 0 |
+| Bit 15 | 1 in the active span |
+
+The picture mode is 0 at reset and is written through port `0x304` with encoder
+register `0x00`. The machine keeps the current line, the tick at which it began
+and the field, and steps them forward line by line under the old mode before a
+mode write takes effect, so a write never moves the line or tick. The frame
+length applies at each line step; a write that shortens the frame while line 262
+is current is followed by line 1. Interlace is sampled when the line wraps to 0,
+and the field changes only between two interlaced frames, so the first
+interlaced frame is even. Ovadrive
+puts clock 0 at the start of line 0 of an even field. The emulator's start
+offset is not copied, and the hardware phase at reset is unknown.
+
+The video display controller can stay busy for a few dot clocks after a VRAM
+data write. Ovadrive completes that write at once, and the status at `0x400`
+and `0x500` stays 0.
+
+## Timer and interrupts
+
+The timer and the interrupt controller are not described by NEC's V810 books.
+Both follow one pinned emulator; this is emulator behavior, not hardware
+evidence. They exist only in the built-in ports, so a guest behind port
+callbacks, such as the diagnostic guest, never raises an interrupt.
+
+| Register | Port | Behavior |
+| --- | --- | --- |
+| Control | `0xF00` | bit 0 interrupt enable, bit 1 run, bit 2 interrupt request; 0 at reset. Writing bit 2 clear acknowledges, writing it set raises the request |
+| Period | `0xF80` | 16 bits, 0 counts as 65536; a write applies at the next reload or restart |
+| Counter | `0xFC0` | read only; master ticks left, divided by 15 and rounded up, low 16 bits |
+| Pending | `0xE00` | read only; bit `0x40` is the timer's request bit `0x10` a finished pad scan and bits `0x08` and `0x02` the vertical blank of the first and second video controller, masked or not |
+| Mask | `0xE40` | 7 bits, 1 masks; reads `0xFFFF` after reset until written. The bits are those of Pending |
+| Priorities | `0xE80`, `0xEC0` | 12 and 9 bits, 0 at reset; a write is kept only while the mask holds `0x7F`, otherwise accepted and ignored |
+
+The timer ticks once every 15 master clock ticks. A change of the run bit from
+0 to 1 loads a full period. While it runs, each expiry reloads the current
+period and, with interrupt enable set, sets the request. With run clear the
+count is frozen.
+
+Delivery and `HALT` follow NEC U10082EJ1V0UM00. A source's level is 8 plus a
+3-bit priority: bits 6 to 8 of the `0xEC0` value for the timer, bits 0 to 2 of
+it for the pads, and bits 9 to 11
+and 3 to 5 of the `0xE80` value for the first and second video controller. The
+highest level of the pending, unmasked sources is taken. It is refused while PSW
+`NP`, `EP` or `ID` is set, or when the level is below PSW `I3` to `I0`. On entry `EIPC` takes
+the next PC and `EIPSW` the PSW, the low half of `ECR` takes `0xFE00` plus the
+level times 16 (the upper half is kept), `EP` and `ID` are set, `AE` is cleared,
+`I` becomes the level plus 1, at most 15, and the PC moves to `0xFFFFFE00` plus
+the level times 16. Flags do not change.
+
+`HALT` waits for an accepted interrupt, and `EIPC` then holds the address after
+it. If no pending source would be accepted and neither the timer, a running pad
+scan nor an enabled vertical blank can raise one that would, the next step stops the guest with
+`halt-no-wake` instead of waiting.
+
+Three simplifications:
+
+- Interrupts are accepted only between instructions. A `DIV` or other long
+  instruction is not aborted.
+- Entry costs 0 ticks, as in the emulator. It is its own instruction attempt.
+- The timer is evaluated at the start of each step, so an expiry takes effect at
+  the next instruction boundary.
+
+The other sources are the two below, the video controllers' vertical blank and
+the pad scan. No further source exists, and every enable for one still stops the
+guest.
+
+### Vertical blank interrupt
+
+Each video display controller can raise one interrupt at the start of its
+vertical blank. This follows the pinned emulator's behavior; it is not hardware
+evidence. Control register `0x05` bit 3 enables it. When the blank begins with
+the enable set, status bit 5 is set and the controller's line to the interrupt
+controller stays up until the status at port `0x400` or `0x500` is read.
+
+The blank's line comes from two registers, 0 at reset. Register `0x0C` holds a
+sync width in bits 0 to 4 and a display start in bits 8 to 15; register `0x0D`
+holds the display height in bits 0 to 8. The blank begins on raster line width
+plus start plus height plus 4. If that is past the last line but width plus
+start plus 2 is not, it begins at line 0; otherwise the window never opens and
+there is no interrupt. A byte write replaces the low half of these registers and
+of the control register.
+
+Approximations: the event is at the start of the line, not at a dot inside it;
+the registers are used as they stand when the line begins, not latched at sync;
+and a display window short enough to open twice in one frame raises once. No
+pixel, sprite or memory transfer is modeled.
+
+### Pad scan
+
+The pad ports model an idle console, with no controller attached and no button
+pressed, following the pinned emulator's behavior. Writing port `0x00` or
+`0x80` with bit 0 set where it was clear starts a scan of that port. After 1536
+master ticks the scan latches: bit 0 of the control clears, the status read at
+the same port shows `0x8`, and the pad interrupt line goes up. The latched data
+at `0x40` and `0x42` (or `0xC0` and `0xC2`) is zero. Reading the low half
+clears that port's latch; the line stays up while either port is latched.
 
 ## Witness scope
 
-The machine implements two bus windows: 2 MiB RAM at `0x00000000` through
-`0x001fffff`, and a borrowed, immutable 1 MiB ROM span at `0xfff00000` through
-`0xffffffff`. ROM admission requires a non-null pointer and exactly 1 MiB;
-rejected admission leaves an active instance intact. Reset clears RAM, sets
+The machine backs two bus windows with memory: 2 MiB RAM at `0x00000000`
+through `0x001fffff`, and a borrowed, immutable 1 MiB ROM span at `0xfff00000`
+through `0xffffffff`. Further regions are listed under
+[reference-behavior regions and ports](#reference-behavior-regions-and-ports).
+ROM admission requires a non-null pointer and exactly 1 MiB; rejected admission
+leaves an active instance intact. Reset clears RAM, both backup memories and
+the built-in port latches, sets
 the PC to `0xfffffff0`, initializes all general registers to zero, and keeps
-r0 hardwired to zero.
+r0 hardwired to zero. System registers take their documented reset values and
+no port callback is attached.
 
-The supported instructions are `JR`, `MOVHI`, `MOVEA`, and `ST.W`. Instruction
-halfwords and RAM words are assembled explicitly in little-endian order.
-`JR` uses the current PC plus a signed, even 26-bit displacement. `MOVHI`
-adds its unsigned immediate shifted left by 16. `MOVEA` adds a signed 16-bit
-immediate. `ST.W` adds a signed displacement, clears the low two effective
-address bits, validates the complete four-byte RAM span, and then stores.
 Fetches must be even, and an extended instruction must fit entirely within a
-single mapped window before its second halfword is read. ROM writes, unsupported
-opcodes, and unmapped fetches stop at the first fault. A failing instruction
-does not change the guest PC, registers, or RAM.
+single mapped window before its second halfword is read.
+
+`tests/v810_witness.c` checks each instruction group from literal halfwords,
+with expected results and flags stated in the test, and steps every possible
+first halfword under the sanitizers.
 
 The test fixture is authored project code, not copied or downloaded media. Its
 literal reset halfwords encode `JR -0xf0` (`0xabff`, `0xff10`). The target
@@ -36,7 +309,7 @@ checked only after a successful step.
 
 An instruction attempt is one call to `pcfx_machine_step`, including a call
 whose fetch, decode, or data access faults. Attempts are host-budget units and
-are not V810 cycles or elapsed time. The positive witness reaches its marker
+are not machine clock ticks or elapsed time. The positive witness reaches its marker
 on attempt 6 with a 16-attempt ceiling. The harness reports `success`,
 `wrong-result`, `budget-exhausted`, `guest-stop`, or `rejected-admission`.
 Fault results retain the PC before the failed attempt, cause, and relevant
@@ -61,12 +334,63 @@ the script; no package installation is required. See the [GitHub-hosted runner
 image inventory](https://github.com/actions/runner-images) for the current
 Ubuntu toolchain list.
 
+## Firmware admission and bounded runner
+
+Build the POSIX maintainer runner from the checkout root. The runner uses
+the same portable C machine as the authored witnesses and libretro.
+
+```sh
+cc -std=c11 -O2 -Wall -Wextra -Wpedantic -Werror -Isrc \
+    src/pcfx_machine.c tools/firmware-runner.c -o /path/to/local/firmware-runner
+```
+
+After separately authorizing the exact lawful local input, qualify it with
+`firmware-runner --qualify "$firmware_path"`. This opens a regular file,
+validates the 1 MiB size and SHA-256, and exits before guest reset. The
+expected digest is
+`4b44ccf5d84cc83daa2e6a2bee00fdafa14eb58bdf5859e96d8861a891675417`.
+[Mednafen PC-FX firmware documentation](https://mednafen.github.io/documentation/pcfx.html#Section_firmware_bios)
+
+For an authorized guest run, use
+`firmware-runner --run "$firmware_path" ATTEMPTS MILLISECONDS NEXT_PC RAM_ADDRESS EXPECTED_WORD`.
+Each run revalidates the exact buffer passed to the machine, clears guest
+state at cold reset, and starts without device callbacks. Numbers accept
+decimal or `0x` hexadecimal. Supply 1 to 10,000,000 instruction attempts
+and 1 to 5,000 milliseconds. Use an even next PC and a word-aligned RAM
+address. After each successful step, the runner checks the new PC. At its
+first match, it compares the requested RAM word, including an expected zero.
+
+For a reference-derived reset prefix, use
+`firmware-runner --run-prefix "$firmware_path" ATTEMPTS MILLISECONDS EXPECTED_WORD NEXT_PC...`.
+Supply two to eight expected ROM PCs, in order, and at most eight
+instruction attempts. The runner compares each successful step with
+the corresponding PC and stops at the first mismatch. After the last
+PC matches, it compares the RAM word at address zero. Arriving at the
+handler before completing the declared sequence does not report success.
+
+The runner emits a single path-free terminal record. Exit status 0 means
+qualified or reached, 1 means admission refused, 2 means an observed PC
+or RAM word differs from the expectation, 3 means the guest stopped,
+4 means a budget expired, and 5 means a host error or invalid invocation.
+A first guest stop includes its cause, PC, relevant address and, after a successful fetch, the opcode number. The monotonic runtime
+budget includes reset and is checked before each step. A separate
+10-second process watchdog also covers admission and output. It exits with
+status 4 if the invocation stalls, which can leave no terminal record.
+
+`tools/check.sh` generates an original 1 MiB fixture and runs the same
+admission and execution code with an independently calculated fixture
+digest in a test build. It verifies that the default build rejects the
+fixture and that the test build rejects a one-byte modification. The test
+build also demonstrates reproducible results across cold resets and
+distinguishes wrong RAM, a first guest stop, and attempt exhaustion.
+The maintainer runner gate also includes an authored register-jump reset
+fixture, with a wrong-target control.
+
 ## Local firmware checkpoints
 
-Both checkpoints are **pending**. The source-only gate does not read firmware,
-mount media, launch a frontend, or claim that retail software boots. Run either
-checkpoint only after separately authorizing access to the exact lawful local
-input. Keep firmware identity, raw output, and captures in private local or
+The no-media checkpoint is **pending**. The source-only gate does not read firmware,
+mount media, launch a frontend, or claim that retail software boots. Local runs use
+the exact lawful input under the maintainer's approval recorded in AGENTS.md. Keep firmware identity, raw output, and captures in private local or
 external storage; do not put private paths, firmware bytes, or captures in the
 source tree or guest diagnostics.
 
@@ -76,30 +400,19 @@ and attempt ceiling are fixed before execution.
 
 ### Stock reset
 
-**Status: pending.** The input record must identify the locally held firmware
-revision and digest, its lawful source, the Ovadrive source revision, and the
-reset PC and mapped reset ROM used. Before running, agree on a finite
-instruction-attempt ceiling and identify one revision-specific first
-initialization event by guest PC and expected guest access or state. The event
-must be fixed before execution so the result is independently observable.
-
-Record:
-
-| Field | Value |
-| --- | --- |
-| Firmware revision and private digest record | Pending local input |
-| Lawful source and access authority | Pending separate authorization |
-| Ovadrive revision and reset map | Pending run record |
-| Attempt ceiling, fixed before execution | Pending agreement |
-| First initialization event: guest PC and expected access/state | Pending source-based predicate |
-| Predicate reached | Pending |
-| Outcome: reached, first stop, or exhausted | Pending |
-| Guest PC, relevant guest address, attempts | Pending |
-| Private evidence record | Pending private destination |
+**Status: reached for the reset prefix (2026-12-16).** A local run matched the
+pinned emulator reference through the first handler instruction, with the
+predicate fixed before execution. That is reference agreement under emulator
+conditions, without device behavior; the raw records stay private.
 
 ### No-disc reset
 
-**Status: pending.** Use a separate run with media absent. Record the exact
+**Status: pending.** The local stock boot now runs through the regions and
+ports listed above, with blank backup memory, into video setup, KING memory
+writes, vertical blank interrupts and idle pad scans. It stops next at a video
+display controller data write that starts a transfer, which Ovadrive does not
+model. No drive command has completed up to that stop, and no absent-media
+response has been observed. Use a separate run with media absent. Record the exact
 initial CD/device state, including the drive's tray state and the controller's
 media-presence/status state. Before running, agree on a finite attempt ceiling
 and predeclare a revision-specific guest observation of the absent-media
@@ -121,7 +434,9 @@ Record:
 | Private evidence record | Pending private destination |
 
 The witness does not implement firmware-specific initialization, the CD
-controller, media responses, interrupts, cycle timing, audio, or video. Identify
+controller, media responses, interrupt sources other than the timer, vertical
+blank and pad scan,
+cycle-accurate timing, audio, or video output. Identify
 any behavior needed for either predicate that falls outside this scope before
 claiming the checkpoint result. The authored witness results are not evidence
 for either pending firmware checkpoint.
