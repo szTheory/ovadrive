@@ -525,7 +525,7 @@ Record:
 | Absent-media event: guest PC and expected access/state | repeating command and sense exchange |
 | Predicate reached | yes, twice; altered status does not reach it |
 | Outcome: reached, first stop, or exhausted | reached, then exhausted as predeclared |
-| Guest PC, relevant guest address, attempts, device state | cut at `0xFFF03AA8`, attempt 200,000,000, drive serving the cycle |
+| Guest PC, relevant guest address, attempts, device state | cut at `0xFFF03AA8`, attempt 200,000,000, between two exchanges |
 | Private evidence record | ignored local evidence and private planning |
 
 The witness does not implement firmware-specific initialization, any disc or
