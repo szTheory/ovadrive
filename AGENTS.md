@@ -10,8 +10,10 @@
 - The maintainer has given standing approval (2026-12-16) to run their local,
   qualified BIOS in Ovadrive and the pinned reference whenever development
   needs it, within the bounded attempt and time limits of the runner. Report
-  only addresses, opcode numbers and outcomes. Do not dump, disassemble or
-  copy firmware bytes. Keep the bytes and raw logs in `.local/`; never
+  only addresses, opcode numbers and outcomes. A stop on a refused KING
+  data-port access may also report the selected KING register number, and no
+  other guest value. Do not dump, disassemble or copy firmware bytes. Keep the
+  bytes and raw logs in `.local/`; never
   commit, push or package them. Retail media and Deck work are not covered.
 - Use the [maintainer workflow](docs/maintainer-workflow.md). If an authorized
   planning checkout is available, keep OpenGSD source commits disabled for
