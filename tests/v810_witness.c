@@ -1165,7 +1165,7 @@ static void test_king_read_back(void)
 
     passed = true;
     for (size_t index = 0U; index < 4U; ++index) {
-        static const unsigned refused[] = {0x09U, 0x0bU, 0x0eU, 0x16U};
+        static const unsigned refused[] = {0x07U, 0x11U, 0x0eU, 0x16U};
         begin(0U, 0U);
         passed = passed &&
                  port_step(0xf441U, 0x600U, refused[index]) == PCFX_STEP_OK &&
@@ -1174,6 +1174,58 @@ static void test_king_read_back(void)
                  machine->stop.address == 0x604U;
     }
     report_test("neighbouring KING data reads stop", passed);
+}
+
+static void test_king_dma_reads(void)
+{
+    static struct pcfx_machine other;
+    bool passed;
+
+    begin(0U, 0U);
+    passed = king_reads(0x09U, 0x604U, 0U) && king_reads(0x0aU, 0x604U, 0U) &&
+             king_reads(0x0bU, 0x604U, 0U);
+    report_test("DMA registers read zero after reset", passed);
+
+    passed = port_step(0xf441U, 0x600U, 0x09U) == PCFX_STEP_OK &&
+             port_step(0xfc41U, 0x604U, 0xffffffffU) == PCFX_STEP_OK &&
+             king_reads(0x09U, 0x604U, 0xffffU) &&
+             king_reads(0x09U, 0x606U, 3U) &&
+             port_step(0xf441U, 0x600U, 0x0aU) == PCFX_STEP_OK &&
+             port_step(0xfc41U, 0x604U, 0xffffffffU) == PCFX_STEP_OK &&
+             king_reads(0x0aU, 0x604U, 0xfffeU) &&
+             king_reads(0x0aU, 0x606U, 3U);
+    report_test("the DMA address and size read back masked", passed);
+
+    passed = port_step(0xf441U, 0x604U, 0x1234U) == PCFX_STEP_OK &&
+             king_reads(0x0aU, 0x604U, 0x1234U) &&
+             king_reads(0x0aU, 0x606U, 3U) && king_reads(0x0bU, 0x606U, 0U);
+    report_test("one half of the DMA size is replaced alone", passed);
+
+    if (!pcfx_machine_reset(&other, rom, PCFX_ROM_SIZE)) {
+        abort();
+    }
+    passed = other.king_dma_address == 0U && other.king_dma_size == 0U;
+    begin(0U, 0U);
+    report_test("DMA registers are per instance and reset to zero",
+                passed && king_reads(0x09U, 0x604U, 0U) &&
+                    king_reads(0x0aU, 0x604U, 0U));
+
+    begin(0U, 0U);
+    passed = port_step(0xf441U, 0x600U, 0x0bU) == PCFX_STEP_OK &&
+             port_step(0xe041U, 0x604U, 0U) == PCFX_STEP_STOPPED &&
+             machine->stop.king_register == 0x0bU;
+    begin(0U, 0U);
+    passed = passed &&
+             port_step(0xf441U, 0x600U, 0x0bU) == PCFX_STEP_OK &&
+             port_step(0xf441U, 0x604U, 1U) == PCFX_STEP_STOPPED;
+    report_test("byte DMA reads and a transfer start stop", passed);
+
+    begin(0U, 0U);
+    attach_ports(0U);
+    machine->king_select = 0x0bU;
+    report_test("an attached device owns the DMA status read",
+                port_step(0xe441U, 0x604U, 0U) == PCFX_STEP_OK &&
+                    ports.count == 1U && machine->gpr[2] != 0U);
 }
 
 /* A refused access at the built-in KING data port names the selected register.
@@ -2073,6 +2125,7 @@ int main(int argc, char **argv)
     test_king_subchannel_read();
     test_king_status();
     test_king_read_back();
+    test_king_dma_reads();
     test_king_register_report();
     test_bus_reset_port();
     test_backup_control_port();

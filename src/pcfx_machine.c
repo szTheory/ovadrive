@@ -338,6 +338,12 @@ static uint32_t *king_kept_register(struct pcfx_machine *machine,
 {
     *mask = UINT32_C(0xffffffff);
     switch (machine->king_select) {
+    case 0x09U:
+        *mask = UINT32_C(0x3ffff);
+        return &machine->king_dma_address;
+    case 0x0aU:
+        *mask = UINT32_C(0x3fffe);
+        return &machine->king_dma_size;
     case 0x0cU:
         return &machine->king_read_address;
     case 0x0dU:
@@ -356,13 +362,18 @@ static uint32_t *king_kept_register(struct pcfx_machine *machine,
 }
 
 /* A KING data read of a kept register. The page setting and microprogram
- * control read their low half from either port. */
+ * control read their low half from either port. Register 0x0B is the transfer
+ * interrupt flag, clear since starting a transfer stops the guest. */
 static bool read_king_register(struct pcfx_machine *machine,
                                bool high,
                                uint32_t *value)
 {
     uint32_t mask;
     const uint32_t *kept = king_kept_register(machine, &mask);
+    if (machine->king_select == 0x0bU) {
+        *value = 0U;
+        return true;
+    }
     if (kept == NULL) {
         return false;
     }

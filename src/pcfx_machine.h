@@ -103,9 +103,12 @@ struct pcfx_machine {
     /* Built-in port latches, used only while io_context is NULL. */
     uint8_t king_select;
     uint8_t vdc_select[2];
-    /* KING registers the guest can read back: KRAM read and write address,
-     * page setting, background mode (16 bits) and microprogram control (1
-     * bit). Nothing else uses them yet. */
+    /* KING registers the guest can read back: DMA address (18 bits) and size
+     * (even, 18 bits), KRAM read and write address, page setting, background
+     * mode (16 bits) and microprogram control (1 bit). Nothing else uses them
+     * yet. */
+    uint32_t king_dma_address;
+    uint32_t king_dma_size;
     uint32_t king_read_address;
     uint32_t king_write_address;
     uint32_t king_page_setting;
