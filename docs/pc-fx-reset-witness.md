@@ -49,7 +49,7 @@ a Virtual Boy project and are not hardware evidence.
 Not implemented, and stopped as unsupported:
 
 - `TRAP` is not implemented. The only deliveries are the zero-divide exception
-  below and the maskable [interrupts](#timer-and-interrupts).
+  above and the maskable [interrupts](#timer-and-interrupts).
 - `EI` and `DI` encodings are Virtual Boy additions and are not valid here.
 - Bit-string, floating-point and `CAXI` instructions are outside this scope.
 - Reserved opcodes.

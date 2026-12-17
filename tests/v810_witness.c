@@ -416,13 +416,16 @@ static void test_divide_exception(void)
     put_halfword(UINT32_C(0xffffffd0), 0x6400U);
     {
         const uint32_t psw = DIVIDE_PSW | UINT32_C(0x4000);
-        bool passed = begin_divide(0x2441U, 0U, psw) &&
-                      pcfx_machine_step(machine) == PCFX_STEP_OK &&
+        bool passed = begin_divide(0x2441U, 0U, psw);
+
+        /* A lower half that the duplexed entry must keep. */
+        machine->system_register[SR_ECR] = UINT32_C(0x12345678);
+        passed = passed && pcfx_machine_step(machine) == PCFX_STEP_OK &&
                       machine->pc == UINT32_C(0xffffffd0) &&
                       sysreg(SR_FEPC) == divide_pc &&
                       sysreg(SR_FEPSW) == psw &&
                       sysreg(SR_PSW) == UINT32_C(0x0005d00f) &&
-                      sysreg(SR_ECR) == UINT32_C(0xff800000) &&
+                      sysreg(SR_ECR) == UINT32_C(0xff805678) &&
                       sysreg(SR_EIPC) == UINT32_C(0x11111110) &&
                       machine->gpr[2] == 17U && machine->gpr[30] == 9U;
 
