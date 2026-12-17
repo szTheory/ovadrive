@@ -444,10 +444,10 @@ conditions, without device behavior; the raw records stay private.
 
 **Status: pending.** The local stock boot now runs through the regions and
 ports listed above, with blank backup memory, into video setup, KING memory
-writes, vertical blank interrupts and idle pad scans. It stops next at a video
-display controller data write that starts a transfer, which Ovadrive does not
-model. No drive command has completed up to that stop, and no absent-media
-response has been observed. Use a separate run with media absent. Record the exact
+writes, vertical blank interrupts, idle pad scans and the video controller
+transfers. It stops next at a write of KING register `0x40` that sets the
+RAINBOW transfer bit, which Ovadrive does not model. No drive command has
+completed up to that stop, and no absent-media response has been observed. Use a separate run with media absent. Record the exact
 initial CD/device state, including the drive's tray state and the controller's
 media-presence/status state. Before running, agree on a finite attempt ceiling
 and predeclare a revision-specific guest observation of the absent-media
@@ -470,7 +470,7 @@ Record:
 
 The witness does not implement firmware-specific initialization, the CD
 controller, media responses, interrupt sources other than the timer, vertical
-blank and pad scan,
+blank, video controller transfers and pad scan,
 cycle-accurate timing, audio, or video output. Identify
 any behavior needed for either predicate that falls outside this scope before
 claiming the checkpoint result. The authored witness results are not evidence
