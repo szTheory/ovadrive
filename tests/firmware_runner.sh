@@ -168,12 +168,14 @@ check 1 'outcome=rejected-admission reason=wrong-identity' "$authored" --qualify
 check 1 'outcome=rejected-admission reason=wrong-identity' "$production" \
     --run "$fixture" 4 5000 0xffffff08 0x40 0x1234
 check 5 'outcome=host-error reason=usage' "$authored" --run "$fixture" 0 5000 0xffffff08 0x40 0x1234
-check 5 'outcome=host-error reason=usage' "$authored" --run "$fixture" 4 5001 0xffffff08 0x40 0x1234
+check 5 'outcome=host-error reason=usage' "$authored" --run "$fixture" 200000001 5000 0xffffff08 0x40 0x1234
+check 5 'outcome=host-error reason=usage' "$authored" --run "$fixture" 4 120001 0xffffff08 0x40 0x1234
 check 5 'outcome=host-error reason=usage' "$authored" --run "$fixture" 4 5000 0xffffff08 0x200000 0x1234
 
 reached='outcome=reached pc=0xffffff08 stepped-pc=0xffffff04 ram-address=0x00000040 word=0x00001234 attempts=4'
 check 0 "$reached" "$authored" --run "$fixture" 4 5000 0xffffff08 0x40 0x1234
 check 0 "$reached" "$authored" --run "$fixture" 4 5000 0xffffff08 0x40 0x1234
+check 0 "$reached" "$authored" --run "$fixture" 4 120000 0xffffff08 0x40 0x1234
 check 2 'outcome=wrong-result pc=0xffffff08 stepped-pc=0xffffff04 ram-address=0x00000040 word=0x00001234 attempts=4' \
     "$authored" --run "$fixture" 4 5000 0xffffff08 0x40 0x1235
 check 3 'outcome=guest-stop fault=unsupported-opcode pc=0xffffff08 address=0xffffff08 opcode=0x1b attempts=5' \

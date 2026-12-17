@@ -9,7 +9,8 @@
   individually. Review staged material and package contents.
 - The maintainer has given standing approval (2026-12-16) to run their local,
   qualified BIOS in Ovadrive and the pinned reference whenever development
-  needs it, within the bounded attempt and time limits of the runner. Report
+  needs it, within the bounded attempt and time limits of the runner
+  (200,000,000 attempts and 120 seconds per run since 2026-12-17). Report
   only addresses, opcode numbers and outcomes. A stop on a refused KING
   data-port access may also report the selected KING register number, and no
   other guest value. Do not dump, disassemble or copy firmware bytes. Keep the
