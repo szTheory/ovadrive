@@ -32,6 +32,11 @@ fi
 "$scratch/reset-witness"
 
 "$cc_command" -std=c11 -Wall -Wextra -Wpedantic -Werror \
+    -Isrc src/pcfx_machine.c tests/v810_witness.c \
+    -o "$scratch/v810-witness"
+"$scratch/v810-witness"
+
+"$cc_command" -std=c11 -Wall -Wextra -Wpedantic -Werror \
     -Isrc src/pcfx_machine.c tests/data_disc_witness.c \
     -o "$scratch/data-disc-witness"
 "$scratch/data-disc-witness"
@@ -43,7 +48,7 @@ fi
 "$scratch/libretro-witness"
 
 # Independently computed SHA-256 of the 1 MiB image in tests/firmware_runner.sh.
-fixture_identity='-DOVADRIVE_TEST_FIRMWARE_SHA256="377941342906631b3fd45774f4d1fad001a5575315253f161b0d1c23934bf5d9"'
+fixture_identity='-DOVADRIVE_TEST_FIRMWARE_SHA256="5e81aef53485ab4bf82a66b4946445e57e00a86a77ca5c5024ac26d38b4b0110"'
 jump_identity='-DOVADRIVE_TEST_FIRMWARE_SHA256="b633c60413eff5b331bd15aaaea8a6290122154ff78241935ecafb51888099fe"'
 sysreg_identity='-DOVADRIVE_TEST_FIRMWARE_SHA256="a6f2ba627cf12473fab9c62e821ac3c715d91cadc26f928c3683603017cf996d"'
 "$cc_command" -std=c11 -Wall -Wextra -Wpedantic -Werror \
@@ -67,6 +72,12 @@ fi
 if ! "$clang_command" --analyze -std=c11 -Wall -Wextra -Wpedantic -Werror \
     -Xanalyzer -analyzer-output=plist -Isrc tests/reset_witness.c \
     -o "$scratch/reset-witness.plist" >>"$scratch/analyzer.log" 2>&1; then
+    cat "$scratch/analyzer.log" >&2
+    exit 1
+fi
+if ! "$clang_command" --analyze -std=c11 -Wall -Wextra -Wpedantic -Werror \
+    -Xanalyzer -analyzer-output=plist -Isrc tests/v810_witness.c \
+    -o "$scratch/v810-witness.plist" >>"$scratch/analyzer.log" 2>&1; then
     cat "$scratch/analyzer.log" >&2
     exit 1
 fi
@@ -114,6 +125,17 @@ if ! ASAN_OPTIONS=detect_leaks=0:halt_on_error=1 \
     "$scratch/reset-witness-sanitized" --quiet \
     >"$scratch/sanitized.tap" 2>&1; then
     cat "$scratch/sanitized.tap" >&2
+    exit 1
+fi
+"$clang_command" -std=c11 -Wall -Wextra -Wpedantic -Werror \
+    -fsanitize=address,undefined -fno-sanitize-recover=all \
+    -fno-omit-frame-pointer -Isrc src/pcfx_machine.c tests/v810_witness.c \
+    -o "$scratch/v810-witness-sanitized"
+if ! ASAN_OPTIONS=detect_leaks=0:halt_on_error=1 \
+    UBSAN_OPTIONS=halt_on_error=1 \
+    "$scratch/v810-witness-sanitized" --quiet \
+    >"$scratch/v810-sanitized.tap" 2>&1; then
+    cat "$scratch/v810-sanitized.tap" >&2
     exit 1
 fi
 "$clang_command" -std=c11 -Wall -Wextra -Wpedantic -Werror \

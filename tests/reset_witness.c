@@ -153,6 +153,7 @@ static const char *fault_name(enum pcfx_fault_cause cause)
     case PCFX_FAULT_UNMAPPED_FETCH: return "unmapped-fetch";
     case PCFX_FAULT_UNSUPPORTED_OPCODE: return "unsupported-opcode";
     case PCFX_FAULT_UNMAPPED_STORE: return "unmapped-store";
+    case PCFX_FAULT_ZERO_DIVIDE: return "zero-divide";
     }
     return "invalid";
 }
@@ -389,7 +390,7 @@ static void test_unsupported_opcode_at_budget_edge(void)
     struct pcfx_stop later_stop;
     uint32_t pc_after;
     bool ready = rom != NULL && machine != NULL &&
-                 emit_halfword(rom, PCFX_RESET_PC, UINT16_C(0x8000));
+                 emit_halfword(rom, PCFX_RESET_PC, UINT16_C(0x6c00));
     bool passed = false;
     char detail[224];
     if (ready) {
@@ -790,6 +791,7 @@ static void test_ram_fetch_maps_before_decode(void)
                   pcfx_machine_reset(machine, rom, PCFX_ROM_SIZE);
     if (passed) {
         machine->pc = 0U;
+        machine->ram[1] = UINT8_C(0x6c);
         passed = pcfx_machine_step(machine) == PCFX_STEP_STOPPED &&
                  machine->stop.cause == PCFX_FAULT_UNSUPPORTED_OPCODE &&
                  machine->stop.pc == 0U && machine->stop.has_address &&

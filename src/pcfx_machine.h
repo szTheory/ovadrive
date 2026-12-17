@@ -23,7 +23,8 @@ enum pcfx_fault_cause {
     PCFX_FAULT_UNALIGNED_FETCH,
     PCFX_FAULT_UNMAPPED_FETCH,
     PCFX_FAULT_UNSUPPORTED_OPCODE,
-    PCFX_FAULT_UNMAPPED_STORE
+    PCFX_FAULT_UNMAPPED_STORE,
+    PCFX_FAULT_ZERO_DIVIDE
 };
 
 enum pcfx_step_result {
@@ -43,7 +44,7 @@ struct pcfx_stop {
     uint32_t pc;
     bool has_address;
     uint32_t address;
-    uint8_t opcode; /* Set for PCFX_FAULT_UNSUPPORTED_OPCODE. */
+    uint8_t opcode; /* Set for unsupported-opcode and zero-divide. */
 };
 
 /* Internal per-instance state. ROM bytes are borrowed and immutable. */

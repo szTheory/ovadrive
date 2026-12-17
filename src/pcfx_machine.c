@@ -247,7 +247,8 @@ static enum pcfx_step_result stop_at(struct pcfx_machine *machine,
     if (!machine->stopped) {
         machine->stopped = true;
         machine->stop.cause = cause;
-        if (cause == PCFX_FAULT_UNSUPPORTED_OPCODE) {
+        if (cause == PCFX_FAULT_UNSUPPORTED_OPCODE ||
+            cause == PCFX_FAULT_ZERO_DIVIDE) {
             machine->stop.opcode = (uint8_t)(machine->current_instruction >> 10);
         }
         machine->stop.pc = pc;
@@ -279,6 +280,105 @@ static void set_sub_flags(struct pcfx_machine *machine,
                         UINT32_C(0x80000000)) != 0U;
     machine->flag_sign = (result & UINT32_C(0x80000000)) != 0U;
     machine->flag_zero = result == 0U;
+}
+
+static void add_to_register(struct pcfx_machine *machine,
+                            unsigned index,
+                            uint32_t left,
+                            uint32_t right)
+{
+    uint32_t result = left + right;
+    write_register(machine, index, result);
+    set_add_flags(machine, left, right, result);
+}
+
+/* Logical operations and shifts clear OV and set Z and S from the result. */
+static void write_with_sz_flags(struct pcfx_machine *machine,
+                                unsigned index,
+                                uint32_t result)
+{
+    write_register(machine, index, result);
+    machine->flag_ov = false;
+    machine->flag_sign = (result & UINT32_C(0x80000000)) != 0U;
+    machine->flag_zero = result == 0U;
+}
+
+/* Counts are 0..31. CY is the last bit shifted out, or clear for count 0. */
+static void shift_left(struct pcfx_machine *machine,
+                       unsigned index,
+                       uint32_t value,
+                       uint32_t count)
+{
+    count &= 31U;
+    machine->flag_cy =
+        count != 0U && ((value >> (32U - count)) & 1U) != 0U;
+    write_with_sz_flags(machine, index, value << count);
+}
+
+static void shift_right(struct pcfx_machine *machine,
+                        unsigned index,
+                        uint32_t value,
+                        uint32_t count,
+                        bool arithmetic)
+{
+    uint32_t result;
+    count &= 31U;
+    machine->flag_cy =
+        count != 0U && ((value >> (count - 1U)) & 1U) != 0U;
+    result = value >> count;
+    if (arithmetic && (value & UINT32_C(0x80000000)) != 0U) {
+        result |= ~(UINT32_MAX >> count);
+    }
+    write_with_sz_flags(machine, index, result);
+}
+
+static int64_t signed_value(uint32_t value)
+{
+    return (value & UINT32_C(0x80000000)) != 0U
+               ? (int64_t)value - INT64_C(0x100000000)
+               : (int64_t)value;
+}
+
+/* r30 is written first, so reg2 == r30 keeps the low product. */
+static void write_product(struct pcfx_machine *machine,
+                          unsigned index,
+                          uint64_t product,
+                          bool is_signed)
+{
+    uint32_t low = (uint32_t)(product & UINT32_MAX);
+    uint32_t high = (uint32_t)(product >> 32);
+    uint32_t fits_high =
+        is_signed && (low & UINT32_C(0x80000000)) != 0U ? UINT32_MAX : 0U;
+    write_register(machine, 30U, high);
+    write_with_sz_flags(machine, index, low);
+    machine->flag_ov = high != fits_high;
+}
+
+/* The caller rejects a zero divisor. r30 is written first, so reg2 == r30
+ * keeps the quotient. */
+static void divide(struct pcfx_machine *machine,
+                   unsigned index,
+                   uint32_t dividend,
+                   uint32_t divisor,
+                   bool is_signed)
+{
+    uint32_t quotient;
+    uint32_t remainder;
+    bool overflow = false;
+    if (is_signed) {
+        /* Wide arithmetic keeps the most negative value by -1 defined. */
+        int64_t left = signed_value(dividend);
+        int64_t right = signed_value(divisor);
+        quotient = (uint32_t)((uint64_t)(left / right) & UINT32_MAX);
+        remainder = (uint32_t)((uint64_t)(left % right) & UINT32_MAX);
+        overflow = dividend == UINT32_C(0x80000000) && divisor == UINT32_MAX;
+    } else {
+        quotient = dividend / divisor;
+        remainder = dividend % divisor;
+    }
+    write_register(machine, 30U, remainder);
+    write_with_sz_flags(machine, index, quotient);
+    machine->flag_ov = overflow;
 }
 
 static bool branch_condition(const struct pcfx_machine *machine,
@@ -430,9 +530,7 @@ enum pcfx_step_result pcfx_machine_step(struct pcfx_machine *machine)
     }
 
     next_pc = instruction_pc + (extended ? 4U : 2U);
-    if ((first >> 13) == 4U &&
-        (((first >> 9) & UINT16_C(0x000f)) == 2U ||
-         ((first >> 9) & UINT16_C(0x000f)) == 10U)) {
+    if ((first >> 13) == 4U) {
         unsigned condition = (unsigned)((first >> 9) & UINT16_C(0x000f));
         /* A signed 9-bit byte offset; bit 0 is ignored. */
         uint32_t displacement =
@@ -445,51 +543,105 @@ enum pcfx_step_result pcfx_machine_step(struct pcfx_machine *machine)
         return PCFX_STEP_OK;
     }
     switch (opcode) {
+    case 0x00U: /* MOV */
+        write_register(machine, reg2, read_register(machine, reg1));
+        break;
+    case 0x01U: /* ADD */
+        add_to_register(machine, reg2, read_register(machine, reg2),
+                        read_register(machine, reg1));
+        break;
+    case 0x02U: { /* SUB */
+        uint32_t left = read_register(machine, reg2);
+        uint32_t right = read_register(machine, reg1);
+        write_register(machine, reg2, left - right);
+        set_sub_flags(machine, left, right, left - right);
+        break;
+    }
+    case 0x03U: { /* CMP */
+        uint32_t left = read_register(machine, reg2);
+        uint32_t right = read_register(machine, reg1);
+        set_sub_flags(machine, left, right, left - right);
+        break;
+    }
+    case 0x04U: /* SHL */
+        shift_left(machine, reg2, read_register(machine, reg2),
+                   read_register(machine, reg1));
+        break;
+    case 0x05U: /* SHR */
+    case 0x07U: /* SAR */
+        shift_right(machine, reg2, read_register(machine, reg2),
+                    read_register(machine, reg1), opcode == 0x07U);
+        break;
     case 0x06U:
         /* JMP [reg1]: the next fetch validates the target. */
         next_pc = read_register(machine, reg1) & UINT32_C(0xfffffffe);
         break;
-    case 0x2aU: {
-        uint32_t displacement =
-            ((uint32_t)(first & UINT16_C(0x03ff)) << 16) |
-            (uint32_t)second;
-        displacement &= UINT32_C(0x03fffffe);
-        next_pc = instruction_pc + sign_extend_26(displacement);
+    case 0x08U: { /* MUL */
+        int64_t product = signed_value(read_register(machine, reg2)) *
+                          signed_value(read_register(machine, reg1));
+        write_product(machine, reg2, (uint64_t)product, true);
         break;
     }
-    case 0x2fU:
+    case 0x0aU: /* MULU */
+        write_product(machine, reg2,
+                      (uint64_t)read_register(machine, reg2) *
+                          (uint64_t)read_register(machine, reg1),
+                      false);
+        break;
+    case 0x09U: /* DIV */
+    case 0x0bU: { /* DIVU */
+        uint32_t divisor = read_register(machine, reg1);
+        if (divisor == 0U) {
+            return stop_at(machine, PCFX_FAULT_ZERO_DIVIDE, instruction_pc,
+                           true, instruction_pc);
+        }
+        divide(machine, reg2, read_register(machine, reg2), divisor,
+               opcode == 0x09U);
+        break;
+    }
+    case 0x0cU: /* OR */
+        write_with_sz_flags(machine, reg2,
+                            read_register(machine, reg2) |
+                                read_register(machine, reg1));
+        break;
+    case 0x0dU: /* AND */
+        write_with_sz_flags(machine, reg2,
+                            read_register(machine, reg2) &
+                                read_register(machine, reg1));
+        break;
+    case 0x0eU: /* XOR */
+        write_with_sz_flags(machine, reg2,
+                            read_register(machine, reg2) ^
+                                read_register(machine, reg1));
+        break;
+    case 0x0fU: /* NOT */
+        write_with_sz_flags(machine, reg2, ~read_register(machine, reg1));
+        break;
+    case 0x10U: /* MOV imm5 */
+        write_register(machine, reg2, sign_extend_5(reg1));
+        break;
+    case 0x11U: /* ADD imm5 */
+        add_to_register(machine, reg2, read_register(machine, reg2),
+                        sign_extend_5(reg1));
+        break;
+    case 0x12U: /* SETF */
         write_register(machine, reg2,
-                       read_register(machine, reg1) +
-                           ((uint32_t)second << 16));
+                       branch_condition(machine, reg1) ? 1U : 0U);
         break;
-    case 0x01U: {
-        uint32_t left = read_register(machine, reg2);
-        uint32_t right = read_register(machine, reg1);
-        uint32_t result = left + right;
-        write_register(machine, reg2, result);
-        set_add_flags(machine, left, right, result);
-        break;
-    }
-    case 0x03U: {
-        uint32_t left = read_register(machine, reg2);
-        uint32_t right = read_register(machine, reg1);
-        set_sub_flags(machine, left, right, left - right);
-        break;
-    }
-    case 0x11U: {
-        uint32_t left = read_register(machine, reg2);
-        uint32_t right = sign_extend_5(reg1);
-        uint32_t result = left + right;
-        write_register(machine, reg2, result);
-        set_add_flags(machine, left, right, result);
-        break;
-    }
-    case 0x13U: {
+    case 0x13U: { /* CMP imm5 */
         uint32_t left = read_register(machine, reg2);
         uint32_t right = sign_extend_5(reg1);
         set_sub_flags(machine, left, right, left - right);
         break;
     }
+    case 0x14U: /* SHL imm5 */
+        shift_left(machine, reg2, read_register(machine, reg2), reg1);
+        break;
+    case 0x15U: /* SHR imm5 */
+    case 0x17U: /* SAR imm5 */
+        shift_right(machine, reg2, read_register(machine, reg2), reg1,
+                    opcode == 0x17U);
+        break;
     case 0x1cU: /* LDSR reg2, sr */
         if (!write_system_register(machine, reg1,
                                    read_register(machine, reg2))) {
@@ -501,10 +653,39 @@ enum pcfx_step_result pcfx_machine_step(struct pcfx_machine *machine)
         write_register(machine, reg2,
                        pcfx_machine_read_system_register(machine, reg1));
         break;
-    case 0x28U:
+    case 0x28U: /* MOVEA */
         write_register(machine, reg2,
                        read_register(machine, reg1) +
                            sign_extend_16(second));
+        break;
+    case 0x29U: /* ADDI */
+        add_to_register(machine, reg2, read_register(machine, reg1),
+                        sign_extend_16(second));
+        break;
+    case 0x2aU: { /* JR */
+        uint32_t displacement =
+            ((uint32_t)(first & UINT16_C(0x03ff)) << 16) |
+            (uint32_t)second;
+        displacement &= UINT32_C(0x03fffffe);
+        next_pc = instruction_pc + sign_extend_26(displacement);
+        break;
+    }
+    case 0x2cU: /* ORI */
+        write_with_sz_flags(machine, reg2,
+                            read_register(machine, reg1) | (uint32_t)second);
+        break;
+    case 0x2dU: /* ANDI */
+        write_with_sz_flags(machine, reg2,
+                            read_register(machine, reg1) & (uint32_t)second);
+        break;
+    case 0x2eU: /* XORI */
+        write_with_sz_flags(machine, reg2,
+                            read_register(machine, reg1) ^ (uint32_t)second);
+        break;
+    case 0x2fU: /* MOVHI */
+        write_register(machine, reg2,
+                       read_register(machine, reg1) +
+                           ((uint32_t)second << 16));
         break;
     case 0x37U: {
         uint32_t address = read_register(machine, reg1) +
