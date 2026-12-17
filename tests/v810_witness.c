@@ -1566,6 +1566,11 @@ static void test_drive(void)
     report_test("request sense clears the pending sense", passed);
 
     begin(0U, 0U);
+    passed = drive_command(0x1eU, 6U, 0x6cU) && drive_finish(0x02U) &&
+             drive_sense(0x05U, 0x27U) && drive_sense(0U, 0U);
+    report_test("prevent or allow removal is an illegal request", passed);
+
+    begin(0U, 0U);
     passed = drive_select() &&
              port_step(0xf441U, 0x600U, 0x04U) == PCFX_STEP_OK &&
              port_step(0xe441U, 0x604U, 0x5a5aU) == PCFX_STEP_OK &&

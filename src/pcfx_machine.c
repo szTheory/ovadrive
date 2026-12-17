@@ -390,6 +390,11 @@ static bool drive_dispatch(struct pcfx_drive *drive)
         drive->sense_code = 0x0bU; /* no disc */
         drive_report_status(drive, PCFX_DRIVE_NO_MEDIUM_STATUS);
         return true;
+    case 0x1eU: /* prevent or allow removal: refused by the drive itself */
+        drive->sense_key = 0x05U;  /* illegal request */
+        drive->sense_code = 0x27U;
+        drive_report_status(drive, PCFX_DRIVE_NO_MEDIUM_STATUS);
+        return true;
     case 0x03U: /* request sense */
         memset(drive->reply, 0, sizeof(drive->reply));
         drive->reply[0] = 0x70U;

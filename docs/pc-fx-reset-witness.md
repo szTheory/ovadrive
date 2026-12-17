@@ -132,7 +132,9 @@ disc (`0x00`, `0x08`, `0x0B`, `0x1B`, `0x25`, `0x28`, `0x2B`, `0x34`, `0x42`
 to `0x45`, `0x47` to `0x49`, `0x4B`, `0xA5`, `0xA8`, `0xA9`, `0xD2` and `0xD8`
 to `0xDE`) returns check condition (`0x02`) with sense not ready, no disc (key
 `0x2`, code `0x0B`). Request sense (`0x03`) returns 18 bytes and clears the
-sense. Every other command stops the guest at the write that completes it.
+sense. Prevent or allow removal (`0x1E`) returns check condition with sense
+illegal request (key `0x5`, code `0x27`), as the pinned emulator does. Every
+other command stops the guest at the write that completes it.
 Status and message are each acknowledged before the bus is free.
 
 ### Transfer mode
