@@ -290,12 +290,29 @@ static uint32_t access_width(unsigned opcode)
     return size == 0U ? 1U : size == 1U ? 2U : 4U;
 }
 
+uint16_t pcfx_video_status(uint64_t clock, uint16_t video_mode)
+{
+    uint64_t line = (clock / PCFX_LINE_CLOCKS) % PCFX_FRAME_LINES;
+    (void)video_mode;
+    return (uint16_t)(line << 5);
+}
+
 /* Ports read while no device callbacks are attached. Video controller status
  * bits need an interrupt enable, a transfer or a VRAM access, and all of those
- * stop the guest, so the status is zero. */
-static bool read_builtin_port(uint32_t address, uint32_t *value)
+ * stop the guest, so the status is zero. No write to the video mode is
+ * modeled, so the encoder status uses mode 0. */
+static bool read_builtin_port(const struct pcfx_machine *machine,
+                              uint32_t address,
+                              uint32_t width,
+                              uint32_t *value)
 {
     switch (address) {
+    case PCFX_PORT_VCE_SELECT:
+        if (width != 2U) {
+            return false;
+        }
+        *value = pcfx_video_status(machine->clock, 0U);
+        return true;
     case PCFX_PORT_VDC_A:
     case PCFX_PORT_VDC_B:
         *value = 0U;
@@ -312,7 +329,7 @@ static bool read_port(struct pcfx_machine *machine,
 {
     uint16_t half = 0U;
     if (machine->io_context == NULL) {
-        return read_builtin_port(address, value);
+        return read_builtin_port(machine, address, width, value);
     }
     if (width == 1U) {
         uint8_t byte = 0U;
@@ -485,6 +502,26 @@ static void write_register(struct pcfx_machine *machine,
 {
     if (index != 0U) {
         machine->gpr[index] = value;
+    }
+}
+
+/* Master clock ticks charged for one executed instruction. The counts are the
+ * minimum counts of NEC U10082EJ1V0UM00 Table 5-11 (cache hit, no hazard, no
+ * wait), so they are approximate lower bounds. */
+static uint32_t instruction_cost(unsigned opcode, bool branch_taken)
+{
+    if (branch_taken) {
+        return 3U;
+    }
+    switch (opcode) {
+    case 0x06U: /* JMP */
+    case 0x2aU: /* JR */
+    case 0x2bU: /* JAL */
+    case 0x38U: /* IN.B */
+    case 0x39U: /* IN.H */
+        return 3U;
+    default:
+        return 1U;
     }
 }
 
@@ -785,9 +822,11 @@ enum pcfx_step_result pcfx_machine_step(struct pcfx_machine *machine)
         /* A signed 9-bit byte offset; bit 0 is ignored. */
         uint32_t displacement =
             sign_extend_9((uint32_t)(first & UINT16_C(0x01fe)));
-        if (branch_condition(machine, condition)) {
+        bool taken = branch_condition(machine, condition);
+        if (taken) {
             next_pc = instruction_pc + displacement;
         }
+        machine->clock += instruction_cost(opcode, taken);
         machine->pc = next_pc;
         machine->gpr[0] = 0U;
         return PCFX_STEP_OK;
@@ -1047,6 +1086,7 @@ enum pcfx_step_result pcfx_machine_step(struct pcfx_machine *machine)
         return stop_at(machine, PCFX_FAULT_UNSUPPORTED_OPCODE,
                        instruction_pc, true, instruction_pc);
     }
+    machine->clock += instruction_cost(opcode, false);
     machine->pc = next_pc;
     machine->gpr[0] = 0U;
     return PCFX_STEP_OK;

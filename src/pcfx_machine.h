@@ -11,6 +11,9 @@
 #define PCFX_RESET_PC UINT32_C(0xfffffff0)
 /* Bytes in each of the internal and external backup memories. */
 #define PCFX_BACKUP_SIZE UINT32_C(0x8000)
+/* Master clock ticks in one video line, and lines in a non-interlaced frame. */
+#define PCFX_LINE_CLOCKS UINT32_C(1365)
+#define PCFX_FRAME_LINES UINT32_C(263)
 
 #define PCFX_DIAG_TRACK_SIZE 4096U
 #define PCFX_DIAG_SECTOR_SIZE 2048U
@@ -86,6 +89,9 @@ struct pcfx_machine {
     /* Blank at every cold reset; nothing is persisted. */
     uint8_t backup_internal[PCFX_BACKUP_SIZE];
     uint8_t backup_external[PCFX_BACKUP_SIZE];
+    /* Guest time since cold reset in console master clock ticks (nominally
+     * 21.47727 MHz). Only executed instructions advance it. */
+    uint64_t clock;
     bool stopped;
     struct pcfx_stop stop;
     uint8_t ram[PCFX_RAM_SIZE];
@@ -198,6 +204,9 @@ enum pcfx_step_result pcfx_machine_step(struct pcfx_machine *machine);
 /* The index is masked to five bits. A null machine reads zero. */
 uint32_t pcfx_machine_read_system_register(const struct pcfx_machine *machine,
                                            unsigned index);
+/* The video encoder status word at a clock value: the line number in bits 5
+ * to 13. */
+uint16_t pcfx_video_status(uint64_t clock, uint16_t video_mode);
 bool pcfx_machine_read_ram_word(const struct pcfx_machine *machine,
                                 uint32_t address,
                                 uint32_t *value);

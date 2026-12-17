@@ -8,6 +8,7 @@ jump=$4
 sysreg=$5
 window=$6
 backup=$7
+raster=$8
 fixture="$scratch/authored image"
 wrong="$scratch/modified image"
 short="$scratch/short image"
@@ -17,6 +18,7 @@ jump_fixture="$scratch/register jump image"
 sysreg_fixture="$scratch/system register image"
 window_fixture="$scratch/ignored window image"
 backup_fixture="$scratch/blank backup memory image"
+raster_fixture="$scratch/raster poll image"
 
 # Reset starts with MOVEA 0, r0, r3 and JR -0xf4. The handler executes
 # MOVEA 0x1234, r0, r1 and ST.W r1, 0x40[r0].
@@ -71,6 +73,15 @@ printf '\140\240\000\000\377\253\014\377' |
     dd of="$backup_fixture" bs=1 seek=1048560 conv=notrunc 2>/dev/null
 printf '\100\274\000\350\200\240\003\000\200\364\200\014\040\240\064\022\042\324\000\000\142\304\000\000\140\334\100\000' |
     dd of="$backup_fixture" bs=1 seek=1048320 conv=notrunc 2>/dev/null
+
+# Reset is the same MOVEA and JR pair again. The handler reads port 0x300 with
+# IN.H into r1, keeps the line field with ANDI 0x3fe0, branches back to the
+# read while it is zero (BE) and stores the status word at 0x40.
+dd if=/dev/zero of="$raster_fixture" bs=1048576 count=1 2>/dev/null
+printf '\140\240\000\000\377\253\014\377' |
+    dd of="$raster_fixture" bs=1 seek=1048560 conv=notrunc 2>/dev/null
+printf '\040\344\000\003\101\264\340\077\370\205\040\334\100\000' |
+    dd of="$raster_fixture" bs=1 seek=1048320 conv=notrunc 2>/dev/null
 
 check() {
     want_status=$1
@@ -145,5 +156,16 @@ check 0 'outcome=reached pc=0xffffff1c stepped-pc=0xffffff18 ram-address=0x00000
     "$backup" --run "$backup_fixture" 9 5000 0xffffff1c 0x40 0x34
 check 2 'outcome=wrong-result pc=0xffffff1c stepped-pc=0xffffff18 ram-address=0x00000040 word=0x00000034 attempts=9' \
     "$backup" --run "$backup_fixture" 9 5000 0xffffff1c 0x40 0x1234
+
+# Ticks: the reset pair costs 1 + 3 and each pass 3 + 1 + 3. The read first
+# sees line 1 on the pass that starts at tick 1369, after 195 earlier passes:
+# 2 + 195 * 3 + 4 = 591 attempts.
+raster_reached='outcome=reached pc=0xffffff0e stepped-pc=0xffffff0a ram-address=0x00000040 word=0x00000020 attempts=591'
+check 0 "$raster_reached" "$raster" --run "$raster_fixture" 591 5000 0xffffff0e 0x40 0x20
+check 0 "$raster_reached" "$raster" --run "$raster_fixture" 591 5000 0xffffff0e 0x40 0x20
+check 2 'outcome=wrong-result pc=0xffffff0e stepped-pc=0xffffff0a ram-address=0x00000040 word=0x00000020 attempts=591' \
+    "$raster" --run "$raster_fixture" 591 5000 0xffffff0e 0x40 0x40
+check 4 'outcome=budget-exhausted limit=attempts pc=0xffffff0a attempts=590' \
+    "$raster" --run "$raster_fixture" 590 5000 0xffffff0e 0x40 0x20
 
 printf '%s\n' '# firmware admission and bounded cold-reset replay passed'
