@@ -337,7 +337,9 @@ uint16_t pcfx_video_status(struct pcfx_video_raster *raster, uint64_t clock)
  * stop the guest, so the status is zero. The encoder status carries the
  * selected register in its low bits; forming it moves the raster up to the
  * current clock. KING sub-channel data is constantly zero: no medium delivers
- * any, and enabling its capture stays refused. */
+ * any, and enabling its capture stays refused. Every KING interrupt source
+ * needs an enable, a transfer or a disc, all of which stop, so the KING status
+ * is the selected register number alone. */
 static bool read_builtin_port(struct pcfx_machine *machine,
                               uint32_t address,
                               uint32_t width,
@@ -355,6 +357,12 @@ static bool read_builtin_port(struct pcfx_machine *machine,
     case PCFX_PORT_VDC_A:
     case PCFX_PORT_VDC_B:
         *value = 0U;
+        return true;
+    case PCFX_PORT_KING_SELECT:
+        if (width != 2U) {
+            return false;
+        }
+        *value = machine->king_select;
         return true;
     case PCFX_PORT_KING_DATA:
     case PCFX_PORT_KING_DATA + 2U:

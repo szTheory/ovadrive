@@ -901,7 +901,7 @@ static void test_king_select(void)
     passed = port_stops(0xf441U, 0x602U, 0x602U) &&
              port_stops(0xf041U, 0x601U, 0x601U) &&
              port_stops(0xe041U, 0x600U, 0x600U) &&
-             port_stops(0xe441U, 0x600U, 0x600U);
+             port_stops(0xe441U, 0x602U, 0x602U);
     report_test("KING select neighbours and reads still stop", passed);
 
     begin(0xf441U, 0U);
@@ -1081,6 +1081,30 @@ static void test_king_subchannel_read(void)
                  machine->stop.address == stops[index].port;
     }
     report_test("sub-channel read neighbours still stop", passed);
+}
+
+/* Every KING interrupt source needs an enable, a transfer or a disc, all of
+ * which stop, so the status is the selected register number alone. */
+static void test_king_status(void)
+{
+    bool passed;
+
+    begin(0U, 0U);
+    passed = port_step(0xe441U, 0x600U, 0x5a5a5a5aU) == PCFX_STEP_OK &&
+             machine->gpr[2] == 0U &&
+             port_step(0xf441U, 0x600U, 0xffa5U) == PCFX_STEP_OK &&
+             port_step(0xe441U, 0x600U, 0x5a5a5a5aU) == PCFX_STEP_OK &&
+             machine->gpr[2] == 0x25U;
+    begin(0U, 0U);
+    passed = passed &&
+             port_step(0xe441U, 0x600U, 0x5a5a5a5aU) == PCFX_STEP_OK &&
+             machine->gpr[2] == 0U;
+    report_test("KING status reads the selection with nothing pending",
+                passed);
+    report_test("KING status neighbours still stop",
+                port_stops(0xe041U, 0x600U, 0x600U) &&
+                    port_stops(0xe441U, 0x602U, 0x602U) &&
+                    port_stops(0xec41U, 0x600U, 0x602U));
 }
 
 static void test_bus_reset_port(void)
@@ -1442,7 +1466,7 @@ static void test_vdc_status(void)
     report_test("video status neighbours still stop",
                 port_stops(0xe441U, 0x402U, 0x402U) &&
                     port_stops(0xe041U, 0x401U, 0x401U) &&
-                    port_stops(0xe441U, 0x600U, 0x600U) &&
+                    port_stops(0xe441U, 0x602U, 0x602U) &&
                     port_stops(0xec41U, 0x400U, 0x402U));
     begin(0xe441U, 0U);
     attach_ports(1U);
@@ -1908,6 +1932,7 @@ int main(int argc, char **argv)
     test_king_data();
     test_king_subchannel();
     test_king_subchannel_read();
+    test_king_status();
     test_bus_reset_port();
     test_backup_control_port();
     test_backup_blank();
