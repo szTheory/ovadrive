@@ -15,11 +15,15 @@ rejected admission leaves an active instance intact. Reset clears RAM, sets
 the PC to `0xfffffff0`, initializes all general registers to zero, and keeps
 r0 hardwired to zero.
 
-The supported instructions are `JR`, `MOVHI`, `MOVEA`, and `ST.W`. Instruction
+The reset witness and the register-jump runner fixture exercise `JR`, `MOVHI`,
+`MOVEA`, `ST.W`, and `JMP`. The machine also decodes further instructions used
+by the authored disc diagnostic. Those are outside this document's claims and
+are not stated here to match the V810 encodings. Instruction
 halfwords and RAM words are assembled explicitly in little-endian order.
 `JR` uses the current PC plus a signed, even 26-bit displacement. `MOVHI`
 adds its unsigned immediate shifted left by 16. `MOVEA` adds a signed 16-bit
-immediate. `ST.W` adds a signed displacement, clears the low two effective
+immediate. `JMP` is a two-byte instruction that sets the PC to the reg1 value
+with bit 0 cleared and changes no register or flag. `ST.W` adds a signed displacement, clears the low two effective
 address bits, validates the complete four-byte RAM span, and then stores.
 Fetches must be even, and an extended instruction must fit entirely within a
 single mapped window before its second halfword is read. ROM writes, unsupported
@@ -110,6 +114,8 @@ digest in a test build. It verifies that the default build rejects the
 fixture and that the test build rejects a one-byte modification. The test
 build also demonstrates reproducible results across cold resets and
 distinguishes wrong RAM, a first guest stop, and attempt exhaustion.
+The maintainer runner gate also includes an authored register-jump reset
+fixture, with a wrong-target control.
 
 ## Local firmware checkpoints
 

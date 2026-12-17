@@ -801,6 +801,80 @@ static void test_ram_fetch_maps_before_decode(void)
     free(rom);
 }
 
+/* Reset with one JMP [reg1] halfword at the reset PC. */
+static bool load_jmp(struct pcfx_machine *machine,
+                     uint8_t *rom,
+                     unsigned reg1,
+                     unsigned reg2)
+{
+    return rom != NULL && machine != NULL &&
+           emit_halfword(rom, PCFX_RESET_PC,
+                         imm_opcode(UINT16_C(0x06), reg1, reg2)) &&
+           pcfx_machine_reset(machine, rom, PCFX_ROM_SIZE);
+}
+
+static void test_jmp_register(void)
+{
+    const uint32_t target = UINT32_C(0xffff6000);
+    const uint32_t unmapped = UINT32_C(0x00200000);
+    uint8_t *rom = new_rom();
+    struct pcfx_machine *machine = new_machine();
+    uint32_t registers[32];
+    bool passed = load_jmp(machine, rom, 5U, 0U);
+
+    if (passed) {
+        for (unsigned index = 1U; index < 32U; ++index) {
+            machine->gpr[index] = UINT32_C(0x01010101) * index;
+        }
+        machine->gpr[5] = target + 1U;
+        machine->flag_cy = true;
+        machine->flag_ov = true;
+        machine->flag_sign = true;
+        machine->flag_zero = true;
+        memcpy(registers, machine->gpr, sizeof(registers));
+        passed = pcfx_machine_step(machine) == PCFX_STEP_OK &&
+                 machine->pc == target &&
+                 memcmp(registers, machine->gpr, sizeof(registers)) == 0 &&
+                 machine->flag_cy && machine->flag_ov &&
+                 machine->flag_sign && machine->flag_zero;
+    }
+    report_test("JMP clears target bit 0 and keeps registers and flags",
+                passed, NULL);
+
+    passed = load_jmp(machine, rom, 5U, 9U);
+    if (passed) {
+        machine->gpr[5] = target;
+        machine->gpr[9] = UINT32_C(0x00001000);
+        passed = pcfx_machine_step(machine) == PCFX_STEP_OK &&
+                 machine->pc == target;
+    }
+    report_test("JMP takes its target from the reg1 field", passed, NULL);
+
+    passed = load_jmp(machine, rom, 0U, 0U);
+    if (passed) {
+        machine->gpr[0] = target;
+        passed = pcfx_machine_step(machine) == PCFX_STEP_OK &&
+                 machine->pc == 0U;
+    }
+    report_test("JMP through r0 goes to address zero", passed, NULL);
+
+    passed = load_jmp(machine, rom, 5U, 0U);
+    if (passed) {
+        machine->gpr[5] = unmapped;
+        passed = pcfx_machine_step(machine) == PCFX_STEP_OK &&
+                 machine->pc == unmapped &&
+                 pcfx_machine_step(machine) == PCFX_STEP_STOPPED &&
+                 machine->stop.cause == PCFX_FAULT_UNMAPPED_FETCH &&
+                 machine->stop.pc == unmapped &&
+                 machine->stop.has_address &&
+                 machine->stop.address == unmapped;
+    }
+    report_test("JMP to an unmapped target stops on the next fetch", passed,
+                NULL);
+    free(machine);
+    free(rom);
+}
+
 int main(int argc, char **argv)
 {
     if (argc == 2 && strcmp(argv[1], "--quiet") == 0) {
@@ -826,6 +900,7 @@ int main(int argc, char **argv)
     test_rom_length_boundaries();
     test_bus_region_boundaries();
     test_ram_fetch_maps_before_decode();
+    test_jmp_register();
     if (!quiet) {
         printf("1..%u\n", test_number);
     }
