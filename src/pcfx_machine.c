@@ -332,6 +332,23 @@ uint16_t pcfx_video_status(struct pcfx_video_raster *raster, uint64_t clock)
     return status;
 }
 
+/* KING data reads with nothing to report: the drive registers no modeled
+ * write touches, the sound status with no sound running, and numbers with no
+ * readable register. Every number that answers from data or state is refused. */
+static bool king_read_is_zero(unsigned select)
+{
+    switch (select) {
+    case 0x00U: case 0x04U: case 0x05U: case 0x07U: /* drive */
+    case 0x08U: /* sub-channel data */
+    case 0x09U: case 0x0aU: case 0x0bU: /* DMA */
+    case 0x0cU: case 0x0dU: case 0x0eU: case 0x0fU: /* KRAM */
+    case 0x10U: case 0x15U: /* background settings */
+        return false;
+    default:
+        return true;
+    }
+}
+
 /* Ports read while no device callbacks are attached. Video controller status
  * bits need an interrupt enable, a transfer or a VRAM access, and all of those
  * stop the guest, so the status is zero. The encoder status carries the
@@ -355,6 +372,10 @@ static bool read_builtin_port(struct pcfx_machine *machine,
     case PCFX_PORT_VDC_B:
         *value = 0U;
         return true;
+    case PCFX_PORT_KING_DATA:
+    case PCFX_PORT_KING_DATA + 2U:
+        *value = 0U;
+        return width == 2U && king_read_is_zero(machine->king_select);
     default:
         return false;
     }

@@ -1029,6 +1029,48 @@ static void test_king_subchannel(void)
     report_test("sub-channel start and interrupt bits stop", passed);
 }
 
+/* Numbers with nothing to report answer zero; those that would answer from
+ * data or state still stop. */
+static void test_king_zero_reads(void)
+{
+    static const unsigned stateful[] = {
+        0x00U, 0x04U, 0x05U, 0x07U, 0x08U, 0x09U, 0x0aU, 0x0bU,
+        0x0cU, 0x0dU, 0x0eU, 0x0fU, 0x10U, 0x15U
+    };
+    bool zero = true;
+    bool stopped = true;
+
+    for (unsigned select = 0U; select < 128U; ++select) {
+        bool refused = false;
+        for (size_t index = 0U; index < 14U; ++index) {
+            refused = refused || stateful[index] == select;
+        }
+        begin(0U, 0U);
+        if (refused) {
+            stopped = stopped &&
+                      port_step(0xf441U, 0x600U, select) == PCFX_STEP_OK &&
+                      port_step(0xe441U, 0x604U, 0U) == PCFX_STEP_STOPPED &&
+                      machine->stop.cause == PCFX_FAULT_UNMAPPED_IO &&
+                      machine->stop.address == 0x604U;
+        } else {
+            zero = zero &&
+                   port_step(0xf441U, 0x600U, select) == PCFX_STEP_OK &&
+                   port_step(0xe441U, 0x604U, 0x5a5aU) == PCFX_STEP_OK &&
+                   machine->gpr[2] == 0U &&
+                   port_step(0xe441U, 0x606U, 0x5a5aU) == PCFX_STEP_OK &&
+                   machine->gpr[2] == 0U;
+        }
+    }
+    report_test("KING registers with nothing to report read zero", zero);
+    report_test("KING registers holding data or state stop", stopped);
+
+    begin(0U, 0U);
+    report_test("KING data byte reads stop",
+                port_step(0xf441U, 0x600U, 0x11U) == PCFX_STEP_OK &&
+                    port_step(0xe041U, 0x604U, 0U) == PCFX_STEP_STOPPED &&
+                    machine->stop.address == 0x604U);
+}
+
 static void test_bus_reset_port(void)
 {
     begin(0U, 0U);
@@ -1853,6 +1895,7 @@ int main(int argc, char **argv)
     test_king_select();
     test_king_data();
     test_king_subchannel();
+    test_king_zero_reads();
     test_bus_reset_port();
     test_backup_control_port();
     test_backup_blank();
