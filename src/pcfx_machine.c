@@ -1127,8 +1127,15 @@ static bool write_builtin_port(struct pcfx_machine *machine,
     case PCFX_PORT_KING_DATA:
     case PCFX_PORT_KING_DATA + 2U:
         if (machine->king_select <= 0x03U || machine->king_select == 0x07U) {
-            return write_drive_register(&machine->drive, machine->king_select,
-                                        address != PCFX_PORT_KING_DATA, value);
+            if (write_drive_register(&machine->drive, machine->king_select,
+                                     address != PCFX_PORT_KING_DATA, value)) {
+                return true;
+            }
+            machine->stop.has_drive_refusal = true;
+            machine->stop.drive_command = machine->drive.command[0];
+            machine->stop.drive_atn =
+                machine->king_select == 1U && (value & PCFX_DRIVE_ATN) != 0U;
+            return false;
         }
         if (machine->king_select == 0x0eU) { /* KING memory data */
             *king_halfword(machine, machine->king_write_address) =

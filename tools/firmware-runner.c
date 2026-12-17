@@ -288,6 +288,10 @@ static int run_machine(struct pcfx_machine *machine, const uint8_t *bytes,
                 if (stop->has_king_register) {
                     printf(" register=0x%02x", (unsigned)stop->king_register);
                 }
+                if (stop->has_drive_refusal) {
+                    printf(" drive-command=0x%02x atn=%d",
+                           (unsigned)stop->drive_command, (int)stop->drive_atn);
+                }
                 printf(" attempts=%" PRIu32 "\n", attempts);
             } else if (stop->has_address) {
                 printf("outcome=guest-stop fault=%s pc=0x%08" PRIx32

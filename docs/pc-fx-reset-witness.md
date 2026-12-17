@@ -456,7 +456,7 @@ The runner emits a single path-free terminal record. Exit status 0 means
 qualified or reached, 1 means admission refused, 2 means an observed PC
 or RAM word differs from the expectation, 3 means the guest stopped,
 4 means a budget expired, and 5 means a host error or invalid invocation.
-A first guest stop includes its cause, PC, relevant address and, after a successful fetch, the opcode number. The monotonic runtime
+A first guest stop includes its cause, PC, relevant address and, after a successful fetch, the opcode number. A refused KING data access also names the selected register, and a refused drive register write the last command byte and whether ATN was raised. The monotonic runtime
 budget includes reset and is checked before each step. A separate
 130-second process watchdog also covers admission and output. It exits with
 status 4 if the invocation stalls, which can leave no terminal record.
