@@ -968,7 +968,7 @@ static void test_king_data(void)
                               machine->stop.address == 0x604U;
                 }
             }
-        } else if (select > 3U) { /* 00 to 03 are the drive's */
+        } else {
             begin(0U, 0U);
             refused = refused &&
                       port_step(0xf441U, 0x600U, select) == PCFX_STEP_OK &&
@@ -1000,199 +1000,6 @@ static void test_king_data(void)
                  machine->stop.address == stops[index].port;
     }
     report_test("KING data neighbours and reads still stop", passed);
-}
-
-/* Selects the KING register, then writes a halfword to its data port. */
-static bool drive_write(unsigned select, uint32_t value)
-{
-    return port_step(0xf441U, 0x600U, select) == PCFX_STEP_OK &&
-           port_step(0xf441U, 0x604U, value) == PCFX_STEP_OK;
-}
-
-/* IN.H of the drive lines at port 0x602. */
-static bool drive_lines(uint32_t lines)
-{
-    return port_step(0xe441U, 0x602U, 0x5a5aU) == PCFX_STEP_OK &&
-           machine->gpr[2] == lines;
-}
-
-static bool drive_data(uint32_t byte)
-{
-    return port_step(0xf441U, 0x600U, 0x00U) == PCFX_STEP_OK &&
-           port_step(0xe441U, 0x604U, 0x5a5aU) == PCFX_STEP_OK &&
-           machine->gpr[2] == byte;
-}
-
-static bool drive_select(void)
-{
-    return drive_write(0x01U, 0x04U) && drive_write(0x01U, 0U);
-}
-
-/* One command byte: data lines, then an ACK pulse, checking the lines. */
-static bool drive_send(uint32_t byte, uint32_t after)
-{
-    return drive_write(0x00U, byte) && drive_write(0x01U, 0x10U) &&
-           drive_lines(0x48U) && drive_write(0x01U, 0U) && drive_lines(after);
-}
-
-/* Selects the drive and sends a block, expecting REQ between bytes and the
- * given lines after the last one. */
-static bool drive_command(uint32_t operation, unsigned length, uint32_t after)
-{
-    bool passed = drive_select() && drive_lines(0x68U) &&
-                  drive_send(operation, 0x68U);
-    for (unsigned index = 1U; index + 1U < length; ++index) {
-        passed = passed && drive_send(0U, 0x68U);
-    }
-    return passed && drive_send(0U, after);
-}
-
-/* Status byte, message byte zero, then bus free. */
-static bool drive_finish(uint32_t status)
-{
-    return drive_lines(0x6cU) && drive_data(status) &&
-           drive_write(0x01U, 0x10U) && drive_lines(0x4cU) &&
-           drive_write(0x01U, 0U) && drive_lines(0x7cU) && drive_data(0U) &&
-           drive_write(0x01U, 0x10U) && drive_lines(0x5cU) &&
-           drive_write(0x01U, 0U) && drive_lines(0U);
-}
-
-/* Request sense: 18 bytes of data in, then good status. */
-static bool drive_sense(uint8_t key, uint8_t code)
-{
-    bool passed = drive_command(0x03U, 6U, 0x64U);
-    for (unsigned index = 0U; index < 18U; ++index) {
-        uint8_t expected = index == 0U   ? 0x70U
-                           : index == 2U ? key
-                           : index == 7U ? 0x0aU
-                           : index == 12U ? code
-                                          : 0U;
-        passed = passed && drive_lines(0x64U) && drive_data(expected) &&
-                 drive_write(0x01U, 0x10U) && drive_lines(0x44U) &&
-                 drive_write(0x01U, 0U);
-    }
-    return passed && drive_finish(0U);
-}
-
-/* The stop an OUT.H to port 0x604 must give with a register selected. */
-static bool drive_refuses(unsigned select, uint32_t value)
-{
-    return port_step(0xf441U, 0x600U, select) == PCFX_STEP_OK &&
-           port_step(0xf441U, 0x604U, value) == PCFX_STEP_STOPPED &&
-           machine->stop.cause == PCFX_FAULT_UNMAPPED_IO &&
-           machine->stop.address == 0x604U;
-}
-
-static void test_drive(void)
-{
-    static const struct {
-        uint8_t operation;
-        uint8_t length;
-    } medium[] = {{0x00U, 6U}, {0x08U, 6U}, {0x43U, 10U}, {0xdeU, 10U}};
-    static struct pcfx_machine other;
-    bool passed;
-
-    begin(0U, 0U);
-    report_test("the drive bus is free after reset",
-                drive_lines(0U) && drive_data(0U));
-
-    begin(0U, 0U);
-    passed = drive_write(0x00U, 0x80U) && drive_write(0x01U, 0x10U) &&
-             drive_write(0x01U, 0U) && drive_write(0x03U, 2U) &&
-             drive_lines(0U);
-    report_test("without SEL the drive bus stays free", passed);
-
-    begin(0U, 0U);
-    passed = true;
-    for (size_t index = 0U; index < 4U; ++index) {
-        passed = passed &&
-                 drive_command(medium[index].operation, medium[index].length,
-                               0x6cU) &&
-                 drive_finish(0x02U) && drive_sense(0x02U, 0x0bU);
-    }
-    report_test("medium commands report no disc through sense", passed);
-
-    passed = drive_sense(0U, 0U);
-    report_test("request sense clears the pending sense", passed);
-
-    begin(0U, 0U);
-    passed = drive_select() &&
-             port_step(0xf441U, 0x600U, 0x04U) == PCFX_STEP_OK &&
-             port_step(0xe441U, 0x604U, 0x5a5aU) == PCFX_STEP_OK &&
-             machine->gpr[2] == 0x68U &&
-             port_step(0xe041U, 0x602U, 0x5a5aU) == PCFX_STEP_OK &&
-             machine->gpr[2] == 0x68U;
-    report_test("the lines read at register 4 and by byte", passed);
-
-    begin(0U, 0U);
-    passed = drive_select() && drive_write(0x01U, 0x80U) &&
-             drive_lines(0x80U) && drive_write(0x00U, 0x55U) &&
-             drive_data(0U) && drive_write(0x02U, 2U) &&
-             drive_write(0x01U, 0U) && drive_lines(0U);
-    report_test("a drive reset frees the bus and ignores writes", passed);
-
-    begin(0U, 0U);
-    passed = drive_write(0x00U, 0x33U) &&
-             port_step(0xf441U, 0x606U, 0xffffU) == PCFX_STEP_OK &&
-             drive_data(0x33U) && drive_write(0x02U, 1U) &&
-             drive_write(0x03U, 7U);
-    report_test("drive high halves and idle mode values are ignored", passed);
-
-    if (!pcfx_machine_reset(&other, rom, PCFX_ROM_SIZE)) {
-        abort();
-    }
-    begin(0U, 0U);
-    passed = drive_select() && other.drive.phase == PCFX_DRIVE_BUS_FREE &&
-             !other.drive.req;
-    begin(0U, 0U);
-    report_test("the drive is per instance and reset frees its bus",
-                passed && drive_lines(0U));
-
-    begin(0U, 0U);
-    passed = drive_refuses(0x01U, 0x02U);
-    begin(0U, 0U);
-    passed = passed && drive_refuses(0x02U, 0x02U);
-    for (unsigned select = 0x04U; select <= 0x0bU; ++select) {
-        begin(0U, 0U);
-        passed = passed && drive_refuses(select, 0U);
-    }
-    report_test("ATN, DMA mode and later drive registers stop", passed);
-
-    begin(0U, 0U);
-    passed = drive_select();
-    for (unsigned index = 0U; index < 5U; ++index) {
-        passed = passed && drive_send(index == 0U ? 0x12U : 0U, 0x68U);
-    }
-    passed = passed && drive_write(0x01U, 0x10U) && drive_refuses(0x01U, 0U);
-    report_test("an unmodeled drive command stops", passed);
-
-    passed = true;
-    for (size_t index = 0U; index < 3U; ++index) {
-        static const struct {
-            uint16_t first;
-            uint32_t port;
-            unsigned select;
-        } stops[] = {
-            {0xe441U, 0x604U, 0x01U},
-            {0xe441U, 0x606U, 0x00U},
-            {0xe441U, 0x600U, 0x00U}
-        };
-        begin(0U, 0U);
-        passed = passed &&
-                 port_step(0xf441U, 0x600U, stops[index].select) ==
-                     PCFX_STEP_OK &&
-                 port_step(stops[index].first, stops[index].port, 0U) ==
-                     PCFX_STEP_STOPPED &&
-                 machine->stop.address == stops[index].port;
-    }
-    report_test("other drive reads stop", passed);
-
-    begin(0xe441U, 0U);
-    attach_ports(0U);
-    machine->gpr[1] = 0x602U;
-    report_test("an attached port device owns the drive lines",
-                pcfx_machine_step(machine) == PCFX_STEP_OK &&
-                    ports.count == 1U);
 }
 
 static void test_bus_reset_port(void)
@@ -2018,7 +1825,6 @@ int main(int argc, char **argv)
     test_open_range_loads();
     test_king_select();
     test_king_data();
-    test_drive();
     test_bus_reset_port();
     test_backup_control_port();
     test_backup_blank();

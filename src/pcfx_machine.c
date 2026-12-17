@@ -332,180 +332,6 @@ uint16_t pcfx_video_status(struct pcfx_video_raster *raster, uint64_t clock)
     return status;
 }
 
-/* Status byte a command needing a disc gets from the closed, empty drive:
- * check condition. Its sense is not ready, no disc. */
-#define PCFX_DRIVE_NO_MEDIUM_STATUS UINT8_C(0x02)
-#define PCFX_DRIVE_SEL UINT8_C(0x04)
-#define PCFX_DRIVE_ATN UINT8_C(0x02)
-#define PCFX_DRIVE_ACK UINT8_C(0x10)
-#define PCFX_DRIVE_RST UINT8_C(0x80)
-
-static void drive_report_status(struct pcfx_drive *drive, uint8_t status)
-{
-    drive->phase = PCFX_DRIVE_STATUS;
-    drive->data = status;
-    drive->req = true;
-}
-
-/* Runs a complete command block. Commands that read a disc or a table are not
- * modeled and are refused. */
-static bool drive_dispatch(struct pcfx_drive *drive)
-{
-    switch (drive->command[0]) {
-    case 0x00U: /* test unit ready */
-    case 0x08U: /* read */
-    case 0x43U: /* read table of contents */
-    case 0xdeU: /* directory information */
-        drive->sense_key = 0x02U;  /* not ready */
-        drive->sense_code = 0x0bU; /* no disc */
-        drive_report_status(drive, PCFX_DRIVE_NO_MEDIUM_STATUS);
-        return true;
-    case 0x03U: /* request sense */
-        memset(drive->reply, 0, sizeof(drive->reply));
-        drive->reply[0] = 0x70U;
-        drive->reply[2] = drive->sense_key;
-        drive->reply[7] = 0x0aU;
-        drive->reply[12] = drive->sense_code;
-        drive->sense_key = 0U;
-        drive->sense_code = 0U;
-        drive->phase = PCFX_DRIVE_DATA_IN;
-        drive->data = drive->reply[0];
-        drive->reply_position = 1U;
-        drive->req = true;
-        return true;
-    default:
-        return false;
-    }
-}
-
-static uint8_t drive_command_size(uint8_t operation)
-{
-    unsigned group = (unsigned)operation >> 4;
-    if (group <= 1U) {
-        return 6U;
-    }
-    return group == 0xaU || group == 0xbU ? 12U : 10U;
-}
-
-/* One evaluation of the bus after a console write: at most one handshake edge
- * or phase change. The drive answers at once. */
-static bool drive_advance(struct pcfx_drive *drive)
-{
-    bool ack = (drive->control & PCFX_DRIVE_ACK) != 0U;
-
-    if (drive->phase == PCFX_DRIVE_BUS_FREE) {
-        if ((drive->control & PCFX_DRIVE_SEL) != 0U) {
-            drive->phase = PCFX_DRIVE_COMMAND;
-            drive->req = true;
-        }
-        return true;
-    }
-    if (drive->req) {
-        if (ack) {
-            if (drive->phase == PCFX_DRIVE_COMMAND) {
-                drive->command[drive->command_length++] = drive->data;
-            }
-            drive->req = false;
-        }
-        return true;
-    }
-    if (ack) {
-        return true;
-    }
-    /* The console released ACK: the drive asks for, or offers, what is next. */
-    switch (drive->phase) {
-    case PCFX_DRIVE_COMMAND:
-        if (drive->command_length != 0U &&
-            drive->command_length >= drive_command_size(drive->command[0])) {
-            drive->command_length = 0U;
-            return drive_dispatch(drive);
-        }
-        drive->req = true;
-        break;
-    case PCFX_DRIVE_DATA_IN:
-        if (drive->reply_position >= PCFX_DRIVE_SENSE_SIZE) {
-            drive_report_status(drive, 0U); /* good */
-        } else {
-            drive->data = drive->reply[drive->reply_position++];
-            drive->req = true;
-        }
-        break;
-    case PCFX_DRIVE_STATUS:
-        drive->phase = PCFX_DRIVE_MESSAGE_IN;
-        drive->data = 0U; /* command complete */
-        drive->req = true;
-        break;
-    case PCFX_DRIVE_MESSAGE_IN:
-        drive->phase = PCFX_DRIVE_BUS_FREE;
-        break;
-    case PCFX_DRIVE_BUS_FREE:
-        break;
-    }
-    return true;
-}
-
-/* A KING data write to the drive's bus registers 0x00 to 0x03. Their high
- * halves do nothing, and while RST is held only register 0x01 listens. */
-static bool write_drive_register(struct pcfx_drive *drive,
-                                 unsigned select,
-                                 bool high,
-                                 uint32_t value)
-{
-    bool reset_held = (drive->control & PCFX_DRIVE_RST) != 0U;
-    if (high) {
-        return true;
-    }
-    if (select == 1U) {
-        if ((value & PCFX_DRIVE_RST) != 0U) {
-            /* SEL and ACK keep their levels. */
-            drive->control |= PCFX_DRIVE_RST;
-            if (!reset_held) {
-                drive->data = 0U;
-                drive->phase = PCFX_DRIVE_BUS_FREE;
-                drive->req = false;
-                return true;
-            }
-        } else if ((value & PCFX_DRIVE_ATN) != 0U) {
-            return false;
-        } else {
-            drive->control =
-                (uint8_t)(value & (PCFX_DRIVE_SEL | PCFX_DRIVE_ACK));
-        }
-        return drive_advance(drive);
-    }
-    if (reset_held) {
-        return true;
-    }
-    if (select == 0U) {
-        drive->data = (uint8_t)(value & UINT32_C(0xff));
-    } else if (select == 2U) {
-        /* DMA mode brings interrupts and transfers. */
-        return (value & UINT32_C(0x02)) == 0U;
-    }
-    return drive_advance(drive);
-}
-
-/* BSY, REQ, MSG, C/D and I/O from the drive with SEL and RST from the
- * console, as the guest reads them. */
-static uint32_t drive_lines(const struct pcfx_drive *drive)
-{
-    static const uint8_t phase_lines[] = {
-        0x00U,                 /* bus free */
-        0x40U | 0x08U,         /* command: BSY, C/D */
-        0x40U | 0x04U,         /* data in: BSY, I/O */
-        0x40U | 0x0cU,         /* status: BSY, C/D, I/O */
-        0x40U | 0x10U | 0x0cU  /* message in: BSY, MSG, C/D, I/O */
-    };
-    uint32_t lines = phase_lines[drive->phase];
-    if ((drive->control & PCFX_DRIVE_SEL) != 0U) {
-        lines |= 0x02U;
-    }
-    if (drive->req) {
-        lines |= 0x20U;
-    }
-    return lines | (uint32_t)(drive->control & PCFX_DRIVE_RST);
-}
-
 /* Ports read while no device callbacks are attached. Video controller status
  * bits need an interrupt enable, a transfer or a VRAM access, and all of those
  * stop the guest, so the status is zero. The encoder status carries the
@@ -529,19 +355,6 @@ static bool read_builtin_port(struct pcfx_machine *machine,
     case PCFX_PORT_VDC_B:
         *value = 0U;
         return true;
-    case PCFX_PORT_KING_DATA - 2U: /* drive lines; no sub-channel data */
-        *value = drive_lines(&machine->drive);
-        return true;
-    case PCFX_PORT_KING_DATA:
-        if (machine->king_select == 0x00U) {
-            *value = machine->drive.data;
-            return true;
-        }
-        if (machine->king_select == 0x04U) {
-            *value = drive_lines(&machine->drive);
-            return true;
-        }
-        return false;
     default:
         return false;
     }
@@ -574,8 +387,8 @@ static bool read_port(struct pcfx_machine *machine,
 }
 
 /* A KING data write can be discarded only when it merely sets a value that
- * the video, sound or RAINBOW side would use later. The drive's registers are
- * handled above; DMA and sub-channel registers, KRAM data, unknown numbers and values that enable an interrupt or
+ * the video, sound or RAINBOW side would use later. SCSI, DMA and sub-channel
+ * registers, KRAM data, unknown numbers and values that enable an interrupt or
  * start playback or a transfer are refused. */
 static bool king_write_is_inert(unsigned select, bool high, uint32_t value)
 {
@@ -677,10 +490,6 @@ static bool write_builtin_port(struct pcfx_machine *machine,
         return true;
     case PCFX_PORT_KING_DATA:
     case PCFX_PORT_KING_DATA + 2U:
-        if (machine->king_select <= 0x03U) {
-            return write_drive_register(&machine->drive, machine->king_select,
-                                        address != PCFX_PORT_KING_DATA, value);
-        }
         return king_write_is_inert(machine->king_select,
                                    address != PCFX_PORT_KING_DATA, value);
     default:
