@@ -78,9 +78,10 @@ attached; with one attached, the callbacks alone decide.
 | ports `0x400`, `0x500` | writes, byte and halfword reads | write: register select of the two video display controllers, low 5 bits kept, 0 at reset; read: status 0, since every event enable, transfer and VRAM access stops |
 | ports `0x404`, `0x504` | writes | video display controller data: discarded for registers that only keep a value (`0x00`, VRAM data `0x02`, `0x06` to `0x0E`, `0x10`, `0x11`), for `0x05` with the interrupt enables clear and for `0x0F` with interrupt enables and repeat clear; every other register and all reads stop |
 | port `0x600` | writes, halfword reads | write: KING register select, low 7 bits kept, 0 at reset; read: the selected number with no interrupt pending, since every enable, transfer and disc stops; taken from pinned emulator behavior; byte reads stop |
-| ports `0x604`, `0x606` | writes | KING data, low and high half: accepted for registers that only keep a value (`0x09`, `0x0A`, `0x0C`, `0x0D`, `0x0F`, `0x10`, `0x12` to `0x16`, `0x20` to `0x25`, `0x28` to `0x3D`, `0x41` to `0x44`, `0x58` to `0x5A`, `0x5C` to `0x5E`, `0x61`), for `0x08` when bits 0 and 1 of the written half are clear, and for `0x0B`, `0x40` and `0x50` to `0x52` when the low half enables and starts nothing; every other register stops |
-| ports `0x604`, `0x606` | reads | KING sub-channel data, register `0x08`: 0, since no medium delivers any and enabling its capture stops; taken from pinned emulator behavior; the kept registers are below; every other register and all other reads stop |
-| ports `0x604`, `0x606` | halfword reads | what was written to the selected register, 0 at reset, for `0x09` (DMA address, 18 bits), `0x0A` (DMA size, 18 bits, even), `0x0C` and `0x0D` (KRAM addresses), `0x0F` (page setting, low half at either port), `0x10` (background mode, 16 bits) and `0x15` (1 bit, either port); `0x0B` reads 0, no transfer interrupt, since starting a transfer stops; every other register and byte reads stop; no transfer is modeled |
+| ports `0x604`, `0x606` | writes | KING data, low and high half: accepted for registers that only keep a value (`0x09`, `0x0A`, `0x0C`, `0x0D`, `0x0F`, `0x10`, `0x12` to `0x16`, `0x20` to `0x25`, `0x28` to `0x3D`, `0x41` to `0x44`, `0x58` to `0x5A`, `0x5C` to `0x5E`, `0x61`), `0x00` to `0x03` drive the [empty CD drive](#empty-cd-drive), for `0x08` when bits 0 and 1 of the written half are clear, and for `0x0B`, `0x40` and `0x50` to `0x52` when the low half enables and starts nothing; every other register stops |
+| ports `0x604`, `0x606` | reads | KING sub-channel data, register `0x08`: 0, since no medium delivers any and enabling its capture stops; taken from pinned emulator behavior; the drive and kept registers are below; every other register and all other reads stop |
+| ports `0x604`, `0x606` | halfword reads | what was written to the selected register, 0 at reset, for `0x09` (DMA address, 18 bits), `0x0A` (DMA size, 18 bits, even), `0x0C` and `0x0D` (KRAM addresses), `0x0F` (page setting, low half at either port), `0x10` (background mode, 16 bits) and `0x15` (1 bit, either port); `0x0B` reads 0, no transfer interrupt, since starting a transfer stops; apart from `0x00` to `0x08`, every other register and byte reads stop; no transfer is modeled |
+| port `0x602`; ports `0x604`, `0x606` | reads | [empty CD drive](#empty-cd-drive): the lines at `0x602`, and registers `0x00` to `0x07` at the data ports |
 
 In both backup memories a halfword load returns one byte with a zero upper byte,
 a halfword store keeps the low byte, and a word is two halfwords. A store to a
@@ -90,6 +91,43 @@ emulator's setting that disables backup memory is not modeled.
 Backup memory starts blank in Ovadrive: every cold reset fills both with zeros
 and nothing is persisted. The pinned emulator preloads a structure there, which
 is not copied, so the boot path may differ from it. This choice is reversible.
+
+## Empty CD drive
+
+The built-in drive has its tray closed and no disc. This follows the pinned
+emulator, whose libretro build is not known to boot without a disc, so the path
+has no reference run. After a cold reset the bus is free, every line and
+register is 0 and no sense is pending.
+
+The console writes through KING registers: `0x00` the data lines, `0x01` SEL
+(`0x04`), ACK (`0x10`) and RST (`0x80`), `0x02` the mode and `0x03` the
+expected phase (3 bits). ATN and DMA mode stop the guest. While RST is held,
+writes to `0x00`, `0x02` and `0x03` are ignored; its rising edge frees the bus
+and clears the data lines, mode and expected phase. High halves are ignored.
+Writes to `0x04` to `0x07` are not part of the drive model.
+
+| Read | Value |
+| --- | --- |
+| `0x00` | the data lines |
+| `0x01` | control bits `0x97` as written, or `0x80` alone while RST is set |
+| `0x02`, `0x03` | the mode and expected phase |
+| `0x04`, port `0x602` | the lines: SEL `0x02`, I/O `0x04`, C/D `0x08`, MSG `0x10`, REQ `0x20`, BSY `0x40`, RST `0x80` |
+| `0x05` | ACK `0x01` and `0x08` when I/O, C/D and MSG match the expected phase; 0 while RST is set, and in the high half |
+| `0x06` | 0, since no transfer runs |
+| `0x07` | `0xFF`, since no drive interrupt is ever pending |
+
+SEL while the bus is free starts the command phase. Every command that needs a
+disc (`0x00`, `0x08`, `0x0B`, `0x1B`, `0x25`, `0x28`, `0x2B`, `0x34`, `0x42`
+to `0x45`, `0x47` to `0x49`, `0x4B`, `0xA5`, `0xA8`, `0xA9`, `0xD2` and `0xD8`
+to `0xDE`) returns check condition (`0x02`) with sense not ready, no disc (key
+`0x2`, code `0x0B`). Request sense (`0x03`) returns 18 bytes and clears the
+sense. Every other command stops the guest at the write that completes it.
+Status and message are each acknowledged before the bus is free.
+
+Two choices differ from the pinned emulator. The drive changes phase on the
+console write that causes it, including raising REQ for the first byte of a
+reply, where the emulator does so a little later. A drive reset also drops a
+partly received command, so a command buffer cannot overflow.
 
 ## Machine clock and video status
 
