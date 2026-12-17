@@ -405,8 +405,8 @@ For an authorized guest run, use
 `firmware-runner --run "$firmware_path" ATTEMPTS MILLISECONDS NEXT_PC RAM_ADDRESS EXPECTED_WORD`.
 Each run revalidates the exact buffer passed to the machine, clears guest
 state at cold reset, and starts without device callbacks. Numbers accept
-decimal or `0x` hexadecimal. Supply 1 to 10,000,000 instruction attempts
-and 1 to 5,000 milliseconds. Use an even next PC and a word-aligned RAM
+decimal or `0x` hexadecimal. Supply 1 to 200,000,000 instruction attempts
+and 1 to 120,000 milliseconds. Use an even next PC and a word-aligned RAM
 address. After each successful step, the runner checks the new PC. At its
 first match, it compares the requested RAM word, including an expected zero.
 
@@ -424,7 +424,7 @@ or RAM word differs from the expectation, 3 means the guest stopped,
 4 means a budget expired, and 5 means a host error or invalid invocation.
 A first guest stop includes its cause, PC, relevant address and, after a successful fetch, the opcode number. The monotonic runtime
 budget includes reset and is checked before each step. A separate
-10-second process watchdog also covers admission and output. It exits with
+130-second process watchdog also covers admission and output. It exits with
 status 4 if the invocation stalls, which can leave no terminal record.
 
 `tools/check.sh` generates an original 1 MiB fixture and runs the same
