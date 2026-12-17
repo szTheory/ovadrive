@@ -322,9 +322,10 @@ conditions, without device behavior; the raw records stay private.
 ports listed above, with blank backup memory, into video setup. It passes the
 raster and blanking status read, answered from the machine clock, and the video
 encoder's register select and data writes, then reads empty KING sub-channel
-data, the KING status and a kept KING register. It stops next at another read of
-the KING data port that Ovadrive refuses; the record does not name the
-register. No drive register has been written up to that stop, and no
+data, the KING status, kept KING registers, the DMA registers and a register of
+the empty drive, and writes the sound registers. It stops next at a write to the
+timer ports, which Ovadrive does not model. A stop at the KING data port names
+the selected register. No drive command has completed up to that stop, and no
 absent-media response has been observed. Use a separate run with media absent. Record the exact
 initial CD/device state, including the drive's tray state and the controller's
 media-presence/status state. Before running, agree on a finite attempt ceiling
