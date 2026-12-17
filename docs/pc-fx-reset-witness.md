@@ -47,8 +47,8 @@ A guest stop records the first cause and changes no PC, register, flag or RAM:
 `unaligned-fetch`, `unmapped-fetch`, `unsupported-opcode`, `unmapped-load`,
 `unmapped-store` (including any write to ROM; the ignored window listed under
 [reference-behavior regions and ports](#reference-behavior-regions-and-ports)
-takes data stores), `unmapped-io` (no port callback,
-or one that refuses) and `zero-divide`. Causes raised after the instruction
+takes data stores), `unmapped-io` (a port with no
+callback and no built-in row, or a callback that refuses) and `zero-divide`. Causes raised after the instruction
 was fetched also record its opcode number. One effect can remain: if a device
 refuses the second half of `OUT.W`, the first halfword write stays in the
 device.
@@ -58,11 +58,13 @@ This behavior was checked against a pinned emulator, not against hardware.
 ## Reference-behavior regions and ports
 
 Each row follows one pinned emulator, not hardware. Anything not listed still
-stops the guest.
+stops the guest. The port rows apply only while no port callback context is
+attached; with one attached, the callbacks alone decide.
 
 | Region or port | Access | Modeled behavior |
 | --- | --- | --- |
 | `0xf8000000` to `0xffefffff` | data stores, all widths | ignored |
+| port `0x600` | writes | KING register select, low 7 bits kept; 0 at reset |
 
 ## Witness scope
 

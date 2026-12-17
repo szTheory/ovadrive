@@ -76,6 +76,8 @@ struct pcfx_machine {
     pcfx_io_read16_fn io_read16;
     pcfx_io_write16_fn io_write16;
     void *io_context;
+    /* Built-in port latches, used only while io_context is NULL. */
+    uint8_t king_select;
     bool stopped;
     struct pcfx_stop stop;
     uint8_t ram[PCFX_RAM_SIZE];

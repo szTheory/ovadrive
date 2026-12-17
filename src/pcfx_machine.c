@@ -232,13 +232,28 @@ static bool read_port(struct pcfx_machine *machine,
     return true;
 }
 
+/* Ports served while no device callbacks are attached, following the pinned
+ * reference. Each latch is named; anything else is refused. */
+static bool write_builtin_port(struct pcfx_machine *machine,
+                               uint32_t address,
+                               uint32_t value)
+{
+    switch (address) {
+    case PCFX_PORT_KING_SELECT:
+        machine->king_select = (uint8_t)(value & UINT32_C(0x7f));
+        return true;
+    default:
+        return false;
+    }
+}
+
 static bool write_port(struct pcfx_machine *machine,
                        uint32_t address,
                        uint32_t width,
                        uint32_t value)
 {
     if (machine->io_context == NULL) {
-        return false;
+        return write_builtin_port(machine, address, value);
     }
     if (width == 1U) {
         return machine->io_write8 != NULL &&

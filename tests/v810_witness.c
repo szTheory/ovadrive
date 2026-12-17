@@ -806,6 +806,60 @@ static void test_access_stops(void)
     report_test("reset detaches every port callback", passed);
 }
 
+/* Runs one port instruction, 0[r1] with data in r2, keeping earlier state. */
+static enum pcfx_step_result port_step(uint16_t first,
+                                       uint32_t port,
+                                       uint32_t value)
+{
+    put_halfword(PCFX_RESET_PC, first);
+    put_halfword(PCFX_RESET_PC + 2U, 0U);
+    machine->pc = PCFX_RESET_PC;
+    machine->gpr[1] = port;
+    machine->gpr[2] = value;
+    return pcfx_machine_step(machine);
+}
+
+/* A port instruction on a fresh machine that must stop at its port. */
+static bool port_stops(uint16_t first, uint32_t port, uint32_t address)
+{
+    begin(first, 0U);
+    machine->gpr[1] = port;
+    machine->gpr[2] = 0x5aU;
+    return stops_at_address(PCFX_FAULT_UNMAPPED_IO, first >> 10, address);
+}
+
+static void test_king_select(void)
+{
+    bool passed;
+
+    begin(0U, 0U);
+    passed = machine->king_select == 0U &&
+             port_step(0xf441U, 0x600U, 0x0000ffa5U) == PCFX_STEP_OK &&
+             machine->king_select == 0x25U &&
+             port_step(0xf041U, 0x600U, 0x93U) == PCFX_STEP_OK &&
+             machine->king_select == 0x13U;
+    report_test("the KING select latch keeps seven bits", passed);
+
+    begin(0U, 0U);
+    report_test("reset clears the KING select latch",
+                machine->king_select == 0U);
+
+    passed = port_stops(0xf441U, 0x602U, 0x602U) &&
+             port_stops(0xf041U, 0x601U, 0x601U) &&
+             port_stops(0xf441U, 0x604U, 0x604U) &&
+             port_stops(0xe041U, 0x600U, 0x600U) &&
+             port_stops(0xe441U, 0x600U, 0x600U);
+    report_test("KING select neighbours and reads still stop", passed);
+
+    begin(0xf441U, 0U);
+    attach_ports(0U);
+    machine->gpr[1] = 0x600U;
+    machine->gpr[2] = 0x25U;
+    report_test("an attached port device takes precedence",
+                pcfx_machine_step(machine) == PCFX_STEP_OK &&
+                    ports.count == 1U && machine->king_select == 0U);
+}
+
 static void test_jal_and_reti(void)
 {
     bool passed;
@@ -924,6 +978,7 @@ int main(int argc, char **argv)
     test_ports();
     test_access_stops();
     test_ignored_window();
+    test_king_select();
     test_jal_and_reti();
     test_halfword_sweep();
     if (!quiet) {
