@@ -920,16 +920,16 @@ static void test_king_data(void)
     static const uint64_t latch_only[2] = {
         /* 09 0A 0C-10 12-16 20-25 28-3D */
         UINT64_C(0x3fffff3f007df600),
-        /* 40-44 58-5A 5C-5E 61 */
-        UINT64_C(0x000000027700001f)
+        /* 40-44 50-52 58-5A 5C-5E 61 */
+        UINT64_C(0x000000027707001f)
     };
-    /* Registers 0B and 50-52 take only values that enable and start nothing:
+    /* Register 0B takes only values that enable and start nothing:
      * the listed bits of the low half must be clear. */
     static const struct {
         unsigned select;
         uint32_t enabling;
     } gated[] = {
-        {0x0bU, 3U}, {0x50U, 3U}, {0x51U, 6U}, {0x52U, 6U}
+        {0x0bU, 3U}
     };
     bool passed = true;
     bool refused = true;
@@ -937,7 +937,7 @@ static void test_king_data(void)
     for (unsigned select = 0U; select < 128U; ++select) {
         bool latch = ((latch_only[select / 64U] >> (select % 64U)) & 1U) != 0U;
         uint32_t enabling = 0U;
-        for (size_t index = 0U; index < 4U; ++index) {
+        for (size_t index = 0U; index < 1U; ++index) {
             if (gated[index].select == select) {
                 enabling = gated[index].enabling;
             }
@@ -1276,14 +1276,14 @@ static void test_king_dma_reads(void)
  * No other stop does. */
 static void test_king_register_report(void)
 {
-    /* A write of 2 to the high half of 0x51 is accepted, so the refused high
+    /* A write of 2 to the high half of 0x0B is accepted, so the refused high
      * half write uses the sub-channel control, which takes enables in either. */
     static const struct {
         uint16_t first;
         uint32_t port;
         uint8_t select;
     } named[] = {
-        {0xf441U, 0x604U, 0x51U}, {0xe041U, 0x604U, 0x0eU},
+        {0xf441U, 0x604U, 0x0bU}, {0xe041U, 0x604U, 0x0eU},
         {0xf441U, 0x606U, 0x08U}, {0xe041U, 0x606U, 0x0eU}
     };
     static const struct {
@@ -3192,6 +3192,119 @@ static void test_raster_interrupt(void)
                     !machine->king_raster_enabled);
 }
 
+/* Selects a KING register and writes both halves of it. */
+static bool sound_register(uint32_t select, uint32_t value)
+{
+    return port_write(0x600U, select) && port_write(0x604U, value & 0xffffU) &&
+           port_write(0x606U, value >> 16);
+}
+
+static bool sound_status(uint32_t expected)
+{
+    return port_write(0x600U, 0x53U) && port_reads(0x604U, expected);
+}
+
+/* The clock of half line tick k, and of a channel's nth halfword fetch at rate
+ * 0. The setup writes end after tick 0, so the first fetch is at tick 1. */
+#define TICK_AT(tick) (((uint64_t)(tick) * 1365U + 3U) / 2U)
+#define FETCH_AT(n) TICK_AT(4 * ((n) - 1) + 1)
+
+/* Channel 0 from address 0x100, its end and midpoint flags, then control. */
+static bool sound_start(uint32_t mode, uint32_t end, uint32_t middle,
+                        uint32_t control)
+{
+    return sound_register(0x58U, 1U) && sound_register(0x59U, end) &&
+           sound_register(0x5aU, middle) && sound_register(0x51U, mode) &&
+           sound_register(0x50U, control);
+}
+
+static void test_adpcm(void)
+{
+    static struct pcfx_machine other;
+    bool passed;
+    bool quiet;
+
+    /* Halfwords 0x100 to 0x102, midpoint flag at 0x140 unreached. */
+    begin(0U, 0U);
+    passed = sound_start(0U, 0x102U, 0U, 1U);
+    machine->clock = FETCH_AT(3) - 16U;
+    passed = passed && sound_status(0U);
+    machine->clock = FETCH_AT(3);
+    passed = passed && sound_status(1U) && sound_status(0U) &&
+             (machine->adpcm.control & 1U) == 0U;
+    machine->clock = FETCH_AT(100);
+    passed = passed && sound_status(0U);
+    report_test("a channel flags its end once, stops there and the read "
+                "clears the flag", passed);
+
+    begin(0U, 0U);
+    passed = sound_start(1U, 0x102U, 0U, 1U);
+    machine->clock = FETCH_AT(3);
+    passed = passed && sound_status(1U) &&
+             machine->adpcm.channel[0].play == 0x100U;
+    machine->clock = FETCH_AT(6);
+    passed = passed && sound_status(1U) &&
+             (machine->adpcm.control & 1U) != 0U;
+    report_test("a looping channel returns to its start and flags each end",
+                passed);
+
+    begin(0U, 0U);
+    passed = sound_register(0x5cU, 1U) && sound_register(0x5dU, 0x1ffffU) &&
+             sound_register(0x5eU, 5U) && sound_register(0x50U, 2U);
+    machine->clock = FETCH_AT(64) - 16U;
+    passed = passed && sound_status(0U);
+    machine->clock = FETCH_AT(64);
+    passed = passed && sound_status(8U) && !machine->adpcm.pending;
+    report_test("the second channel flags its midpoint in bit 3", passed);
+
+    begin(0U, 0U);
+    passed = sound_start(2U, 0x102U, 0U, 0xdU); /* rate 3: eight ticks */
+    machine->clock = TICK_AT(8 * 8 + 1) - 16U;
+    passed = passed && port_reads(0xe00U, 0U);
+    machine->clock = TICK_AT(8 * 8 + 1);
+    passed = passed && port_write(0x600U, 0x40U) &&
+             port_reads(0x600U, 0x440U) && port_reads(0x600U, 0x440U) &&
+             port_reads(0xe00U, 0x04U) && sound_status(1U) &&
+             port_reads(0xe00U, 0U);
+    report_test("the end interrupt follows the rate and only the sound status "
+                "read acknowledges it", passed);
+
+    begin(0U, 0U);
+    quiet = sound_start(5U, 0x3ffffU, 5U, 0U);
+    machine->clock = FETCH_AT(200);
+    quiet = quiet && sound_status(0U) && port_reads(0xe00U, 0U);
+    machine->irq_mask = 0x7bU;
+    machine->system_register[5] = 0U;
+    put_halfword(PCFX_RESET_PC, 0x6800U); /* HALT */
+    machine->pc = PCFX_RESET_PC;
+    quiet = quiet && pcfx_machine_step(machine) == PCFX_STEP_OK &&
+            pcfx_machine_step(machine) == PCFX_STEP_STOPPED &&
+            machine->stop.cause == PCFX_FAULT_HALT_WITHOUT_WAKE;
+    report_test("a channel that is not enabled raises nothing", quiet);
+
+    put_halfword(0xfffffeb0U, 0x6400U); /* RETI */
+    begin(0U, 0U);
+    passed = port_write(0xe40U, 0x7fU) && port_write(0xe80U, 3U << 6) &&
+             port_write(0xe40U, 0x7bU) && sound_start(2U, 0x102U, 0U, 1U);
+    machine->system_register[5] = 0U;
+    put_halfword(PCFX_RESET_PC, 0x6800U);
+    machine->pc = PCFX_RESET_PC;
+    passed = passed && pcfx_machine_step(machine) == PCFX_STEP_OK &&
+             pcfx_machine_step(machine) == PCFX_STEP_OK &&
+             machine->clock == FETCH_AT(3) && machine->pc == 0xfffffeb0U;
+    report_test("HALT waits to the sound end and is interrupted", passed);
+
+    if (!pcfx_machine_reset(&other, rom, PCFX_ROM_SIZE)) {
+        abort();
+    }
+    begin(0U, 0U);
+    passed = sound_start(0U, 0x102U, 0U, 1U);
+    report_test("playback state is per instance and reset to zero",
+                passed && other.adpcm.control == 0U &&
+                    other.adpcm.channel[0].end == 0U &&
+                    machine->adpcm.control == 1U);
+}
+
 static void test_vertical_blank(void)
 {
     static const uint16_t bits[2] = {0x08U, 0x02U};
@@ -3748,6 +3861,7 @@ int main(int argc, char **argv)
     test_vdc_copy();
     test_vdc_busy();
     test_raster_interrupt();
+    test_adpcm();
     test_vertical_blank();
     test_idle_pad_ports();
     test_pad_scan();

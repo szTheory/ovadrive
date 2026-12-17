@@ -81,11 +81,11 @@ attached; with one attached, the callbacks alone decide.
 | port `0x304` | writes | video encoder data for the selected register: `0x00` sets picture mode bits 0 and 1; `0x01`, `0x02` and `0x04` to `0x15` are display settings, discarded; every other register and all reads stop |
 | ports `0x400`, `0x500` | writes, byte and halfword reads | write: register select of the two video display controllers, low 5 bits kept, 0 at reset; read: the [vertical blank](#vertical-blank-interrupt) status in bit 5 and the [transfer](#video-memory-and-transfers) status in bits 3 and 4, all cleared by the read; bit 6 shows a held video memory write; the other bits are 0, since their enables stop |
 | ports `0x404`, `0x504` | writes | video display controller data: `0x00` and `0x02` write [video memory](#video-memory-and-transfers); `0x05` is kept with the collision, overflow and raster enables clear; `0x0C` and `0x0D` time the [vertical blank](#vertical-blank-interrupt); `0x0F` to `0x13` drive the [transfers](#video-memory-and-transfers); `0x06` to `0x0B` and `0x0E` are accepted and discarded; a byte write sets the whole register to the byte; every other register and all reads stop |
-| port `0x600` | writes, halfword reads | write: KING register select, low 7 bits kept, 0 at reset; read: the selected number, plus bit 11 for a pending [raster interrupt](#raster-line-interrupt), which the read clears; every other source needs an enable, DMA transfer or disc that stops; taken from pinned emulator behavior; byte reads stop |
-| ports `0x604`, `0x606` | writes | KING data, low and high half: accepted for registers that only keep a value (`0x09`, `0x0A`, `0x0C`, `0x0D`, `0x0F`, `0x10`, `0x12` to `0x16`, `0x20` to `0x25`, `0x28` to `0x3D`, `0x41` to `0x43`, `0x58` to `0x5A`, `0x5C` to `0x5E`, `0x61`), `0x00` to `0x03` drive the [empty CD drive](#empty-cd-drive), for `0x08` when bits 0 and 1 of the written half are clear, and for `0x0B` and `0x50` to `0x52` when the low half enables and starts nothing, `0x40` and `0x44` drive the [raster interrupt](#raster-line-interrupt); every other register stops |
+| port `0x600` | writes, halfword reads | write: KING register select, low 7 bits kept, 0 at reset; read: the selected number, plus bit 11 for a pending [raster interrupt](#raster-line-interrupt), which the read clears, and bit 10 for a pending [ADPCM interrupt](#adpcm-playback), which it does not; every other source needs an enable, DMA transfer or disc that stops; taken from pinned emulator behavior; byte reads stop |
+| ports `0x604`, `0x606` | writes | KING data, low and high half: accepted for registers that only keep a value (`0x09`, `0x0A`, `0x0C`, `0x0D`, `0x0F`, `0x10`, `0x12` to `0x16`, `0x20` to `0x25`, `0x28` to `0x3D`, `0x41` to `0x43`, `0x61`), `0x00` to `0x03` drive the [empty CD drive](#empty-cd-drive), for `0x08` when bits 0 and 1 of the written half are clear, and for `0x0B` when the low half enables and starts nothing, `0x50` to `0x52`, `0x58` to `0x5A` and `0x5C` to `0x5E` drive [ADPCM playback](#adpcm-playback), `0x40` and `0x44` drive the [raster interrupt](#raster-line-interrupt); every other register stops |
 | ports `0x604`, `0x606` | reads | KING sub-channel data, register `0x08`: 0, since no medium delivers any and enabling its capture stops; taken from pinned emulator behavior; the drive and kept registers are below; every other register and all other reads stop |
 | ports `0x604`, `0x606` | halfword reads and writes | KING memory data, register `0x0E`: one halfword at the kept read address (`0x0C`) or write address (`0x0D`), which then moves by its signed 10-bit step (bits 18 to 27) inside its low 17 bits; bit 31 picks one of two pages of 262144 halfwords, zeroed at reset (the pinned emulator preloads a fill value); emulator behavior; byte reads stop |
-| ports `0x604`, `0x606` | halfword reads | nothing to report: 0 for register `0x53` (sound playback status, since starting playback and its interrupt enables stop) and for numbers with no readable register (any but `0x00` to `0x10`, `0x15` and `0x53`); emulator behavior; byte reads stop |
+| ports `0x604`, `0x606` | halfword reads | nothing to report: the [sound status](#adpcm-playback) for register `0x53`, and 0 for numbers with no readable register (any but `0x00` to `0x10`, `0x15` and `0x53`); emulator behavior; byte reads stop |
 | ports `0x604`, `0x606` | halfword reads | what was written to the selected register, 0 at reset, for `0x09` (DMA address, 18 bits), `0x0A` (DMA size, 18 bits, even), `0x0C` and `0x0D` (KRAM addresses), `0x0F` (page setting, low half at either port), `0x10` (background mode, 16 bits) and `0x15` (1 bit, either port); `0x0B` reads 0, no transfer interrupt, since starting a transfer stops; apart from `0x00` to `0x08` and the reads with nothing to report, every other register and byte reads stop; no transfer is modeled; a port write carries only its access width |
 | port `0x602`; ports `0x604`, `0x606` | reads | [empty CD drive](#empty-cd-drive): the lines at `0x602`, and registers `0x00` to `0x07` at the data ports |
 | ports `0xE00`, `0xE40`, `0xE80`, `0xEC0` | halfword reads and writes | [interrupt controller](#timer-and-interrupts): pending (read only), mask and two priorities; byte accesses stop |
@@ -319,6 +319,25 @@ the transfer only feeds the picture, so the bit is accepted and nothing is
 decoded or timed. Registers `0x41` to `0x43` (address, start line, block count)
 are discarded until picture output reads them.
 
+### ADPCM playback
+
+This follows the pinned emulator's behavior; it is not hardware evidence. Two
+channels walk KING memory addresses on the machine clock. Samples are not read
+and no sound is produced, so the sound-box decoder registers stay discarded.
+
+Register `0x50` holds the channel enables in bits 0 and 1 and the rate in bits 2
+and 3. A sample period is 1, 2, 4 or 8 ticks of half a video line, and four
+samples use one halfword. Turning a channel on moves its play address to 256
+times its start register (`0x58`, `0x5C`). Each halfword moves the address on by
+one inside its half of KING memory. One past the end register (`0x59`, `0x5D`)
+sets the end flag and either loops (mode bit 0 in `0x51`, `0x52`) or turns the
+channel off. Reaching 64 times the midpoint register (`0x5A`, `0x5E`) sets the
+midpoint flag. Register `0x53` returns end and midpoint in bits 0 and 1 for the
+first channel and 2 and 3 for the second, and clears them. Mode bits 1 and 2
+let the end and midpoint raise the KING interrupt, which the same read
+acknowledges. Everything is 0 at reset; the pinned emulator's tick phase and its
+extra first sample are not reproduced.
+
 ### Pad scan
 
 The pad ports model an idle console, with no controller attached and no button
@@ -460,10 +479,10 @@ conditions, without device behavior; the raw records stay private.
 **Status: pending.** The local stock boot now runs through the regions and
 ports listed above, with blank backup memory, into video setup, KING memory
 writes, vertical blank interrupts, idle pad scans and the video controller
-transfers and the RAINBOW transfer enable. It no longer stops: it reaches the
-runner's limit of 10,000,000 attempts in a loop that waits for an interrupt
-handler it has already run many times. No drive command has completed within
-that limit, and no absent-media response has been observed. Use a separate run with media absent. Record the exact
+transfers, the RAINBOW transfer enable and ADPCM playback setup. It stops next
+at a word read of port `0x007FFFF0`, which Ovadrive does not model. No drive
+command has completed up to that stop, and no absent-media response has been
+observed. Use a separate run with media absent. Record the exact
 initial CD/device state, including the drive's tray state and the controller's
 media-presence/status state. Before running, agree on a finite attempt ceiling
 and predeclare a revision-specific guest observation of the absent-media

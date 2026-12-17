@@ -1,5 +1,6 @@
 #include "pcfx_machine.h"
 #include "pcfx_ports.h"
+#include "pcfx_adpcm.h"
 #include "pcfx_video.h"
 
 #include <string.h>
@@ -42,7 +43,8 @@
 #define PCFX_IRQ_VDC_A UINT16_C(0x0008)
 #define PCFX_IRQ_VDC_B UINT16_C(0x0002)
 #define PCFX_IRQ_KING UINT16_C(0x0004)
-/* KING status bit 11: the raster line interrupt is pending. */
+/* KING status bits 10 and 11: ADPCM and raster line interrupts pending. */
+#define PCFX_KING_ADPCM_STATUS UINT32_C(0x0400)
 #define PCFX_KING_RASTER_STATUS UINT32_C(0x0800)
 #define PCFX_IRQ_PAD UINT16_C(0x0010)
 /* Master clock ticks from starting a pad scan to its latch. */
@@ -256,15 +258,18 @@ static uint32_t *king_kept_register(struct pcfx_machine *machine,
 /* A KING data read of a kept register. The page setting and microprogram
  * control read their low half from either port. Register 0x0B is the transfer
  * interrupt flag, clear since starting a transfer stops the guest. Register
- * 0x53, the sound playback status, and numbers above 0x10 with no readable
- * register have nothing to report: starting playback and its interrupt enables
- * are refused. */
+ * 0x53 is the sound playback status, and other numbers above 0x10 with no
+ * readable register have nothing to report. */
 static bool read_king_register(struct pcfx_machine *machine,
                                bool high,
                                uint32_t *value)
 {
     uint32_t mask;
     const uint32_t *kept = king_kept_register(machine, &mask);
+    if (machine->king_select == 0x53U) { /* either half reads and clears */
+        *value = pcfx_adpcm_read_status(&machine->adpcm, machine->clock);
+        return true;
+    }
     if (machine->king_select == 0x0bU ||
         (machine->king_select > 0x10U && machine->king_select != 0x15U)) {
         *value = 0U;
@@ -616,7 +621,7 @@ static uint16_t irq_pending(const struct pcfx_machine *machine)
     if (pcfx_video_interrupt(machine, 1U)) {
         pending |= PCFX_IRQ_VDC_B;
     }
-    if (machine->king_raster_pending) {
+    if (machine->king_raster_pending || machine->adpcm.pending) {
         pending |= PCFX_IRQ_KING;
     }
     return pending;
@@ -695,8 +700,12 @@ static uint64_t irq_next_wake(const struct pcfx_machine *machine)
     }
     if (irq_source_accepted(machine, PCFX_IRQ_KING)) {
         uint64_t line = pcfx_video_next_raster_line(machine);
+        uint64_t sound = pcfx_adpcm_next_event(&machine->adpcm);
         if (line < wake) {
             wake = line;
+        }
+        if (sound < wake) {
+            wake = sound;
         }
     }
     return wake;
@@ -847,6 +856,10 @@ static bool read_builtin_port(struct pcfx_machine *machine,
             *value |= PCFX_KING_RASTER_STATUS;
             machine->king_raster_pending = false;
         }
+        pcfx_adpcm_advance(&machine->adpcm, machine->clock);
+        if (machine->adpcm.pending) {
+            *value |= PCFX_KING_ADPCM_STATUS;
+        }
         return true;
     case PCFX_PORT_KING_DATA - 2U: /* drive lines; no sub-channel data */
         *value = drive_lines(&machine->drive);
@@ -907,9 +920,9 @@ static bool read_port(struct pcfx_machine *machine,
 
 /* A KING data write can be discarded only when it merely sets a value that
  * the video, sound, RAINBOW or DMA side would use later. The drive's registers
- * are handled apart, as are 0x40 and 0x44; KRAM data, unknown numbers and
- * values that enable an interrupt or start playback or a DMA transfer are
- * refused. */
+ * are handled apart, as are 0x40, 0x44 and the ADPCM registers; KRAM data,
+ * unknown numbers and values that enable an interrupt or start a DMA transfer
+ * are refused. */
 static bool king_write_is_inert(unsigned select, bool high, uint32_t value)
 {
     switch (select) {
@@ -930,13 +943,8 @@ static bool king_write_is_inert(unsigned select, bool high, uint32_t value)
     case 0x36U: case 0x37U: case 0x38U: case 0x39U:
     case 0x3aU: case 0x3bU: case 0x3cU: case 0x3dU:
     case 0x41U: case 0x42U: case 0x43U:
-    case 0x58U: case 0x59U: case 0x5aU:
-    case 0x5cU: case 0x5dU: case 0x5eU: case 0x61U:
+    case 0x61U:
         return true;
-    case 0x50U: /* ADPCM channel start */
-        return high || (value & UINT32_C(3)) == 0U;
-    case 0x51U: case 0x52U: /* ADPCM interrupt enables */
-        return high || (value & UINT32_C(6)) == 0U;
     default:
         return false;
     }
@@ -1023,6 +1031,11 @@ static bool write_builtin_port(struct pcfx_machine *machine,
         if (machine->king_select == 0x40U || machine->king_select == 0x44U) {
             write_king_raster_register(
                 machine, address != PCFX_PORT_KING_DATA, value);
+            return true;
+        }
+        if (pcfx_adpcm_write(&machine->adpcm, machine->clock,
+                             machine->king_select,
+                             address != PCFX_PORT_KING_DATA, value)) {
             return true;
         }
         keep_king_register(machine, address != PCFX_PORT_KING_DATA, value);
@@ -1407,6 +1420,7 @@ enum pcfx_step_result pcfx_machine_step(struct pcfx_machine *machine)
     }
     advance_timer(machine);
     pcfx_video_advance(machine, machine->clock);
+    pcfx_adpcm_advance(&machine->adpcm, machine->clock);
     advance_pads(machine);
     if (machine->halted && irq_accepted_level(machine) == 0U) {
         /* A guest nothing modeled can wake stops instead of spinning, so a
@@ -1420,6 +1434,7 @@ enum pcfx_step_result pcfx_machine_step(struct pcfx_machine *machine)
         machine->clock = wake;
         advance_timer(machine);
         pcfx_video_advance(machine, machine->clock);
+        pcfx_adpcm_advance(&machine->adpcm, machine->clock);
         advance_pads(machine);
         /* An event can only start work that interrupts later: stay halted. */
         if (irq_accepted_level(machine) == 0U) {
