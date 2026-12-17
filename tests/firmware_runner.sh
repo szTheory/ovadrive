@@ -9,6 +9,7 @@ sysreg=$5
 window=$6
 backup=$7
 raster=$8
+select=$9
 fixture="$scratch/authored image"
 wrong="$scratch/modified image"
 short="$scratch/short image"
@@ -19,6 +20,7 @@ sysreg_fixture="$scratch/system register image"
 window_fixture="$scratch/ignored window image"
 backup_fixture="$scratch/blank backup memory image"
 raster_fixture="$scratch/raster poll image"
+select_fixture="$scratch/encoder select image"
 
 # Reset starts with MOVEA 0, r0, r3 and JR -0xf4. The handler executes
 # MOVEA 0x1234, r0, r1 and ST.W r1, 0x40[r0].
@@ -82,6 +84,15 @@ printf '\140\240\000\000\377\253\014\377' |
     dd of="$raster_fixture" bs=1 seek=1048560 conv=notrunc 2>/dev/null
 printf '\040\344\000\003\101\264\340\077\370\205\040\334\100\000' |
     dd of="$raster_fixture" bs=1 seek=1048320 conv=notrunc 2>/dev/null
+
+# Reset is the same MOVEA and JR pair again. The handler selects encoder
+# register 5 (MOVEA, OUT.H to port 0x300), reads the status back with IN.H,
+# keeps bits 0 to 4 with ANDI 0x1f and stores them at 0x40.
+dd if=/dev/zero of="$select_fixture" bs=1048576 count=1 2>/dev/null
+printf '\140\240\000\000\377\253\014\377' |
+    dd of="$select_fixture" bs=1 seek=1048560 conv=notrunc 2>/dev/null
+printf '\040\240\005\000\040\364\000\003\140\344\000\003\143\264\037\000\140\334\100\000' |
+    dd of="$select_fixture" bs=1 seek=1048320 conv=notrunc 2>/dev/null
 
 check() {
     want_status=$1
@@ -167,5 +178,10 @@ check 2 'outcome=wrong-result pc=0xffffff0e stepped-pc=0xffffff0a ram-address=0x
     "$raster" --run "$raster_fixture" 591 5000 0xffffff0e 0x40 0x40
 check 4 'outcome=budget-exhausted limit=attempts pc=0xffffff0a attempts=590' \
     "$raster" --run "$raster_fixture" 590 5000 0xffffff0e 0x40 0x20
+
+check 0 'outcome=reached pc=0xffffff14 stepped-pc=0xffffff10 ram-address=0x00000040 word=0x00000005 attempts=7' \
+    "$select" --run "$select_fixture" 7 5000 0xffffff14 0x40 5
+check 2 'outcome=wrong-result pc=0xffffff14 stepped-pc=0xffffff10 ram-address=0x00000040 word=0x00000005 attempts=7' \
+    "$select" --run "$select_fixture" 7 5000 0xffffff14 0x40 0
 
 printf '%s\n' '# firmware admission and bounded cold-reset replay passed'

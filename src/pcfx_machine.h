@@ -89,6 +89,8 @@ struct pcfx_machine {
     /* Built-in port latches, used only while io_context is NULL. */
     uint8_t king_select;
     uint8_t vdc_select[2];
+    /* Video encoder register select, returned by the status read. */
+    uint8_t video_select;
     /* Backup memory write enables: bit 0 internal, bit 1 external. */
     uint8_t backup_control;
     /* Blank at every cold reset; nothing is persisted. */

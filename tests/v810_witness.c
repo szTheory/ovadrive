@@ -1630,7 +1630,8 @@ static void test_video_status_port(void)
         uint32_t address;
     } stops[] = {
         {0xe041U, 0x300U, 0x300U}, {0xe441U, 0x302U, 0x302U},
-        {0xe441U, 0x304U, 0x304U}, {0xf441U, 0x300U, 0x300U},
+        {0xe441U, 0x304U, 0x304U}, {0xf041U, 0x301U, 0x301U},
+        {0xf441U, 0x302U, 0x302U},
         {0xf441U, 0x304U, 0x304U}, {0xec41U, 0x300U, 0x302U}
     };
     static const uint64_t clocks[2] = {30323U, 357923U};
@@ -1654,7 +1655,7 @@ static void test_video_status_port(void)
         passed = passed && port_stops(stops[index].first, stops[index].port,
                                       stops[index].address);
     }
-    report_test("video encoder neighbours and writes stop", passed);
+    report_test("video encoder neighbours stop", passed);
 
     begin(0xe441U, 0U);
     attach_ports(0U);
@@ -1675,6 +1676,38 @@ static void test_video_status_port(void)
         }
     }
     report_test("video controller status stays zero as time passes", passed);
+}
+
+static void test_video_select(void)
+{
+    static struct pcfx_machine other;
+    bool passed;
+
+    begin(0U, 0U);
+    passed = port_step(0xf441U, 0x300U, 0x0000ffa5U) == PCFX_STEP_OK &&
+             port_step(0xe441U, 0x300U, 0U) == PCFX_STEP_OK &&
+             (machine->gpr[2] & 0x1fU) == 0x05U &&
+             port_step(0xf041U, 0x300U, 0xfbU) == PCFX_STEP_OK;
+    machine->clock = 30323U;
+    passed = passed && port_step(0xe441U, 0x300U, 0U) == PCFX_STEP_OK &&
+             machine->gpr[2] == 0x82dbU;
+    report_test("port 0x300 keeps five select bits in the status", passed);
+
+    if (!pcfx_machine_reset(&other, rom, PCFX_ROM_SIZE)) {
+        abort();
+    }
+    other.pc = PCFX_RESET_PC;
+    put_halfword(PCFX_RESET_PC, 0xe441U);
+    put_halfword(PCFX_RESET_PC + 2U, 0U);
+    other.gpr[1] = 0x300U;
+    passed = pcfx_machine_step(&other) == PCFX_STEP_OK && other.gpr[2] == 0U;
+    report_test("another instance keeps its own encoder select", passed);
+
+    begin(0xe441U, 0U);
+    machine->gpr[1] = 0x300U;
+    passed = pcfx_machine_step(machine) == PCFX_STEP_OK &&
+             machine->gpr[2] == 0U;
+    report_test("reset selects encoder register zero", passed);
 }
 
 int main(int argc, char **argv)
@@ -1726,6 +1759,7 @@ int main(int argc, char **argv)
     test_clock_stops_and_replay();
     test_video_status();
     test_video_status_port();
+    test_video_select();
     if (!quiet) {
         printf("1..%u\n", test_number);
     }

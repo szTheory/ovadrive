@@ -312,7 +312,8 @@ uint16_t pcfx_video_status(uint64_t clock, uint16_t video_mode)
 /* Ports read while no device callbacks are attached. Video controller status
  * bits need an interrupt enable, a transfer or a VRAM access, and all of those
  * stop the guest, so the status is zero. No write to the video mode is
- * modeled, so the encoder status uses mode 0. */
+ * modeled, so the encoder status uses mode 0; its low bits are the selected
+ * encoder register. */
 static bool read_builtin_port(const struct pcfx_machine *machine,
                               uint32_t address,
                               uint32_t width,
@@ -323,7 +324,8 @@ static bool read_builtin_port(const struct pcfx_machine *machine,
         if (width != 2U) {
             return false;
         }
-        *value = pcfx_video_status(machine->clock, 0U);
+        *value = (uint32_t)pcfx_video_status(machine->clock, 0U) |
+                 machine->video_select;
         return true;
     case PCFX_PORT_VDC_A:
     case PCFX_PORT_VDC_B:
@@ -426,6 +428,9 @@ static bool write_builtin_port(struct pcfx_machine *machine,
         return true;
     }
     switch (address) {
+    case PCFX_PORT_VCE_SELECT:
+        machine->video_select = (uint8_t)(value & UINT32_C(0x1f));
+        return true;
     case PCFX_PORT_BUS_RESET: /* Latch with no modeled reader. */
         return true;
     case PCFX_PORT_BACKUP_CONTROL:

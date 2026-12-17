@@ -54,6 +54,7 @@ sysreg_identity='-DOVADRIVE_TEST_FIRMWARE_SHA256="a6f2ba627cf12473fab9c62e821ac3
 window_identity='-DOVADRIVE_TEST_FIRMWARE_SHA256="4ba07e288b7e0abb704b0aba43ff9c839dea7dfa27be614af81ab8ac5e3491cf"'
 backup_identity='-DOVADRIVE_TEST_FIRMWARE_SHA256="bb96f36dc6f1254ccc901d6d817a0cf8e1074af623b6b84507c29aa1f53f1ea4"'
 raster_identity='-DOVADRIVE_TEST_FIRMWARE_SHA256="3bcc3e05fc104e883cf84aba913e96567fd6c6c50a1beb6cd50eb6ce0781a979"'
+select_identity='-DOVADRIVE_TEST_FIRMWARE_SHA256="f6c5e46d80b5db45193da180a454631bedf47690ecb65837789e167f2723023c"'
 "$cc_command" -std=c11 -Wall -Wextra -Wpedantic -Werror \
     -Isrc src/pcfx_machine.c tools/firmware-runner.c -o "$scratch/firmware-runner"
 "$cc_command" -std=c11 -Wall -Wextra -Wpedantic -Werror "$fixture_identity" \
@@ -68,10 +69,13 @@ raster_identity='-DOVADRIVE_TEST_FIRMWARE_SHA256="3bcc3e05fc104e883cf84aba913e96
     -Isrc src/pcfx_machine.c tools/firmware-runner.c -o "$scratch/backup-runner"
 "$cc_command" -std=c11 -Wall -Wextra -Wpedantic -Werror "$raster_identity" \
     -Isrc src/pcfx_machine.c tools/firmware-runner.c -o "$scratch/raster-runner"
+"$cc_command" -std=c11 -Wall -Wextra -Wpedantic -Werror "$select_identity" \
+    -Isrc src/pcfx_machine.c tools/firmware-runner.c -o "$scratch/select-runner"
 mkdir "$scratch/firmware-controls" "$scratch/firmware-controls-sanitized"
 sh tests/firmware_runner.sh "$scratch/firmware-runner" "$scratch/authored-runner" \
     "$scratch/firmware-controls" "$scratch/jump-runner" "$scratch/sysreg-runner" \
-    "$scratch/window-runner" "$scratch/backup-runner" "$scratch/raster-runner"
+    "$scratch/window-runner" "$scratch/backup-runner" "$scratch/raster-runner" \
+    "$scratch/select-runner"
 
 if ! "$clang_command" --analyze -std=c11 -Wall -Wextra -Wpedantic -Werror \
     -Xanalyzer -analyzer-output=plist -Isrc src/pcfx_machine.c \
@@ -195,10 +199,14 @@ fi
     -fsanitize=address,undefined -fno-sanitize-recover=all \
     -fno-omit-frame-pointer -Isrc src/pcfx_machine.c tools/firmware-runner.c \
     -o "$scratch/raster-runner-sanitized"
+"$clang_command" -std=c11 -Wall -Wextra -Wpedantic -Werror "$select_identity" \
+    -fsanitize=address,undefined -fno-sanitize-recover=all \
+    -fno-omit-frame-pointer -Isrc src/pcfx_machine.c tools/firmware-runner.c \
+    -o "$scratch/select-runner-sanitized"
 ASAN_OPTIONS=detect_leaks=0:halt_on_error=1 UBSAN_OPTIONS=halt_on_error=1 \
     sh tests/firmware_runner.sh "$scratch/firmware-runner" \
     "$scratch/authored-runner-sanitized" "$scratch/firmware-controls-sanitized" \
     "$scratch/jump-runner-sanitized" "$scratch/sysreg-runner-sanitized" \
     "$scratch/window-runner-sanitized" "$scratch/backup-runner-sanitized" \
-    "$scratch/raster-runner-sanitized"
+    "$scratch/raster-runner-sanitized" "$scratch/select-runner-sanitized"
 printf '%s\n' '# clang-static-analysis=passed asan-ubsan=passed'

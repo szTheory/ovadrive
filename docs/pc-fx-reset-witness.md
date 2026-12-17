@@ -71,7 +71,7 @@ attached; with one attached, the callbacks alone decide.
 | `0xea000000` to `0xefffffff` | data loads, all widths | read all one bits; stores stop |
 | port `0xC80` | writes | backup memory write enables: bit 0 internal, bit 1 external; 0 at reset; reads of the port stop |
 | even ports `0x200` to `0x216` | writes | RAINBOW decoder settings, discarded; reads stop |
-| port `0x300` | halfword reads | video encoder status from the [machine clock](#machine-clock-and-video-status), video mode 0; byte reads and all writes stop |
+| port `0x300` | writes, halfword reads | write: the selected encoder register, low 5 bits kept, 0 at reset; read: video encoder status from the [machine clock](#machine-clock-and-video-status), video mode 0, with the selected encoder register in bits 0 to 4; byte reads stop |
 | ports `0x400`, `0x500` | writes, byte and halfword reads | write: register select of the two video display controllers, low 5 bits kept, 0 at reset; read: status 0, since every event enable, transfer and VRAM access stops |
 | ports `0x404`, `0x504` | writes | video display controller data: discarded for registers that only keep a value (`0x00`, VRAM data `0x02`, `0x06` to `0x0E`, `0x10`, `0x11`), for `0x05` with the interrupt enables clear and for `0x0F` with interrupt enables and repeat clear; every other register and all reads stop |
 | port `0x600` | writes | KING register select, low 7 bits kept; 0 at reset |
@@ -126,7 +126,7 @@ The video encoder status follows one pinned emulator, not hardware:
 | Line | 1365 ticks; a frame is 263 lines, or 262 when video mode bit 0 is set |
 | Line start | the point where the line number increments, inside horizontal blanking |
 | Active span | ticks 293 to 1316 of a line, on lines 22 to 261 |
-| Bits 0 to 4 | selected register; 0, since no select write is modeled |
+| Bits 0 to 4 | selected encoder register, as last written to port `0x300` |
 | Bits 5 to 13 | line number |
 | Bit 14 | 1 on odd frames when video mode bit 1 (interlace) is set, else 0 |
 | Bit 15 | 1 in the active span |
