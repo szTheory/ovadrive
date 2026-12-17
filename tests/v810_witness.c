@@ -1263,6 +1263,70 @@ static void test_vdc_select(void)
                     ports.count == 1U && machine->vdc_select[0] == 0U);
 }
 
+/* Data writes are accepted only for registers that merely keep the value. */
+static void test_vdc_data(void)
+{
+    bool passed = true;
+    bool refused = true;
+
+    for (unsigned chip = 0U; chip < 2U; ++chip) {
+        uint32_t select_port = 0x400U + chip * 0x100U;
+        uint32_t data_port = select_port + 4U;
+        for (unsigned select = 0U; select < 32U; ++select) {
+            /* 00 05-11: address, control, scroll, timing and DMA address. */
+            bool latch = select == 0U || (select >= 5U && select <= 0x11U);
+            uint32_t enabling = select == 0x05U ? 0x0fU
+                                : select == 0x0fU ? 0x13U
+                                                  : 0U;
+            begin(0U, 0U);
+            passed = passed && stores(0xf441U, select_port, select);
+            if (latch) {
+                passed = passed &&
+                         stores(0xf441U, data_port, 0xffffU & ~enabling) &&
+                         stores(0xf041U, data_port, 0U) &&
+                         machine->vdc_select[chip] == select;
+            } else {
+                refused = refused &&
+                          port_step(0xf441U, data_port, 0U) ==
+                              PCFX_STEP_STOPPED &&
+                          machine->stop.cause == PCFX_FAULT_UNMAPPED_IO &&
+                          machine->stop.address == data_port;
+            }
+            for (uint32_t bit = 1U; bit < 32U; bit <<= 1) {
+                if ((enabling & bit) != 0U) {
+                    begin(0U, 0U);
+                    refused = refused &&
+                              stores(0xf441U, select_port, select) &&
+                              port_step(0xf441U, data_port, bit) ==
+                                  PCFX_STEP_STOPPED &&
+                              machine->stop.address == data_port;
+                }
+            }
+        }
+    }
+    report_test("video controller latch-only registers take data writes",
+                passed);
+    report_test("every other video register and enabling value stops",
+                refused);
+
+    passed = true;
+    {
+        static const struct {
+            uint16_t first;
+            uint32_t port;
+        } stops[] = {
+            {0xf041U, 0x405U}, {0xf441U, 0x406U},
+            {0xe441U, 0x404U}, {0xe041U, 0x504U}
+        };
+        for (size_t index = 0U; index < 4U; ++index) {
+            passed = passed && port_stops(stops[index].first,
+                                          stops[index].port,
+                                          stops[index].port);
+        }
+    }
+    report_test("video data neighbours and reads still stop", passed);
+}
+
 static void test_jal_and_reti(void)
 {
     bool passed;
@@ -1392,6 +1456,7 @@ int main(int argc, char **argv)
     test_backup_bounds();
     test_unused_range_loads();
     test_vdc_select();
+    test_vdc_data();
     test_jal_and_reti();
     test_halfword_sweep();
     if (!quiet) {

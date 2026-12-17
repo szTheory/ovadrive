@@ -345,6 +345,28 @@ static bool king_write_is_inert(unsigned select, bool high, uint32_t value)
     }
 }
 
+/* A video controller data write can be discarded only when it merely keeps a
+ * value for the display or a later transfer. VRAM access, the transfer length
+ * and sprite table source, unknown numbers, interrupt enables and repeat are
+ * refused. */
+static bool vdc_write_is_inert(unsigned select, uint32_t value)
+{
+    switch (select) {
+    case 0x00U: /* VRAM write address */
+    case 0x06U: case 0x07U: case 0x08U: /* raster compare and scroll */
+    case 0x09U: case 0x0aU: case 0x0bU: case 0x0cU: case 0x0dU:
+    case 0x0eU: /* memory width and display timing */
+    case 0x10U: case 0x11U: /* DMA source and destination */
+        return true;
+    case 0x05U: /* control: interrupt enables */
+        return (value & UINT32_C(0x0f)) == 0U;
+    case 0x0fU: /* DMA control: interrupt enables and repeat */
+        return (value & UINT32_C(0x13)) == 0U;
+    default:
+        return false;
+    }
+}
+
 /* Ports served while no device callbacks are attached, following the pinned
  * reference. Each latch is named; anything else is refused. */
 static bool write_builtin_port(struct pcfx_machine *machine,
@@ -362,6 +384,10 @@ static bool write_builtin_port(struct pcfx_machine *machine,
         machine->vdc_select[address == PCFX_PORT_VDC_B] =
             (uint8_t)(value & UINT32_C(0x1f));
         return true;
+    case PCFX_PORT_VDC_A + 4U:
+    case PCFX_PORT_VDC_B + 4U:
+        return vdc_write_is_inert(
+            machine->vdc_select[address == PCFX_PORT_VDC_B + 4U], value);
     case PCFX_PORT_KING_SELECT:
         machine->king_select = (uint8_t)(value & UINT32_C(0x7f));
         return true;
