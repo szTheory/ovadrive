@@ -68,7 +68,7 @@ check 0 "$reached" "$authored" --run "$fixture" 4 5000 0xffffff08 0x40 0x1234
 check 0 "$reached" "$authored" --run "$fixture" 4 5000 0xffffff08 0x40 0x1234
 check 2 'outcome=wrong-result pc=0xffffff08 stepped-pc=0xffffff04 ram-address=0x00000040 word=0x00001234 attempts=4' \
     "$authored" --run "$fixture" 4 5000 0xffffff08 0x40 0x1235
-check 3 'outcome=guest-stop fault=unsupported-opcode pc=0xffffff08 address=0xffffff08 attempts=5' \
+check 3 'outcome=guest-stop fault=unsupported-opcode pc=0xffffff08 address=0xffffff08 opcode=0x00 attempts=5' \
     "$authored" --run "$fixture" 5 5000 0xffffff0a 0x40 0x1234
 check 4 'outcome=budget-exhausted limit=attempts pc=0xffffff04 attempts=3' \
     "$authored" --run "$fixture" 3 5000 0xffffff08 0x40 0x1234
@@ -81,7 +81,7 @@ check 4 'outcome=budget-exhausted limit=attempts pc=0xfffffff4 attempts=1' \
     "$authored" --run-prefix "$fixture" 1 250 0 0xfffffff4 0xffffff00 0xffffff04
 check 4 'outcome=budget-exhausted limit=attempts pc=0xffffff00 attempts=2' \
     "$authored" --run-prefix "$fixture" 2 250 0 0xfffffff4 0xffffff00 0xffffff04
-check 3 'outcome=guest-stop fault=unsupported-opcode pc=0xffffff08 address=0xffffff08 attempts=5' \
+check 3 'outcome=guest-stop fault=unsupported-opcode pc=0xffffff08 address=0xffffff08 opcode=0x00 attempts=5' \
     "$authored" --run-prefix "$fixture" 5 250 0 \
     0xfffffff4 0xffffff00 0xffffff04 0xffffff08 0xffffff0a
 check 5 'outcome=host-error reason=usage' "$authored" --run-prefix "$fixture" 9 250 0 0xfffffff4 0xffffff00

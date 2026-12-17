@@ -441,6 +441,7 @@ enum pcfx_step_result pcfx_machine_step(struct pcfx_machine *machine)
         break;
     }
     default:
+        machine->stop.opcode = (uint8_t)opcode;
         return stop_at(machine, PCFX_FAULT_UNSUPPORTED_OPCODE,
                        instruction_pc, true, instruction_pc);
     }

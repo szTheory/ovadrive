@@ -274,7 +274,12 @@ static int run_machine(struct pcfx_machine *machine, const uint8_t *bytes,
         ++attempts;
         if (pcfx_machine_step(machine) != PCFX_STEP_OK) {
             const struct pcfx_stop *stop = &machine->stop;
-            if (stop->has_address) {
+            if (stop->cause == PCFX_FAULT_UNSUPPORTED_OPCODE) {
+                printf("outcome=guest-stop fault=%s pc=0x%08" PRIx32
+                       " address=0x%08" PRIx32 " opcode=0x%02x attempts=%" PRIu32 "\n",
+                       fault_name(stop->cause), stop->pc, stop->address,
+                       (unsigned)stop->opcode, attempts);
+            } else if (stop->has_address) {
                 printf("outcome=guest-stop fault=%s pc=0x%08" PRIx32
                        " address=0x%08" PRIx32 " attempts=%" PRIu32 "\n",
                        fault_name(stop->cause), stop->pc, stop->address, attempts);

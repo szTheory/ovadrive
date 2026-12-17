@@ -43,6 +43,7 @@ struct pcfx_stop {
     uint32_t pc;
     bool has_address;
     uint32_t address;
+    uint8_t opcode; /* Set for PCFX_FAULT_UNSUPPORTED_OPCODE. */
 };
 
 /* Internal per-instance state. ROM bytes are borrowed and immutable. */
