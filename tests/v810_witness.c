@@ -918,24 +918,26 @@ static void test_king_data(void)
 {
     /* One bit per register number 0x00 to 0x7f. */
     static const uint64_t latch_only[2] = {
-        /* 0C 0D 0F 10 12-16 20-25 28-3D */
-        UINT64_C(0x3fffff3f007db000),
+        /* 09 0A 0C 0D 0F 10 12-16 20-25 28-3D */
+        UINT64_C(0x3fffff3f007db600),
         /* 41-44 58-5A 5C-5E 61 */
         UINT64_C(0x000000027700001e)
     };
-    /* Registers 40 and 50-52 take only values that enable and start nothing:
+    /* Registers 0B, 40 and 50-52 take only values that enable and start nothing:
      * the listed bits of the low half must be clear. */
     static const struct {
         unsigned select;
         uint32_t enabling;
-    } gated[] = {{0x40U, 3U}, {0x50U, 3U}, {0x51U, 6U}, {0x52U, 6U}};
+    } gated[] = {
+        {0x0bU, 3U}, {0x40U, 3U}, {0x50U, 3U}, {0x51U, 6U}, {0x52U, 6U}
+    };
     bool passed = true;
     bool refused = true;
 
     for (unsigned select = 0U; select < 128U; ++select) {
         bool latch = ((latch_only[select / 64U] >> (select % 64U)) & 1U) != 0U;
         uint32_t enabling = 0U;
-        for (size_t index = 0U; index < 4U; ++index) {
+        for (size_t index = 0U; index < 5U; ++index) {
             if (gated[index].select == select) {
                 enabling = gated[index].enabling;
             }
@@ -968,7 +970,7 @@ static void test_king_data(void)
                               machine->stop.address == 0x604U;
                 }
             }
-        } else {
+        } else if (select != 0x08U) { /* 08 is gated in both halves */
             begin(0U, 0U);
             refused = refused &&
                       port_step(0xf441U, 0x600U, select) == PCFX_STEP_OK &&
@@ -1000,6 +1002,31 @@ static void test_king_data(void)
                  machine->stop.address == stops[index].port;
     }
     report_test("KING data neighbours and reads still stop", passed);
+}
+
+/* Sub-channel control takes its two enable bits from either half. */
+static void test_king_subchannel(void)
+{
+    bool passed;
+
+    begin(0U, 0U);
+    passed = port_step(0xf441U, 0x600U, 0x08U) == PCFX_STEP_OK &&
+             port_step(0xf441U, 0x604U, 0xfffcU) == PCFX_STEP_OK &&
+             port_step(0xf441U, 0x606U, 0xfffcU) == PCFX_STEP_OK &&
+             port_step(0xf041U, 0x604U, 0U) == PCFX_STEP_OK;
+    report_test("idle sub-channel control writes are accepted", passed);
+
+    passed = true;
+    for (uint32_t port = 0x604U; port <= 0x606U; port += 2U) {
+        for (uint32_t bit = 1U; bit <= 2U; ++bit) {
+            begin(0U, 0U);
+            passed = passed &&
+                     port_step(0xf441U, 0x600U, 0x08U) == PCFX_STEP_OK &&
+                     port_step(0xf441U, port, bit) == PCFX_STEP_STOPPED &&
+                     machine->stop.address == port;
+        }
+    }
+    report_test("sub-channel start and interrupt bits stop", passed);
 }
 
 static void test_bus_reset_port(void)
@@ -1825,6 +1852,7 @@ int main(int argc, char **argv)
     test_open_range_loads();
     test_king_select();
     test_king_data();
+    test_king_subchannel();
     test_bus_reset_port();
     test_backup_control_port();
     test_backup_blank();

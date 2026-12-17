@@ -387,12 +387,18 @@ static bool read_port(struct pcfx_machine *machine,
 }
 
 /* A KING data write can be discarded only when it merely sets a value that
- * the video, sound or RAINBOW side would use later. SCSI, DMA and sub-channel
- * registers, KRAM data, unknown numbers and values that enable an interrupt or
- * start playback or a transfer are refused. */
+ * the video, sound, RAINBOW or DMA side would use later. SCSI registers, KRAM
+ * data, unknown numbers and values that enable an interrupt or start playback
+ * or a transfer are refused. */
 static bool king_write_is_inert(unsigned select, bool high, uint32_t value)
 {
     switch (select) {
+    case 0x08U: /* sub-channel start and interrupt, in either half */
+        return (value & UINT32_C(3)) == 0U;
+    case 0x09U: case 0x0aU: /* DMA address and size */
+        return true;
+    case 0x0bU: /* DMA start and interrupt enable */
+        return high || (value & UINT32_C(3)) == 0U;
     case 0x0cU: case 0x0dU: /* KRAM read and write address */
     case 0x0fU: case 0x10U: /* page and background mode */
     case 0x12U: case 0x13U: case 0x14U: case 0x15U: case 0x16U:
