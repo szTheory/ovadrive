@@ -332,6 +332,61 @@ uint16_t pcfx_video_status(struct pcfx_video_raster *raster, uint64_t clock)
     return status;
 }
 
+/* Where a readable KING register is kept and which of its bits exist. */
+static uint32_t *king_kept_register(struct pcfx_machine *machine,
+                                    uint32_t *mask)
+{
+    *mask = UINT32_C(0xffffffff);
+    switch (machine->king_select) {
+    case 0x0cU:
+        return &machine->king_read_address;
+    case 0x0dU:
+        return &machine->king_write_address;
+    case 0x0fU:
+        return &machine->king_page_setting;
+    case 0x10U:
+        *mask = UINT32_C(0xffff);
+        return &machine->king_background_mode;
+    case 0x15U:
+        *mask = UINT32_C(1);
+        return &machine->king_program_control;
+    default:
+        return NULL;
+    }
+}
+
+/* A KING data read of a kept register. The page setting and microprogram
+ * control read their low half from either port. */
+static bool read_king_register(struct pcfx_machine *machine,
+                               bool high,
+                               uint32_t *value)
+{
+    uint32_t mask;
+    const uint32_t *kept = king_kept_register(machine, &mask);
+    if (kept == NULL) {
+        return false;
+    }
+    if (machine->king_select == 0x0fU || machine->king_select == 0x15U) {
+        high = false;
+    }
+    *value = (*kept >> (high ? 16U : 0U)) & UINT32_C(0xffff);
+    return true;
+}
+
+/* Keeps one half of a readable KING register. */
+static void keep_king_register(struct pcfx_machine *machine,
+                               bool high,
+                               uint32_t value)
+{
+    uint32_t mask;
+    uint32_t *kept = king_kept_register(machine, &mask);
+    unsigned shift = high ? 16U : 0U;
+    if (kept != NULL) {
+        *kept = ((*kept & ~(UINT32_C(0xffff) << shift)) | (value << shift)) &
+                mask;
+    }
+}
+
 /* Ports read while no device callbacks are attached. Video controller status
  * bits need an interrupt enable, a transfer or a VRAM access, and all of those
  * stop the guest, so the status is zero. The encoder status carries the
@@ -366,11 +421,13 @@ static bool read_builtin_port(struct pcfx_machine *machine,
         return true;
     case PCFX_PORT_KING_DATA:
     case PCFX_PORT_KING_DATA + 2U:
-        if (machine->king_select != 0x08U) {
-            return false;
+        if (machine->king_select == 0x08U) {
+            *value = 0U;
+            return true;
         }
-        *value = 0U;
-        return true;
+        return width == 2U &&
+               read_king_register(machine, address != PCFX_PORT_KING_DATA,
+                                  value);
     default:
         return false;
     }
@@ -512,6 +569,7 @@ static bool write_builtin_port(struct pcfx_machine *machine,
         return true;
     case PCFX_PORT_KING_DATA:
     case PCFX_PORT_KING_DATA + 2U:
+        keep_king_register(machine, address != PCFX_PORT_KING_DATA, value);
         return king_write_is_inert(machine->king_select,
                                    address != PCFX_PORT_KING_DATA, value);
     default:
