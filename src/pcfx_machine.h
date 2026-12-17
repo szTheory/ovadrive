@@ -99,14 +99,6 @@ struct pcfx_machine {
     /* Built-in port latches, used only while io_context is NULL. */
     uint8_t king_select;
     uint8_t vdc_select[2];
-    /* KING registers the guest can read back: KRAM read and write address,
-     * page setting, background mode (16 bits) and microprogram control (1
-     * bit). Nothing else uses them yet. */
-    uint32_t king_read_address;
-    uint32_t king_write_address;
-    uint32_t king_page_setting;
-    uint32_t king_background_mode;
-    uint32_t king_program_control;
     /* Video encoder register select, returned by the status read. */
     uint8_t video_select;
     struct pcfx_video_raster video_raster;

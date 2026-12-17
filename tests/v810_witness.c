@@ -983,7 +983,7 @@ static void test_king_data(void)
     report_test("every other KING register and enabling value stops",
                 refused);
 
-    /* Register 0x12 is latch-only, so only the port or direction differs. */
+    /* Register 0x0C is latch-only, so only the port or direction differs. */
     passed = true;
     for (size_t index = 0U; index < 4U; ++index) {
         static const struct {
@@ -995,7 +995,7 @@ static void test_king_data(void)
         };
         begin(0U, 0U);
         passed = passed &&
-                 port_step(0xf441U, 0x600U, 0x12U) == PCFX_STEP_OK &&
+                 port_step(0xf441U, 0x600U, 0x0cU) == PCFX_STEP_OK &&
                  port_step(stops[index].first, stops[index].port, 0U) ==
                      PCFX_STEP_STOPPED &&
                  machine->stop.cause == PCFX_FAULT_UNMAPPED_IO &&
@@ -1027,75 +1027,6 @@ static void test_king_subchannel(void)
         }
     }
     report_test("sub-channel start and interrupt bits stop", passed);
-}
-
-static bool king_reads(unsigned select, uint32_t port, uint32_t expected)
-{
-    return port_step(0xf441U, 0x600U, select) == PCFX_STEP_OK &&
-           port_step(0xe441U, port, 0x5a5aU) == PCFX_STEP_OK &&
-           machine->gpr[2] == expected;
-}
-
-static void test_king_read_back(void)
-{
-    static const struct {
-        unsigned select;
-        uint32_t low;
-        uint32_t high;
-    } kept[] = {
-        {0x0cU, 0xffffU, 0xffffU},
-        {0x0dU, 0xffffU, 0xffffU},
-        {0x0fU, 0xffffU, 0xffffU}, /* either port reads the low half */
-        {0x10U, 0xffffU, 0U},      /* 16 bits */
-        {0x15U, 1U, 1U}            /* one bit, either port */
-    };
-    static struct pcfx_machine other;
-    bool passed = true;
-    bool zero = true;
-
-    for (size_t index = 0U; index < 5U; ++index) {
-        unsigned select = kept[index].select;
-        begin(0U, 0U);
-        zero = zero && king_reads(select, 0x604U, 0U) &&
-               king_reads(select, 0x606U, 0U);
-        passed = passed &&
-                 port_step(0xfc41U, 0x604U, 0xffffffffU) == PCFX_STEP_OK &&
-                 king_reads(select, 0x604U,
-                            select == 0x0fU || select == 0x15U
-                                ? kept[index].high
-                                : kept[index].low) &&
-                 king_reads(select, 0x606U, kept[index].high);
-    }
-    report_test("kept KING registers read zero after reset", zero);
-    report_test("kept KING registers read back", passed);
-
-    begin(0U, 0U);
-    passed = port_step(0xf441U, 0x600U, 0x0dU) == PCFX_STEP_OK &&
-             port_step(0xf441U, 0x606U, 0x1234U) == PCFX_STEP_OK &&
-             king_reads(0x0dU, 0x604U, 0U) &&
-             king_reads(0x0dU, 0x606U, 0x1234U) &&
-             king_reads(0x0cU, 0x606U, 0U);
-    report_test("one half of a kept KING register is replaced alone", passed);
-
-    if (!pcfx_machine_reset(&other, rom, PCFX_ROM_SIZE)) {
-        abort();
-    }
-    passed = other.king_write_address == 0U;
-    begin(0U, 0U);
-    report_test("kept KING registers are per instance and reset to zero",
-                passed && king_reads(0x0dU, 0x606U, 0U));
-
-    passed = true;
-    for (size_t index = 0U; index < 4U; ++index) {
-        static const unsigned refused[] = {0x09U, 0x0bU, 0x0eU, 0x16U};
-        begin(0U, 0U);
-        passed = passed &&
-                 port_step(0xf441U, 0x600U, refused[index]) == PCFX_STEP_OK &&
-                 port_step(0xe441U, 0x604U, 0U) == PCFX_STEP_STOPPED &&
-                 machine->stop.cause == PCFX_FAULT_UNMAPPED_IO &&
-                 machine->stop.address == 0x604U;
-    }
-    report_test("neighbouring KING data reads stop", passed);
 }
 
 static void test_bus_reset_port(void)
@@ -1922,7 +1853,6 @@ int main(int argc, char **argv)
     test_king_select();
     test_king_data();
     test_king_subchannel();
-    test_king_read_back();
     test_bus_reset_port();
     test_backup_control_port();
     test_backup_blank();
