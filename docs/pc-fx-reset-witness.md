@@ -79,8 +79,8 @@ attached; with one attached, the callbacks alone decide.
 | even ports `0x200` to `0x216` | writes | RAINBOW decoder settings, discarded; reads stop |
 | port `0x300` | writes, halfword reads | write: the selected encoder register, low 5 bits kept, 0 at reset; read: video encoder status from the [machine clock](#machine-clock-and-video-status), with the selected encoder register in bits 0 to 4; byte reads stop |
 | port `0x304` | writes | video encoder data for the selected register: `0x00` sets picture mode bits 0 and 1; `0x01`, `0x02` and `0x04` to `0x15` are display settings, discarded; every other register and all reads stop |
-| ports `0x400`, `0x500` | writes, byte and halfword reads | write: register select of the two video display controllers, low 5 bits kept, 0 at reset; read: the [vertical blank](#vertical-blank-interrupt) status in bit 5, cleared by the read; every other status bit is 0, since its enable, transfer or VRAM read stops |
-| ports `0x404`, `0x504` | writes | video display controller data: discarded for registers that only keep a value (`0x00`, VRAM data `0x02`, `0x06` to `0x0E`, `0x10`, `0x11`), for `0x05` with the collision, overflow and raster enables clear (bit 3 enables the [vertical blank interrupt](#vertical-blank-interrupt)) and for `0x0F` with interrupt enables and repeat clear; every other register and all reads stop |
+| ports `0x400`, `0x500` | writes, byte and halfword reads | write: register select of the two video display controllers, low 5 bits kept, 0 at reset; read: the [vertical blank](#vertical-blank-interrupt) status in bit 5 and the [sprite table](#video-memory-and-transfers) status in bit 3, both cleared by the read; every other status bit is 0, since its enable or video memory read stops |
+| ports `0x404`, `0x504` | writes | video display controller data: `0x00` and `0x02` write [video memory](#video-memory-and-transfers); `0x05` is kept with the collision, overflow and raster enables clear; `0x0C` and `0x0D` time the [vertical blank](#vertical-blank-interrupt); `0x0F` and `0x13` drive the [sprite table transfer](#video-memory-and-transfers); `0x06` to `0x0B`, `0x0E`, `0x10` and `0x11` are accepted and discarded; a byte write sets the whole register to the byte; every other register and all reads stop |
 | port `0x600` | writes, halfword reads | write: KING register select, low 7 bits kept, 0 at reset; read: the selected number with no interrupt pending, since every enable, transfer and disc stops; taken from pinned emulator behavior; byte reads stop |
 | ports `0x604`, `0x606` | writes | KING data, low and high half: accepted for registers that only keep a value (`0x09`, `0x0A`, `0x0C`, `0x0D`, `0x0F`, `0x10`, `0x12` to `0x16`, `0x20` to `0x25`, `0x28` to `0x3D`, `0x41` to `0x44`, `0x58` to `0x5A`, `0x5C` to `0x5E`, `0x61`), `0x00` to `0x03` drive the [empty CD drive](#empty-cd-drive), for `0x08` when bits 0 and 1 of the written half are clear, and for `0x0B`, `0x40` and `0x50` to `0x52` when the low half enables and starts nothing; every other register stops |
 | ports `0x604`, `0x606` | reads | KING sub-channel data, register `0x08`: 0, since no medium delivers any and enabling its capture stops; taken from pinned emulator behavior; the drive and kept registers are below; every other register and all other reads stop |
@@ -234,7 +234,8 @@ the level times 16. Flags do not change.
 `HALT` waits for an accepted interrupt, and `EIPC` then holds the address after
 it. If no pending source would be accepted and neither the timer, a running pad
 scan nor an enabled vertical blank can raise one that would, the next step stops the guest with
-`halt-no-wake` instead of waiting.
+`halt-no-wake` instead of waiting. A pending
+[transfer](#video-memory-and-transfers) that will interrupt also counts.
 
 Three simplifications:
 
@@ -261,13 +262,34 @@ sync width in bits 0 to 4 and a display start in bits 8 to 15; register `0x0D`
 holds the display height in bits 0 to 8. The blank begins on raster line width
 plus start plus height plus 4. If that is past the last line but width plus
 start plus 2 is not, it begins at line 0; otherwise the window never opens and
-there is no interrupt. A byte write replaces the low half of these registers and
-of the control register.
+there is no interrupt.
 
 Approximations: the event is at the start of the line, not at a dot inside it;
 the registers are used as they stand when the line begins, not latched at sync;
 and a display window short enough to open twice in one frame raises once. No
-pixel, sprite or memory transfer is modeled.
+pixel or sprite is drawn.
+
+### Video memory and transfers
+
+Each video display controller has 65536 halfwords of video memory, zeroed at
+reset. This follows the pinned emulator's behavior; it is not hardware
+evidence. Register `0x00` is the write address. A write of register `0x02`
+stores the halfword there and then adds 1, 32, 64 or 128, chosen by bits 11 to
+12 of the control register, with 16-bit wrap. No guest read of video memory is
+modeled.
+
+Writing register `0x13` keeps a source address and requests a sprite table
+transfer. It starts at the next vertical blank line, copies up to 256 halfwords
+from the source into the controller's own table, never past `0xFFFF`, and lasts
+1024 video clocks. A video clock is 4 master clock ticks, or 3 when picture mode
+bit 3 is set as the transfer starts (an Ovadrive choice). Bit 4 of the transfer
+control register `0x0F` repeats the transfer every frame. When it ends with bit
+0 of `0x0F` set, status bit 3 is set and the controller's interrupt line stays
+up until the status is read.
+
+A halted guest that waits for a transfer is moved to each vertical blank and
+transfer end in turn, and stays halted until one raises an accepted
+interrupt.
 
 ### Pad scan
 

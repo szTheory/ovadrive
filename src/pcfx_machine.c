@@ -773,10 +773,9 @@ static bool write_system_port(struct pcfx_machine *machine,
     }
 }
 
-/* Ports read while no device callbacks are attached. The only video controller
- * status bit that can be set is vertical blank, with its enable on; the others
- * need an enable, a transfer or a VRAM read that stops the guest. A read clears
- * it and releases the controller's interrupt line. The encoder status carries the
+/* Ports read while no device callbacks are attached. A video controller status
+ * read clears its latched events and releases its interrupt line. The encoder
+ * status carries the
  * selected register in its low bits; forming it moves the raster up to the
  * current clock. KING sub-channel data is constantly zero: no medium delivers
  * any, and enabling its capture stays refused. Every KING interrupt source
@@ -963,8 +962,7 @@ static bool write_builtin_port(struct pcfx_machine *machine,
     case PCFX_PORT_VDC_A + 4U:
     case PCFX_PORT_VDC_B + 4U:
         return pcfx_video_write_vdc(machine,
-                                    address == PCFX_PORT_VDC_B + 4U, width,
-                                    value);
+                                    address == PCFX_PORT_VDC_B + 4U, value);
     case PCFX_PORT_KING_SELECT:
         machine->king_select = (uint8_t)(value & UINT32_C(0x7f));
         return true;
@@ -1377,6 +1375,10 @@ enum pcfx_step_result pcfx_machine_step(struct pcfx_machine *machine)
         advance_timer(machine);
         pcfx_video_advance(machine, machine->clock);
         advance_pads(machine);
+        /* An event can only start work that interrupts later: stay halted. */
+        if (irq_accepted_level(machine) == 0U) {
+            return PCFX_STEP_OK;
+        }
     }
     {
         unsigned level = irq_accepted_level(machine);

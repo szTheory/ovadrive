@@ -2010,12 +2010,11 @@ static void test_vdc_data(void)
         uint32_t select_port = 0x400U + chip * 0x100U;
         uint32_t data_port = select_port + 4U;
         for (unsigned select = 0U; select < 32U; ++select) {
-            /* 00 02 05-11: address, VRAM data, control, scroll, timing and
-             * DMA address. */
-            bool latch = select == 0U || select == 2U || (select >= 5U && select <= 0x11U);
-            uint32_t enabling = select == 0x05U ? 0x07U
-                                : select == 0x0fU ? 0x13U
-                                                  : 0U;
+            /* 00 02 05-11 13: address, video memory data, control, scroll,
+             * timing, transfer control and addresses. */
+            bool latch = select == 0U || select == 2U ||
+                         (select >= 5U && select <= 0x11U) || select == 0x13U;
+            uint32_t enabling = select == 0x05U ? 0x07U : 0U;
             begin(0U, 0U);
             passed = stores(0xf441U, select_port, select) && passed;
             if (latch) {
@@ -2065,12 +2064,11 @@ static void test_vdc_data(void)
     report_test("video data neighbours and reads still stop", passed);
 }
 
-/* With the vertical blank enable clear and no other enable, transfer or VRAM
- * access accepted, a video controller status read is zero. */
+/* With every enable clear and no transfer or VRAM access, a video controller status read is zero. */
 static void test_vdc_status(void)
 {
     static const uint16_t reads[2] = {0xe041U, 0xe441U};
-    static const uint16_t enables[2][2] = {{0x05U, 0x04U}, {0x0fU, 0x01U}};
+    static const uint16_t enables[2][2] = {{0x05U, 0x04U}, {0x05U, 0x01U}};
     bool passed = true;
     bool refused = true;
 
@@ -2694,6 +2692,188 @@ static bool vdc_status_at(unsigned chip, uint64_t clock, uint32_t expected)
 
 #define LINE_AT(line) ((uint64_t)(line) * PCFX_LINE_CLOCKS)
 
+/* Writes consecutive halfwords to video memory from an address. */
+static bool vdc_store(unsigned chip, uint32_t address,
+                      const uint16_t *words, size_t count)
+{
+    bool stored = vdc_set(chip, 0x00U, address);
+    for (size_t index = 0U; index < count; ++index) {
+        stored = vdc_set(chip, 0x02U, words[index]) && stored;
+    }
+    return stored;
+}
+
+/* Blank on line 110, with the sprite table done enable in transfer control
+ * (bit 0) and a transfer requested from the source. */
+static bool vdc_request_table(unsigned chip, uint32_t transfer,
+                              uint32_t source)
+{
+    return vdc_program(chip, 0U) && vdc_set(chip, 0x0fU, transfer) &&
+           vdc_set(chip, 0x13U, source);
+}
+
+static void test_vdc_sprite_transfer(void)
+{
+    static const uint16_t bits[2] = {0x08U, 0x02U};
+    static const uint16_t words[3] = {0x1111U, 0x2222U, 0x3333U};
+    static const uint16_t changed[1] = {0x4444U};
+    static struct pcfx_machine other;
+    bool passed = true;
+    bool timed = true;
+    bool silent = true;
+    bool repeated = true;
+    bool clipped = true;
+
+    for (unsigned chip = 0U; chip < 2U; ++chip) {
+        uint32_t port = 0x400U + chip * 0x100U;
+        begin(0U, 0U);
+        passed = passed && vdc_store(chip, 0x1000U, words, 3U) &&
+                 machine->video_memory[chip][0x1002U] == 0x3333U &&
+                 machine->video_memory[chip ^ 1U][0x1002U] == 0U &&
+                 vdc_request_table(chip, 1U, 0x1000U) &&
+                 vdc_status_at(chip, LINE_AT(110) - 3U, 0U) &&
+                 machine->sprite_table[chip][0] == 0U &&
+                 vdc_status_at(chip, LINE_AT(110), 0U) &&
+                 machine->sprite_table[chip][0] == 0x1111U &&
+                 machine->sprite_table[chip][2] == 0x3333U &&
+                 machine->sprite_table[chip ^ 1U][0] == 0U;
+
+        for (unsigned fast = 0U; fast < 2U; ++fast) {
+            uint64_t done = LINE_AT(110) + (fast != 0U ? 3072U : 4096U);
+            begin(0U, 0U);
+            if (fast != 0U) {
+                timed = timed && port_write(0x300U, 0U) &&
+                        port_write(0x304U, 0x08U);
+            }
+            timed = timed && vdc_request_table(chip, 1U, 0x1000U) &&
+                    vdc_status_at(chip, done - 1U, 0U) &&
+                    vdc_status_at(chip, done, 0x08U) &&
+                    port_reads(port, 0U);
+        }
+
+        /* Enable clear: the transfer runs, with no status or interrupt, and
+         * HALT has nothing to wait for. */
+        begin(0U, 0U);
+        silent = silent && vdc_store(chip, 0x1000U, words, 3U) &&
+                 vdc_request_table(chip, 0U, 0x1000U) &&
+                 vdc_status_at(chip, LINE_AT(200), 0U) &&
+                 port_reads(0xe00U, 0U) &&
+                 machine->sprite_table[chip][1] == 0x2222U;
+        begin(0U, 0U);
+        silent = silent && vdc_request_table(chip, 0U, 0x1000U);
+        machine->irq_mask = (uint16_t)(0x7fU & ~(uint32_t)bits[chip]);
+        machine->system_register[5] = 0U;
+        put_halfword(PCFX_RESET_PC, 0x6800U); /* HALT */
+        machine->pc = PCFX_RESET_PC;
+        silent = silent && pcfx_machine_step(machine) == PCFX_STEP_OK &&
+                 pcfx_machine_step(machine) == PCFX_STEP_STOPPED &&
+                 machine->stop.cause == PCFX_FAULT_HALT_WITHOUT_WAKE;
+
+        for (uint32_t repeat = 0U; repeat < 2U; ++repeat) {
+            begin(0U, 0U);
+            repeated = repeated && vdc_store(chip, 0x1000U, words, 1U) &&
+                       vdc_request_table(chip, repeat != 0U ? 0x11U : 0x01U,
+                                         0x1000U) &&
+                       vdc_status_at(chip, LINE_AT(120), 0x08U) &&
+                       vdc_store(chip, 0x1000U, changed, 1U) &&
+                       vdc_status_at(chip, LINE_AT(263 + 120),
+                                     repeat != 0U ? 0x08U : 0U) &&
+                       machine->sprite_table[chip][0] ==
+                           (repeat != 0U ? 0x4444U : 0x1111U);
+        }
+
+        /* A source near the end copies nothing wrapped. */
+        begin(0U, 0U);
+        clipped = clipped && vdc_store(chip, 0xffffU, words, 1U) &&
+                  vdc_store(chip, 0x0000U, changed, 1U) &&
+                  vdc_request_table(chip, 1U, 0xff80U) &&
+                  vdc_status_at(chip, LINE_AT(120), 0x08U) &&
+                  machine->sprite_table[chip][127] == 0x1111U &&
+                  machine->sprite_table[chip][128] == 0U;
+    }
+    report_test("video data writes are kept and a sprite table transfer "
+                "starts at the vertical blank", passed);
+    report_test("a sprite table transfer lasts 1024 video clocks", timed);
+    report_test("with its enable clear a transfer raises nothing", silent);
+    report_test("the repeat bit transfers again each frame", repeated);
+    report_test("a sprite table transfer does not wrap its source", clipped);
+
+    /* The write address steps by the control register's increment. */
+    begin(0U, 0U);
+    passed = vdc_set(0U, 0x05U, 0x1800U) && vdc_store(0U, 0xffc0U, words, 2U) &&
+             machine->video_memory[0][0xffc0U] == 0x1111U &&
+             machine->video_memory[0][0x0040U] == 0x2222U &&
+             vdc_set(0U, 0x05U, 0x0800U) && vdc_store(0U, 0x20U, words, 2U) &&
+             machine->video_memory[0][0x40U] == 0x2222U;
+    report_test("the write address steps and wraps at 16 bits", passed);
+
+    /* HALT: the blank line starts the transfer and raises nothing, so the CPU
+     * stays halted; the transfer's end interrupts. */
+    passed = true;
+    for (unsigned chip = 0U; chip < 2U; ++chip) {
+        uint32_t port = 0x400U + chip * 0x100U;
+        put_halfword(0xfffffeb0U, 0xe441U); /* IN.H r2, [r1] */
+        put_halfword(0xfffffeb2U, 0U);
+        begin(0U, 0U);
+        passed = passed && port_write(0xe40U, 0x7fU) &&
+                 port_write(0xe80U, 3U << (chip == 0U ? 9U : 3U)) &&
+                 port_write(0xe40U, 0x7fU & ~(uint32_t)bits[chip]) &&
+                 vdc_store(chip, 0x1000U, words, 3U) &&
+                 vdc_request_table(chip, 1U, 0x1000U);
+        machine->system_register[5] = 0U;
+        put_halfword(PCFX_RESET_PC, 0x6800U); /* HALT */
+        machine->pc = PCFX_RESET_PC;
+        passed = passed && pcfx_machine_step(machine) == PCFX_STEP_OK &&
+                 pcfx_machine_step(machine) == PCFX_STEP_OK &&
+                 machine->halted && machine->clock == LINE_AT(110) &&
+                 machine->pc == PCFX_RESET_PC + 2U &&
+                 pcfx_machine_step(machine) == PCFX_STEP_OK &&
+                 !machine->halted && machine->clock == LINE_AT(110) + 4096U &&
+                 machine->pc == 0xfffffeb0U;
+        machine->gpr[1] = port;
+        passed = passed && pcfx_machine_step(machine) == PCFX_STEP_OK &&
+                 machine->gpr[2] == 0x08U;
+        machine->system_register[5] = 0U;
+        passed = passed && port_reads(port, 0U) && port_reads(0xe00U, 0U);
+    }
+    report_test("HALT waits through the blank for the transfer interrupt",
+                passed);
+
+    begin(0U, 0U);
+    passed = vdc_store(0U, 0x1000U, words, 3U) &&
+             vdc_request_table(0U, 1U, 0x1000U) &&
+             vdc_status_at(0U, LINE_AT(120), 0x08U);
+    if (!pcfx_machine_reset(&other, rom, PCFX_ROM_SIZE)) {
+        abort();
+    }
+    passed = passed && other.video_memory[0][0x1000U] == 0U &&
+             other.sprite_table[0][0] == 0U;
+    begin(0U, 0U);
+    report_test("video memory and transfer state are per instance and reset "
+                "to zero",
+                passed && machine->video_memory[0][0x1000U] == 0U &&
+                    machine->sprite_table[0][0] == 0U &&
+                    machine->vdc[0].write_address == 0U &&
+                    machine->vdc[0].transfer_control == 0U &&
+                    !machine->vdc[0].table_requested &&
+                    !machine->vdc[0].table_running);
+
+    passed = true;
+    for (uint32_t bit = 1U; bit <= 4U; bit <<= 1) {
+        begin(0U, 0U);
+        passed = passed && port_write(0x400U, 0x05U) &&
+                 port_step(0xf441U, 0x404U, bit) == PCFX_STEP_STOPPED;
+    }
+    for (uint32_t select = 0x01U; select <= 0x14U; select += 0x13U) {
+        begin(0U, 0U);
+        passed = passed && port_write(0x400U, select) &&
+                 port_step(0xf441U, 0x404U, 0U) == PCFX_STEP_STOPPED;
+    }
+    report_test("other interrupt enables, the read address and undefined "
+                "registers still stop",
+                passed && port_stops(0xe441U, 0x404U, 0x404U));
+}
+
 static void test_vertical_blank(void)
 {
     static const uint16_t bits[2] = {0x08U, 0x02U};
@@ -2750,9 +2930,8 @@ static void test_vertical_blank(void)
     begin(0U, 0U);
     passed = port_write(0x400U, 0x0cU) && port_write(0x404U, 0x0500U) &&
              port_step(0xf041U, 0x404U, 0xffffff02U) == PCFX_STEP_OK &&
-             machine->vdc[0].vertical_sync == 0x0502U;
-    report_test("a byte write replaces the low half of a kept register",
-                passed);
+             machine->vdc[0].vertical_sync == 0x0002U;
+    report_test("a byte write sets the whole register to the byte", passed);
 
     if (!pcfx_machine_reset(&other, rom, PCFX_ROM_SIZE)) {
         abort();
@@ -3247,6 +3426,7 @@ int main(int argc, char **argv)
     test_interrupt_gates();
     test_interrupt_replay();
     test_halt();
+    test_vdc_sprite_transfer();
     test_vertical_blank();
     test_idle_pad_ports();
     test_pad_scan();
