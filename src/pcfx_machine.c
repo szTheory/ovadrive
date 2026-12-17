@@ -692,6 +692,12 @@ static enum pcfx_step_result stop_at(struct pcfx_machine *machine,
         machine->stop.pc = pc;
         machine->stop.has_address = has_address;
         machine->stop.address = address;
+        if (cause == PCFX_FAULT_UNMAPPED_IO && machine->io_context == NULL &&
+            (address == PCFX_PORT_KING_DATA ||
+             address == PCFX_PORT_KING_DATA + 2U)) {
+            machine->stop.has_king_register = true;
+            machine->stop.king_register = machine->king_select;
+        }
     }
     return PCFX_STEP_STOPPED;
 }

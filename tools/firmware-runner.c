@@ -281,9 +281,13 @@ static int run_machine(struct pcfx_machine *machine, const uint8_t *bytes,
             if (stop->cause != PCFX_FAULT_UNALIGNED_FETCH &&
                 stop->cause != PCFX_FAULT_UNMAPPED_FETCH) {
                 printf("outcome=guest-stop fault=%s pc=0x%08" PRIx32
-                       " address=0x%08" PRIx32 " opcode=0x%02x attempts=%" PRIu32 "\n",
+                       " address=0x%08" PRIx32 " opcode=0x%02x",
                        fault_name(stop->cause), stop->pc, stop->address,
-                       (unsigned)stop->opcode, attempts);
+                       (unsigned)stop->opcode);
+                if (stop->has_king_register) {
+                    printf(" register=0x%02x", (unsigned)stop->king_register);
+                }
+                printf(" attempts=%" PRIu32 "\n", attempts);
             } else if (stop->has_address) {
                 printf("outcome=guest-stop fault=%s pc=0x%08" PRIx32
                        " address=0x%08" PRIx32 " attempts=%" PRIu32 "\n",

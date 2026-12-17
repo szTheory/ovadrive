@@ -75,6 +75,10 @@ struct pcfx_stop {
     bool has_address;
     uint32_t address;
     uint8_t opcode; /* Set for every stop after a successful fetch. */
+    /* The selected KING register, set only for an access the built-in KING
+     * data port refused. No other guest value is recorded. */
+    bool has_king_register;
+    uint8_t king_register;
 };
 
 /* Internal per-instance state. ROM bytes are borrowed and immutable. */

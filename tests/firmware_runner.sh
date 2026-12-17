@@ -10,6 +10,8 @@ window=$6
 backup=$7
 raster=$8
 select=$9
+king=${10}
+other_stop=${11}
 fixture="$scratch/authored image"
 wrong="$scratch/modified image"
 short="$scratch/short image"
@@ -21,6 +23,8 @@ window_fixture="$scratch/ignored window image"
 backup_fixture="$scratch/blank backup memory image"
 raster_fixture="$scratch/raster poll image"
 select_fixture="$scratch/encoder select image"
+king_fixture="$scratch/refused KING write image"
+other_stop_fixture="$scratch/other refused port image"
 
 # Reset starts with MOVEA 0, r0, r3 and JR -0xf4. The handler executes
 # MOVEA 0x1234, r0, r1 and ST.W r1, 0x40[r0].
@@ -93,6 +97,22 @@ printf '\140\240\000\000\377\253\014\377' |
     dd of="$select_fixture" bs=1 seek=1048560 conv=notrunc 2>/dev/null
 printf '\040\240\005\000\040\364\000\003\140\344\000\003\143\264\037\000\140\334\100\000' |
     dd of="$select_fixture" bs=1 seek=1048320 conv=notrunc 2>/dev/null
+
+# Reset is the same MOVEA and JR pair again. The handler selects KING register
+# 0x51 (MOVEA, OUT.H to port 0x600) and writes 2, an interrupt enable bit, to
+# the data port 0x604, which is refused.
+dd if=/dev/zero of="$king_fixture" bs=1048576 count=1 2>/dev/null
+printf '\140\240\000\000\377\253\014\377' |
+    dd of="$king_fixture" bs=1 seek=1048560 conv=notrunc 2>/dev/null
+printf '\040\240\121\000\040\364\000\006\100\240\002\000\100\364\004\006' |
+    dd of="$king_fixture" bs=1 seek=1048320 conv=notrunc 2>/dev/null
+
+# The same selection, then IN.H from port 0xE00, which is not the KING.
+dd if=/dev/zero of="$other_stop_fixture" bs=1048576 count=1 2>/dev/null
+printf '\140\240\000\000\377\253\014\377' |
+    dd of="$other_stop_fixture" bs=1 seek=1048560 conv=notrunc 2>/dev/null
+printf '\040\240\121\000\040\364\000\006\100\344\000\016' |
+    dd of="$other_stop_fixture" bs=1 seek=1048320 conv=notrunc 2>/dev/null
 
 check() {
     want_status=$1
@@ -183,5 +203,10 @@ check 0 'outcome=reached pc=0xffffff14 stepped-pc=0xffffff10 ram-address=0x00000
     "$select" --run "$select_fixture" 7 5000 0xffffff14 0x40 5
 check 2 'outcome=wrong-result pc=0xffffff14 stepped-pc=0xffffff10 ram-address=0x00000040 word=0x00000005 attempts=7' \
     "$select" --run "$select_fixture" 7 5000 0xffffff14 0x40 0
+
+check 3 'outcome=guest-stop fault=unmapped-io pc=0xffffff0c address=0x00000604 opcode=0x3d register=0x51 attempts=6' \
+    "$king" --run "$king_fixture" 16 5000 0xffffff20 0x40 0
+check 3 'outcome=guest-stop fault=unmapped-io pc=0xffffff08 address=0x00000e00 opcode=0x39 attempts=5' \
+    "$other_stop" --run "$other_stop_fixture" 16 5000 0xffffff20 0x40 0
 
 printf '%s\n' '# firmware admission and bounded cold-reset replay passed'

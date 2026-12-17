@@ -1176,6 +1176,76 @@ static void test_king_read_back(void)
     report_test("neighbouring KING data reads stop", passed);
 }
 
+/* A refused access at the built-in KING data port names the selected register.
+ * No other stop does. */
+static void test_king_register_report(void)
+{
+    /* A write of 2 to the high half of 0x51 is accepted, so the refused high
+     * half write uses the sub-channel control, which takes enables in either. */
+    static const struct {
+        uint16_t first;
+        uint32_t port;
+        uint8_t select;
+    } named[] = {
+        {0xf441U, 0x604U, 0x51U}, {0xe441U, 0x604U, 0x51U},
+        {0xf441U, 0x606U, 0x08U}, {0xe441U, 0x606U, 0x51U}
+    };
+    static const struct {
+        uint16_t first;
+        uint32_t address;
+        enum pcfx_fault_cause cause;
+    } unnamed[] = {
+        {0xe441U, 0xe00U, PCFX_FAULT_UNMAPPED_IO},
+        {0xc441U, 0x01000000U, PCFX_FAULT_UNMAPPED_LOAD},
+        {0x6c00U, 0x604U, PCFX_FAULT_UNSUPPORTED_OPCODE}
+    };
+    bool passed = true;
+
+    for (size_t index = 0U; index < 4U; ++index) {
+        begin(0U, 0U);
+        passed = passed &&
+                 port_step(0xf441U, 0x600U, named[index].select) ==
+                     PCFX_STEP_OK &&
+                 port_step(named[index].first, named[index].port, 2U) ==
+                     PCFX_STEP_STOPPED &&
+                 machine->stop.has_king_register &&
+                 machine->stop.king_register == named[index].select;
+    }
+    report_test("a refused KING data access names the register", passed);
+
+    passed = port_step(0xf441U, 0x600U, 0x13U) == PCFX_STEP_STOPPED &&
+             port_step(0xe441U, 0xe00U, 0U) == PCFX_STEP_STOPPED &&
+             machine->stop.has_king_register &&
+             machine->stop.king_register == 0x51U &&
+             machine->stop.address == 0x606U;
+    report_test("a later step keeps the first named register", passed);
+
+    begin(0U, 0U);
+    report_test("reset clears the named register",
+                !machine->stop.has_king_register &&
+                    machine->stop.king_register == 0U);
+
+    passed = true;
+    for (size_t index = 0U; index < 3U; ++index) {
+        begin(0U, 0U);
+        passed = passed &&
+                 port_step(0xf441U, 0x600U, 0x51U) == PCFX_STEP_OK &&
+                 port_step(unnamed[index].first, unnamed[index].address, 0U) ==
+                     PCFX_STEP_STOPPED &&
+                 machine->stop.cause == unnamed[index].cause &&
+                 !machine->stop.has_king_register;
+    }
+    report_test("other stops name no KING register", passed);
+
+    begin(0U, 0U);
+    attach_ports(1U);
+    machine->king_select = 0x51U;
+    report_test("a device refusal names no KING register",
+                port_step(0xf441U, 0x604U, 0U) == PCFX_STEP_STOPPED &&
+                    machine->stop.cause == PCFX_FAULT_UNMAPPED_IO &&
+                    !machine->stop.has_king_register);
+}
+
 static void test_bus_reset_port(void)
 {
     begin(0U, 0U);
@@ -2003,6 +2073,7 @@ int main(int argc, char **argv)
     test_king_subchannel_read();
     test_king_status();
     test_king_read_back();
+    test_king_register_report();
     test_bus_reset_port();
     test_backup_control_port();
     test_backup_blank();

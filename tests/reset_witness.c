@@ -239,7 +239,9 @@ static bool same_stop(const struct pcfx_stop *left,
 {
     return left->cause == right->cause && left->pc == right->pc &&
            left->has_address == right->has_address &&
-           (!left->has_address || left->address == right->address);
+           (!left->has_address || left->address == right->address) &&
+           left->has_king_register == right->has_king_register &&
+           left->king_register == right->king_register;
 }
 
 static bool stop_is_stable(struct pcfx_machine *machine)

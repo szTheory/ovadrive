@@ -49,7 +49,9 @@ A guest stop records the first cause and changes no PC, register, flag or RAM:
 [reference-behavior regions and ports](#reference-behavior-regions-and-ports)
 takes data stores), `unmapped-io` (a port with no
 callback and no built-in row, or a callback that refuses) and `zero-divide`. Causes raised after the instruction
-was fetched also record its opcode number. One effect can remain: if a device
+was fetched also record its opcode number. An access refused at the built-in
+KING data port also records the selected KING register number, and no other
+guest value. One effect can remain: if a device
 refuses the second half of `OUT.W`, the first halfword write stays in the
 device.
 
