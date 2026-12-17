@@ -332,41 +332,6 @@ uint16_t pcfx_video_status(struct pcfx_video_raster *raster, uint64_t clock)
     return status;
 }
 
-/* Replaces one half of a KING register, keeping the masked bits. */
-static uint32_t king_half(uint32_t current,
-                          bool high,
-                          uint32_t value,
-                          uint32_t mask)
-{
-    unsigned shift = high ? 16U : 0U;
-    return ((current & ~(UINT32_C(0xffff) << shift)) | (value << shift)) &
-           mask;
-}
-
-/* KING data reads of the DMA registers. The interrupt status is always clear,
- * since starting a transfer stops the guest. */
-static bool read_king_register(const struct pcfx_machine *machine,
-                               bool high,
-                               uint32_t *value)
-{
-    uint32_t whole;
-    switch (machine->king_select) {
-    case 0x09U:
-        whole = machine->king_dma_address;
-        break;
-    case 0x0aU:
-        whole = machine->king_dma_size;
-        break;
-    case 0x0bU:
-        whole = 0U;
-        break;
-    default:
-        return false;
-    }
-    *value = (whole >> (high ? 16U : 0U)) & UINT32_C(0xffff);
-    return true;
-}
-
 /* Ports read while no device callbacks are attached. Video controller status
  * bits need an interrupt enable, a transfer or a VRAM access, and all of those
  * stop the guest, so the status is zero. The encoder status carries the
@@ -401,13 +366,11 @@ static bool read_builtin_port(struct pcfx_machine *machine,
         return true;
     case PCFX_PORT_KING_DATA:
     case PCFX_PORT_KING_DATA + 2U:
-        if (machine->king_select == 0x08U) {
-            *value = 0U;
-            return true;
+        if (machine->king_select != 0x08U) {
+            return false;
         }
-        return width == 2U &&
-               read_king_register(machine, address != PCFX_PORT_KING_DATA,
-                                  value);
+        *value = 0U;
+        return true;
     default:
         return false;
     }
@@ -448,6 +411,8 @@ static bool king_write_is_inert(unsigned select, bool high, uint32_t value)
     switch (select) {
     case 0x08U: /* sub-channel start and interrupt, in either half */
         return (value & UINT32_C(3)) == 0U;
+    case 0x09U: case 0x0aU: /* DMA address and size */
+        return true;
     case 0x0bU: /* DMA start and interrupt enable */
         return high || (value & UINT32_C(3)) == 0U;
     case 0x0cU: case 0x0dU: /* KRAM read and write address */
@@ -547,20 +512,6 @@ static bool write_builtin_port(struct pcfx_machine *machine,
         return true;
     case PCFX_PORT_KING_DATA:
     case PCFX_PORT_KING_DATA + 2U:
-        if (machine->king_select == 0x09U) {
-            machine->king_dma_address =
-                king_half(machine->king_dma_address,
-                          address != PCFX_PORT_KING_DATA, value,
-                          UINT32_C(0x3ffff));
-            return true;
-        }
-        if (machine->king_select == 0x0aU) {
-            machine->king_dma_size =
-                king_half(machine->king_dma_size,
-                          address != PCFX_PORT_KING_DATA, value,
-                          UINT32_C(0x3fffe));
-            return true;
-        }
         return king_write_is_inert(machine->king_select,
                                    address != PCFX_PORT_KING_DATA, value);
     default:
