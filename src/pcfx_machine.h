@@ -40,7 +40,9 @@ enum pcfx_fault_cause {
     PCFX_FAULT_UNMAPPED_STORE,
     PCFX_FAULT_ZERO_DIVIDE,
     PCFX_FAULT_UNMAPPED_LOAD,
-    PCFX_FAULT_UNMAPPED_IO
+    PCFX_FAULT_UNMAPPED_IO,
+    /* HALT that nothing modeled can end. */
+    PCFX_FAULT_HALT_WITHOUT_WAKE
 };
 
 enum pcfx_step_result {
@@ -147,6 +149,8 @@ struct pcfx_machine {
      * two priority registers. */
     uint16_t irq_mask;
     uint16_t irq_priority[2];
+    /* Set by HALT until an interrupt is accepted. */
+    bool halted;
     /* Built-in port latches, used only while io_context is NULL. */
     uint8_t king_select;
     uint8_t vdc_select[2];
@@ -172,7 +176,8 @@ struct pcfx_machine {
     uint8_t backup_internal[PCFX_BACKUP_SIZE];
     uint8_t backup_external[PCFX_BACKUP_SIZE];
     /* Guest time since cold reset in console master clock ticks (nominally
-     * 21.47727 MHz). Only executed instructions advance it. */
+     * 21.47727 MHz). Executed instructions advance it, and a halted step
+     * moves it to the timer expiry that wakes the CPU. */
     uint64_t clock;
     bool stopped;
     struct pcfx_stop stop;

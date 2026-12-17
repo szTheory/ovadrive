@@ -348,7 +348,6 @@ static void test_excluded_opcodes(void)
         {"EI is unsupported", 0x5800U, 0x16U},
         {"DI is unsupported", 0x7800U, 0x1eU},
         {"TRAP is unsupported", 0x6000U, 0x18U},
-        {"HALT is unsupported", 0x6800U, 0x1aU},
         {"floating point is unsupported", 0xf800U, 0x3eU},
         {"CAXI is unsupported", 0xe800U, 0x3aU},
         {"bit strings are unsupported", 0x7c00U, 0x1fU}
@@ -2013,7 +2012,7 @@ static void test_halfword_sweep(void)
         unsigned opcode = (unsigned)(first >> 10);
         unsigned reg1 = (unsigned)(first & 31U);
         bool excluded = opcode == 0x16U || opcode == 0x18U ||
-                        opcode == 0x1aU || opcode == 0x1bU ||
+                        opcode == 0x1bU ||
                         opcode == 0x1eU || opcode == 0x1fU ||
                         opcode == 0x32U || opcode == 0x36U ||
                         opcode == 0x3aU || opcode == 0x3eU;
@@ -2027,6 +2026,7 @@ static void test_halfword_sweep(void)
                sizeof(system_registers));
         set_flags(0U);
         machine->stopped = false;
+        machine->halted = false;
         memset(&machine->stop, 0, sizeof(machine->stop));
         attach_ports(0U);
 
@@ -2071,6 +2071,7 @@ static void test_instruction_costs(void)
         {0x7440U, 0U, 0U, 0U, false, 1U},          /* STSR */
         {0xa800U, 0x0010U, 0U, 0U, false, 3U},     /* JR */
         {0xac00U, 0x0010U, 0U, 0U, false, 3U},     /* JAL */
+        {0x6800U, 0U, 0U, 0U, false, 1U},          /* HALT */
         {0x8404U, 0U, 0U, FLAG_Z, false, 3U},      /* BE taken */
         {0x8404U, 0U, 0U, 0U, false, 1U},          /* BE not taken */
         {0x8a04U, 0U, 0U, 0U, false, 3U},          /* BR */
@@ -2141,6 +2142,327 @@ static void test_interrupt_entry(void)
                 pcfx_machine_step(machine) == PCFX_STEP_OK &&
                     machine->pc == PCFX_RESET_PC + 2U &&
                     machine->system_register[0] == 0U);
+}
+
+/* Halfword port access on the current machine. */
+static bool port_write(uint32_t port, uint32_t value)
+{
+    return port_step(0xf441U, port, value) == PCFX_STEP_OK;
+}
+
+static bool port_reads(uint32_t port, uint32_t expected)
+{
+    return port_step(0xe441U, port, 0x5a5aU) == PCFX_STEP_OK &&
+           machine->gpr[2] == expected;
+}
+
+/* Programs the timer on a fresh machine, whose PSW NP refuses every
+ * interrupt, and returns the clock the first period runs from. */
+static uint64_t start_timer(uint16_t period, uint16_t control)
+{
+    uint64_t start;
+    begin(0U, 0U);
+    if (!port_write(0xf80U, period)) {
+        abort();
+    }
+    start = machine->clock;
+    if (!port_write(0xf00U, control)) {
+        abort();
+    }
+    return start;
+}
+
+/* Steps one MOV r0, r0 at a clock value and returns the request bit. */
+static bool requested_at(uint64_t clock)
+{
+    put_halfword(PCFX_RESET_PC, 0x0000U);
+    machine->pc = PCFX_RESET_PC;
+    machine->clock = clock;
+    return pcfx_machine_step(machine) == PCFX_STEP_OK &&
+           (machine->timer_control & 4U) != 0U;
+}
+
+static void test_timer(void)
+{
+    uint64_t start;
+    bool passed;
+
+    start = start_timer(4U, 3U);
+    passed = !requested_at(start + 59U) && requested_at(start + 60U);
+    report_test("the request appears after period times 15 clocks", passed);
+
+    start = start_timer(0U, 3U);
+    passed = !requested_at(start + 983039U) && requested_at(start + 983040U);
+    report_test("period 0 counts 65536 ticks", passed);
+
+    start = start_timer(4U, 2U);
+    passed = !requested_at(start + 615U) && port_reads(0xfc0U, 3U);
+    report_test("with the interrupt disabled the timer only counts", passed);
+
+    start = start_timer(4U, 3U);
+    machine->clock = start + 15U;
+    passed = port_write(0xf00U, 0U);
+    machine->clock = start + 1000U;
+    passed = passed && port_reads(0xfc0U, 3U) &&
+             (machine->timer_control & 4U) == 0U;
+    report_test("a cleared run bit freezes the count", passed);
+    report_test("restarting loads a full period",
+                port_write(0xf00U, 2U) && port_reads(0xfc0U, 4U));
+
+    start = start_timer(4U, 3U);
+    passed = port_write(0xf80U, 10U) && !requested_at(start + 59U) &&
+             requested_at(start + 60U) && port_write(0xf00U, 3U) &&
+             !requested_at(start + 209U) && requested_at(start + 210U);
+    report_test("a new period applies at the next reload", passed);
+
+    begin(0U, 0U);
+    passed = port_write(0xf00U, 0xfffcU) && port_reads(0xf00U, 4U) &&
+             port_reads(0xe00U, 0x40U) && port_write(0xf00U, 0U) &&
+             port_reads(0xf00U, 0U) && port_reads(0xe00U, 0U);
+    report_test("the request bit is raised and acknowledged by writes",
+                passed);
+
+    passed = true;
+    {
+        static const uint32_t left[4] = {1U, 15U, 16U, 983040U};
+        static const uint32_t read[4] = {1U, 1U, 2U, 0U};
+        for (size_t index = 0U; index < 4U; ++index) {
+            begin(0U, 0U);
+            machine->timer_counter = left[index];
+            passed = passed && port_reads(0xfc0U, read[index]);
+        }
+    }
+    report_test("the counter reads in ticks rounded up, low 16 bits", passed);
+}
+
+static void test_interrupt_controller(void)
+{
+    static const uint32_t ports_modeled[7] = {
+        0xe00U, 0xe40U, 0xe80U, 0xec0U, 0xf00U, 0xf80U, 0xfc0U
+    };
+    bool passed = true;
+
+    begin(0U, 0U);
+    for (size_t index = 0U; index < 7U; ++index) {
+        passed = passed && port_reads(ports_modeled[index],
+                                      index == 1U ? 0xffffU : 0U);
+    }
+    report_test("controller and timer reset values", passed);
+
+    begin(0U, 0U);
+    passed = port_write(0xe80U, 0xffffU) && port_write(0xec0U, 0xffffU) &&
+             port_write(0xe40U, 0x3fU) && port_write(0xe80U, 0xffffU) &&
+             port_write(0xec0U, 0xffffU) && port_reads(0xe80U, 0U) &&
+             port_reads(0xec0U, 0U);
+    report_test("priorities are ignored unless every source is masked",
+                passed);
+    passed = port_write(0xe40U, 0xffffU) && port_reads(0xe40U, 0x7fU) &&
+             port_write(0xe80U, 0xffffU) && port_write(0xec0U, 0xffffU) &&
+             port_reads(0xe80U, 0xfffU) && port_reads(0xec0U, 0x1ffU);
+    report_test("mask and priorities keep their widths", passed);
+    report_test("pending shows a masked request",
+                port_write(0xf00U, 4U) && port_reads(0xe00U, 0x40U));
+
+    passed = true;
+    for (size_t index = 0U; index < 7U; ++index) {
+        uint32_t port = ports_modeled[index];
+        passed = passed && port_stops(0xe041U, port, port) &&
+                 port_stops(0xf041U, port, port);
+    }
+    report_test("byte accesses to controller and timer ports stop", passed);
+    report_test("unmodeled neighbours and read-only registers stop",
+                port_stops(0xe441U, 0xe02U, 0xe02U) &&
+                    port_stops(0xf441U, 0xe02U, 0xe02U) &&
+                    port_stops(0xe441U, 0xf02U, 0xf02U) &&
+                    port_stops(0xf441U, 0xf02U, 0xf02U) &&
+                    port_stops(0xf441U, 0xe00U, 0xe00U) &&
+                    port_stops(0xf441U, 0xfc0U, 0xfc0U));
+}
+
+/* One step must run the NOP and take nothing. */
+static bool refuses(void)
+{
+    return pcfx_machine_step(machine) == PCFX_STEP_OK &&
+           machine->pc == PCFX_RESET_PC + 2U &&
+           machine->system_register[0] == 0U;
+}
+
+static bool takes(uint32_t vector)
+{
+    return pcfx_machine_step(machine) == PCFX_STEP_OK &&
+           machine->pc == vector &&
+           machine->system_register[0] == PCFX_RESET_PC;
+}
+
+static void test_interrupt_gates(void)
+{
+    static const uint32_t disables[3] = {0x8000U, 0x4000U, 0x1000U};
+    bool passed = true;
+
+    for (size_t index = 0U; index < 3U; ++index) {
+        raise_timer(0x3fU);
+        machine->system_register[5] = disables[index];
+        passed = passed && refuses();
+    }
+    report_test("NP, EP and ID each refuse the interrupt", passed);
+
+    raise_timer(0x3fU);
+    machine->system_register[5] = 9U << 16;
+    passed = refuses();
+    raise_timer(0x3fU);
+    machine->system_register[5] = 8U << 16;
+    passed = passed && takes(0xfffffe80U);
+    report_test("a level below I is refused and an equal one taken", passed);
+
+    raise_timer(0x3fU);
+    machine->irq_priority[1] = 0x40U;
+    report_test("the priority register selects the level",
+                takes(0xfffffe90U));
+
+    raise_timer(0x3fU);
+    set_flags(FLAGS_ALL);
+    machine->system_register[4] = 0xabcd1234U;
+    machine->system_register[5] = 0x2000U;
+    machine->clock = 100U;
+    passed = takes(0xfffffe80U) && machine->clock == 100U &&
+             get_flags() == FLAGS_ALL &&
+             machine->system_register[1] == 0x200fU &&
+             machine->system_register[4] == 0xabcdfe80U &&
+             pcfx_machine_read_system_register(machine, 5U) == 0x9500fU;
+    report_test("entry saves PC and PSW and sets ECR, EP, ID and I", passed);
+
+    raise_timer(0x3fU);
+    machine->irq_priority[1] = 0x1c0U;
+    machine->system_register[5] = 15U << 16;
+    report_test("level 15 leaves I at 15",
+                takes(0xfffffef0U) &&
+                    machine->system_register[5] == 0xf5000U);
+
+    raise_timer(0x3fU);
+    put_halfword(0xfffffe80U, 0x0000U);
+    passed = takes(0xfffffe80U) &&
+             pcfx_machine_step(machine) == PCFX_STEP_OK &&
+             machine->pc == 0xfffffe82U;
+    report_test("a pending request does not nest while EP is set", passed);
+
+    raise_timer(0x3fU);
+    passed = takes(0xfffffe80U) &&
+             pcfx_machine_step(machine) == PCFX_STEP_OK &&
+             machine->pc == PCFX_RESET_PC;
+    machine->system_register[0] = 0U;
+    passed = passed && takes(0xfffffe80U);
+    report_test("an unacknowledged request is taken again after RETI",
+                passed);
+}
+
+/* Loop with the timer interrupting and its handler not acknowledging. */
+static void test_interrupt_replay(void)
+{
+    uint64_t clock[2];
+    uint32_t pc[2];
+    uint32_t registers[2][32];
+    uint32_t system_registers[2][32];
+    bool passed = true;
+
+    put_halfword(0xfffffe80U, 0x6400U);
+    for (unsigned run = 0U; run < 2U; ++run) {
+        begin(0x8a00U, 0U); /* BR to itself */
+        machine->system_register[5] = 0U;
+        machine->irq_mask = 0x3fU;
+        machine->timer_period = 2U;
+        machine->timer_counter = 30U;
+        machine->timer_control = 3U;
+        for (unsigned step = 0U; step < 100U; ++step) {
+            passed = passed && pcfx_machine_step(machine) == PCFX_STEP_OK;
+        }
+        clock[run] = machine->clock;
+        pc[run] = machine->pc;
+        memcpy(registers[run], machine->gpr, sizeof(registers[run]));
+        memcpy(system_registers[run], machine->system_register,
+               sizeof(system_registers[run]));
+    }
+    passed = passed && clock[0] == clock[1] && pc[0] == pc[1] &&
+             (system_registers[0][4] & 0xffffU) == 0xfe80U &&
+             memcmp(registers[0], registers[1], sizeof(registers[0])) == 0 &&
+             memcmp(system_registers[0], system_registers[1],
+                    sizeof(system_registers[0])) == 0;
+    report_test("equal interrupted runs give equal state", passed);
+}
+
+/* A fresh machine holding one HALT, with PSW clear and only the timer
+ * unmasked. */
+static void begin_halt(uint16_t control, uint32_t counter)
+{
+    put_halfword(0xfffffe80U, 0x6400U);
+    begin(0x6800U, 0U);
+    machine->system_register[5] = 0U;
+    machine->irq_mask = 0x3fU;
+    machine->timer_period = 4U;
+    machine->timer_counter = counter;
+    machine->timer_control = (uint8_t)control;
+}
+
+static bool halts(void)
+{
+    return pcfx_machine_step(machine) == PCFX_STEP_OK && machine->halted &&
+           machine->clock == 1U && machine->pc == PCFX_RESET_PC + 2U;
+}
+
+static bool wakes_at(uint64_t clock)
+{
+    return pcfx_machine_step(machine) == PCFX_STEP_OK && !machine->halted &&
+           machine->clock == clock && machine->pc == 0xfffffe80U &&
+           machine->system_register[0] == PCFX_RESET_PC + 2U;
+}
+
+static bool halt_stops(void)
+{
+    return pcfx_machine_step(machine) == PCFX_STEP_STOPPED &&
+           machine->stop.cause == PCFX_FAULT_HALT_WITHOUT_WAKE &&
+           machine->stop.pc == PCFX_RESET_PC && machine->stop.has_address &&
+           machine->stop.address == PCFX_RESET_PC &&
+           machine->stop.opcode == 0x1aU && machine->clock == 1U &&
+           pcfx_machine_step(machine) == PCFX_STEP_STOPPED &&
+           machine->clock == 1U;
+}
+
+static void test_halt(void)
+{
+    static const struct {
+        const char *name;
+        uint16_t control;
+        uint16_t mask;
+        uint32_t psw;
+    } dead[] = {
+        {"HALT with the timer stopped stops", 1U, 0x3fU, 0U},
+        {"HALT with the timer interrupt disabled stops", 2U, 0x3fU, 0U},
+        {"HALT with the source masked stops", 3U, 0x7fU, 0U},
+        {"HALT with a masked pending request stops", 4U, 0x7fU, 0U},
+        {"HALT with ID set stops", 7U, 0x3fU, 0x1000U},
+        {"HALT with I above the level stops", 7U, 0x3fU, 9U << 16}
+    };
+
+    begin_halt(3U, 60U);
+    report_test("HALT waits to the next expiry and is interrupted",
+                halts() && wakes_at(60U));
+
+    begin_halt(3U, 1U);
+    report_test("a request raised during HALT wakes with no clock change",
+                halts() && wakes_at(1U));
+
+    begin_halt(0U, 0U);
+    report_test("HALT itself costs one clock and moves on", halts());
+    machine->timer_control = 4U;
+    report_test("an already pending request wakes a halted machine",
+                wakes_at(1U));
+
+    for (size_t index = 0U; index < sizeof(dead) / sizeof(dead[0]);
+         ++index) {
+        begin_halt(dead[index].control, 60U);
+        machine->irq_mask = dead[index].mask;
+        machine->system_register[5] = dead[index].psw;
+        report_test(dead[index].name, halts() && halt_stops());
+    }
 }
 
 static void test_clock_stops_and_replay(void)
@@ -2444,6 +2766,11 @@ int main(int argc, char **argv)
     test_halfword_sweep();
     test_instruction_costs();
     test_interrupt_entry();
+    test_timer();
+    test_interrupt_controller();
+    test_interrupt_gates();
+    test_interrupt_replay();
+    test_halt();
     test_clock_stops_and_replay();
     test_video_status();
     test_video_status_port();

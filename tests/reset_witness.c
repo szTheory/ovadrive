@@ -156,6 +156,7 @@ static const char *fault_name(enum pcfx_fault_cause cause)
     case PCFX_FAULT_ZERO_DIVIDE: return "zero-divide";
     case PCFX_FAULT_UNMAPPED_LOAD: return "unmapped-load";
     case PCFX_FAULT_UNMAPPED_IO: return "unmapped-io";
+    case PCFX_FAULT_HALT_WITHOUT_WAKE: return "halt-no-wake";
     }
     return "invalid";
 }
@@ -961,10 +962,17 @@ static void test_port_opcodes(void)
     }
     report_test("OUT.H writes a port at opcode 0x3d", passed, NULL);
 
-    passed = step_one(machine, rom, UINT16_C(0x6800), 0U) &&
-             pcfx_machine_step(machine) == PCFX_STEP_STOPPED &&
-             machine->stop.cause == PCFX_FAULT_UNSUPPORTED_OPCODE &&
-             machine->stop.opcode == 0x1aU;
+    passed = step_one(machine, rom, UINT16_C(0x6800), 0U);
+    if (passed) {
+        port_seen = 0U;
+        machine->io_context = machine;
+        machine->io_read16 = port_read;
+        passed = pcfx_machine_step(machine) == PCFX_STEP_OK &&
+                 port_seen == 0U &&
+                 pcfx_machine_step(machine) == PCFX_STEP_STOPPED &&
+                 machine->stop.cause == PCFX_FAULT_HALT_WITHOUT_WAKE &&
+                 machine->stop.opcode == 0x1aU;
+    }
     report_test("HALT is not decoded as a port read", passed, NULL);
 
     passed = step_one(machine, rom, UINT16_C(0xe4c5), 2U) &&

@@ -242,6 +242,7 @@ static const char *fault_name(enum pcfx_fault_cause cause)
     case PCFX_FAULT_ZERO_DIVIDE: return "zero-divide";
     case PCFX_FAULT_UNMAPPED_LOAD: return "unmapped-load";
     case PCFX_FAULT_UNMAPPED_IO: return "unmapped-io";
+    case PCFX_FAULT_HALT_WITHOUT_WAKE: return "halt-no-wake";
     case PCFX_FAULT_NONE: return "none";
     }
     return "unknown";

@@ -708,6 +708,7 @@ static void enter_interrupt(struct pcfx_machine *machine, unsigned level)
         psw | PCFX_PSW_EP | PCFX_PSW_ID |
         (next_level << PCFX_PSW_LEVEL_SHIFT);
     machine->pc = UINT32_C(0xffff0000) | code;
+    machine->halted = false;
 }
 
 /* The controller and timer registers, halfword only. */
@@ -1356,6 +1357,25 @@ enum pcfx_step_result pcfx_machine_step(struct pcfx_machine *machine)
         return PCFX_STEP_STOPPED;
     }
     advance_timer(machine);
+    if (machine->halted) {
+        /* Only the timer can end a HALT here. A guest nothing modeled can
+         * wake stops instead of spinning, so a missing source shows. */
+        bool pending =
+            (machine->timer_control & PCFX_TIMER_REQUEST) != 0U;
+        bool counting =
+            (machine->timer_control &
+             (PCFX_TIMER_RUN | PCFX_TIMER_ENABLE)) ==
+            (PCFX_TIMER_RUN | PCFX_TIMER_ENABLE);
+        if (!timer_interrupt_accepted(machine) || (!pending && !counting)) {
+            /* HALT is a halfword, and the PC already follows it. */
+            return stop_at(machine, PCFX_FAULT_HALT_WITHOUT_WAKE,
+                           machine->pc - 2U, true, machine->pc - 2U);
+        }
+        if (!pending) {
+            machine->clock += machine->timer_counter;
+            advance_timer(machine);
+        }
+    }
     if ((machine->timer_control & PCFX_TIMER_REQUEST) != 0U &&
         timer_interrupt_accepted(machine)) {
         enter_interrupt(machine, timer_level(machine));
@@ -1515,6 +1535,9 @@ enum pcfx_step_result pcfx_machine_step(struct pcfx_machine *machine)
                                                   : PCFX_SYSREG_EIPSW]);
         break;
     }
+    case 0x1aU: /* HALT */
+        machine->halted = true;
+        break;
     case 0x1cU: /* LDSR reg2, sr */
         if (!write_system_register(machine, reg1,
                                    read_register(machine, reg2))) {
