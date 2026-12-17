@@ -244,7 +244,9 @@ Three simplifications:
 - The timer is evaluated at the start of each step, so an expiry takes effect at
   the next instruction boundary.
 
-No other interrupt source exists. Every enable for one still stops the guest.
+The other sources are the two below, the video controllers' vertical blank and
+the pad scan. No further source exists, and every enable for one still stops the
+guest.
 
 ### Vertical blank interrupt
 
