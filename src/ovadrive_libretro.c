@@ -28,25 +28,47 @@ static void log_message(enum retro_log_level level, const char *message)
     }
 }
 
+/* The port-0 buttons the core reads, with the names the frontend shows. */
+static const struct {
+    unsigned id;
+    uint32_t mask;
+    const char *description;
+} buttons[] = {
+    {RETRO_DEVICE_ID_JOYPAD_A, UINT32_C(1) << 0, "A"},
+    {RETRO_DEVICE_ID_JOYPAD_B, UINT32_C(1) << 1, "B"},
+    {RETRO_DEVICE_ID_JOYPAD_X, UINT32_C(1) << 2, "X"},
+    {RETRO_DEVICE_ID_JOYPAD_Y, UINT32_C(1) << 3, "Y"},
+    {RETRO_DEVICE_ID_JOYPAD_START, UINT32_C(1) << 4, "Start"}
+};
+
+#define OVADRIVE_BUTTON_COUNT (sizeof(buttons) / sizeof(buttons[0]))
+
+static void describe_inputs(void)
+{
+    /* The last entry stays all zero and ends the list. */
+    static struct retro_input_descriptor descriptors[OVADRIVE_BUTTON_COUNT + 1U];
+    size_t index;
+
+    for (index = 0U; index < OVADRIVE_BUTTON_COUNT; ++index) {
+        descriptors[index].port = 0U;
+        descriptors[index].device = RETRO_DEVICE_JOYPAD;
+        descriptors[index].index = 0U;
+        descriptors[index].id = buttons[index].id;
+        descriptors[index].description = buttons[index].description;
+    }
+    (void)environment_callback(RETRO_ENVIRONMENT_SET_INPUT_DESCRIPTORS,
+                               descriptors);
+}
+
 static uint32_t poll_pad_mask(void)
 {
-    static const struct {
-        unsigned id;
-        uint32_t mask;
-    } buttons[] = {
-        {RETRO_DEVICE_ID_JOYPAD_A, UINT32_C(1) << 0},
-        {RETRO_DEVICE_ID_JOYPAD_B, UINT32_C(1) << 1},
-        {RETRO_DEVICE_ID_JOYPAD_X, UINT32_C(1) << 2},
-        {RETRO_DEVICE_ID_JOYPAD_Y, UINT32_C(1) << 3},
-        {RETRO_DEVICE_ID_JOYPAD_START, UINT32_C(1) << 4}
-    };
     uint32_t pad_mask = 0U;
     size_t index;
 
     if (input_state_callback == NULL) {
         return pad_mask;
     }
-    for (index = 0U; index < sizeof(buttons) / sizeof(buttons[0]); ++index) {
+    for (index = 0U; index < OVADRIVE_BUTTON_COUNT; ++index) {
         if (input_state_callback(0U, RETRO_DEVICE_JOYPAD, 0U,
                                  buttons[index].id) != 0) {
             pad_mask |= buttons[index].mask;
@@ -310,6 +332,7 @@ bool retro_load_game(const struct retro_game_info *game)
     active_diagnostic = candidate;
     guest_stop_logged = false;
     pcfx_diagnostic_destroy(previous);
+    describe_inputs();
     return true;
 }
 

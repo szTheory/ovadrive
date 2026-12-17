@@ -24,6 +24,7 @@ struct host_state {
     bool accept_xrgb8888;
     uint32_t input_mask;
     unsigned pixel_format_requests;
+    const struct retro_input_descriptor *descriptors;
     unsigned input_polls;
     unsigned input_queries;
     unsigned video_calls;
@@ -75,6 +76,10 @@ static bool RETRO_CALLCONV host_environment(unsigned command, void *data)
         struct retro_log_callback *log_interface =
             (struct retro_log_callback *)data;
         log_interface->log = host_log;
+        return true;
+    }
+    if (command == RETRO_ENVIRONMENT_SET_INPUT_DESCRIPTORS && data != NULL) {
+        host.descriptors = (const struct retro_input_descriptor *)data;
         return true;
     }
     if (command != RETRO_ENVIRONMENT_SET_PIXEL_FORMAT || data == NULL) {
@@ -407,6 +412,31 @@ static bool test_mutated_track_changes_guest_output(uint8_t *track)
            host.first_pixel != EXPECTED_NEUTRAL_PIXEL;
 }
 
+/* Exactly the port-0 joypad buttons the core reads, each named once. */
+static bool test_input_descriptors(void)
+{
+    const uint32_t wanted = UINT32_C(1) << RETRO_DEVICE_ID_JOYPAD_A |
+                            UINT32_C(1) << RETRO_DEVICE_ID_JOYPAD_B |
+                            UINT32_C(1) << RETRO_DEVICE_ID_JOYPAD_X |
+                            UINT32_C(1) << RETRO_DEVICE_ID_JOYPAD_Y |
+                            UINT32_C(1) << RETRO_DEVICE_ID_JOYPAD_START;
+    const struct retro_input_descriptor *entry = host.descriptors;
+    uint32_t named = 0U;
+
+    if (entry == NULL) {
+        return false;
+    }
+    for (; entry->description != NULL; ++entry) {
+        if (entry->port != 0U || entry->device != RETRO_DEVICE_JOYPAD ||
+            entry->index != 0U || entry->id >= 32U ||
+            (named & UINT32_C(1) << entry->id) != 0U) {
+            return false;
+        }
+        named |= UINT32_C(1) << entry->id;
+    }
+    return named == wanted;
+}
+
 static bool test_unload_suppresses_output(void)
 {
     unsigned frames_before = host.video_calls;
@@ -453,6 +483,8 @@ int main(void)
     replacements_ok = run_ok && test_bad_replacements_preserve_active_game(track);
     report_test("malformed replacements preserve the running diagnostic",
                 replacements_ok);
+    report_test("content load names the buttons the core reads",
+                test_input_descriptors());
     mutation_ok = replacements_ok && test_mutated_track_changes_guest_output(track);
     report_test("admitted sector mutation changes guest-derived output",
                 mutation_ok);
