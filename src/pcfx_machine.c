@@ -393,7 +393,7 @@ static bool read_port(struct pcfx_machine *machine,
 static bool king_write_is_inert(unsigned select, bool high, uint32_t value)
 {
     switch (select) {
-    case 0x0cU: case 0x0dU: /* KRAM read and write address */
+    case 0x0cU: /* KRAM read address */
     case 0x0fU: case 0x10U: /* page and background mode */
     case 0x12U: case 0x13U: case 0x14U: case 0x15U: case 0x16U:
     case 0x20U: case 0x21U: case 0x22U: case 0x23U:
@@ -414,6 +414,41 @@ static bool king_write_is_inert(unsigned select, bool high, uint32_t value)
         return high || (value & UINT32_C(6)) == 0U;
     default:
         return false;
+    }
+}
+
+/* Stores one halfword in KING memory and moves the write address by its step.
+ * Only the low 17 bits move, so a run of writes stays in its half page. */
+static void write_king_memory(struct pcfx_machine *machine, uint16_t value)
+{
+    uint32_t address = machine->king_memory_write;
+    uint32_t step = (address >> 18) & UINT32_C(0x3ff);
+    if ((step & UINT32_C(0x200)) != 0U) {
+        step -= UINT32_C(0x400);
+    }
+    machine->king_memory[address >> 31]
+                        [address & (PCFX_KING_PAGE_HALFWORDS - 1U)] = value;
+    machine->king_memory_write = (address & ~UINT32_C(0x1ffff)) |
+                                 ((address + step) & UINT32_C(0x1ffff));
+}
+
+/* A KING data write, low or high half of the selected register. */
+static bool write_king_register(struct pcfx_machine *machine,
+                                bool high,
+                                uint32_t value)
+{
+    unsigned shift = high ? 16U : 0U;
+    switch (machine->king_select) {
+    case 0x0dU: /* KRAM write address */
+        machine->king_memory_write =
+            (machine->king_memory_write & ~(UINT32_C(0xffff) << shift)) |
+            (value << shift);
+        return true;
+    case 0x0eU: /* KRAM data */
+        write_king_memory(machine, (uint16_t)value);
+        return true;
+    default:
+        return king_write_is_inert(machine->king_select, high, value);
     }
 }
 
@@ -490,8 +525,8 @@ static bool write_builtin_port(struct pcfx_machine *machine,
         return true;
     case PCFX_PORT_KING_DATA:
     case PCFX_PORT_KING_DATA + 2U:
-        return king_write_is_inert(machine->king_select,
-                                   address != PCFX_PORT_KING_DATA, value);
+        return write_king_register(machine, address != PCFX_PORT_KING_DATA,
+                                   value);
     default:
         return false;
     }
@@ -503,7 +538,8 @@ static bool write_port(struct pcfx_machine *machine,
                        uint32_t value)
 {
     if (machine->io_context == NULL) {
-        return write_builtin_port(machine, address, value);
+        uint32_t mask = width == 1U ? UINT32_C(0xff) : UINT32_C(0xffff);
+        return write_builtin_port(machine, address, value & mask);
     }
     if (width == 1U) {
         return machine->io_write8 != NULL &&
