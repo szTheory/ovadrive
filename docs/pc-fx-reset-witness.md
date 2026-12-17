@@ -73,6 +73,7 @@ attached; with one attached, the callbacks alone decide.
 | `0xe8000000` to `0xe9ffffff` | data loads and stores, all widths | external backup memory, a second 32 KiB with the same repeat; an odd byte address reaches the byte below it |
 | `0xea000000` to `0xefffffff` | data loads, all widths | read all one bits; stores stop |
 | port `0xC80` | writes | backup memory write enables: bit 0 internal, bit 1 external; 0 at reset; reads of the port stop |
+| ports `0x00`, `0x80`, `0x40`, `0x42`, `0xC0`, `0xC2` | halfword reads | pad status and data of an idle console: 0, since no controller is attached and the control write that starts a scan stops; emulator behavior; writes and byte reads stop |
 | even ports `0x100` to `0x13E` | writes | sound registers, discarded, since they change only what is heard; reads stop |
 | even ports `0x200` to `0x216` | writes | RAINBOW decoder settings, discarded; reads stop |
 | port `0x300` | writes, halfword reads | write: the selected encoder register, low 5 bits kept, 0 at reset; read: video encoder status from the [machine clock](#machine-clock-and-video-status), with the selected encoder register in bits 0 to 4; byte reads stop |

@@ -922,6 +922,16 @@ static bool read_builtin_port(struct pcfx_machine *machine,
                               uint32_t *value)
 {
     switch (address) {
+    /* An idle console: no controller and no scan, since a scan is started by
+     * a control write that stops. Status and data of both ports are zero. */
+    case PCFX_PORT_PAD_CONTROL:
+    case PCFX_PORT_PAD_CONTROL + 0x80U:
+    case PCFX_PORT_PAD_LOW:
+    case PCFX_PORT_PAD_HIGH:
+    case PCFX_PORT_PAD_LOW + 0x80U:
+    case PCFX_PORT_PAD_HIGH + 0x80U:
+        *value = 0U;
+        return width == 2U;
     case PCFX_PORT_VCE_SELECT:
         if (width != 2U) {
             return false;

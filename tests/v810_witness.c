@@ -847,8 +847,9 @@ static void test_access_stops(void)
     begin(0xe441U, 0U);
     attach_ports(0U);
     machine->io_context = NULL;
+    machine->gpr[1] = 0x804U;
     report_test("a port callback without a context is not called",
-                stops_at_address(PCFX_FAULT_UNMAPPED_IO, 0x39U, 0U) &&
+                stops_at_address(PCFX_FAULT_UNMAPPED_IO, 0x39U, 0x804U) &&
                     ports.count == 0U);
 
     begin(0U, 0U);
@@ -2664,6 +2665,39 @@ static void test_vertical_blank(void)
                     ports.count == 1U && machine->vdc[0].status == 0x20U);
 }
 
+/* With nothing attached and no scan started, the pad ports read zero. */
+static void test_idle_pad_ports(void)
+{
+    static const uint32_t modeled[6] = {0x00U, 0x40U, 0x42U,
+                                        0x80U, 0xc0U, 0xc2U};
+    bool passed = true;
+
+    for (size_t index = 0U; index < 6U; ++index) {
+        begin(0U, 0U);
+        passed = passed && port_reads(modeled[index], 0U);
+    }
+    report_test("idle pad status and data read zero", passed);
+
+    begin(0U, 0U);
+    passed = port_step(0xec41U, 0x40U, 0x5a5a5a5aU) == PCFX_STEP_OK &&
+             machine->gpr[2] == 0U;
+    report_test("a word read of pad data takes both halves", passed);
+
+    report_test("pad neighbours, byte reads and scan writes stop",
+                port_stops(0xe041U, 0x40U, 0x40U) &&
+                    port_stops(0xe441U, 0x02U, 0x02U) &&
+                    port_stops(0xe441U, 0x44U, 0x44U) &&
+                    port_stops(0xf441U, 0x00U, 0x00U) &&
+                    port_stops(0xf441U, 0x80U, 0x80U) &&
+                    port_stops(0xf441U, 0x40U, 0x40U));
+
+    begin(0U, 0U);
+    attach_ports(0U);
+    report_test("an attached device owns the pad data read",
+                port_step(0xe441U, 0x40U, 0U) == PCFX_STEP_OK &&
+                    ports.count == 1U && machine->gpr[2] != 0U);
+}
+
 static void test_clock_stops_and_replay(void)
 {
     static const struct {
@@ -2972,6 +3006,7 @@ int main(int argc, char **argv)
     test_interrupt_replay();
     test_halt();
     test_vertical_blank();
+    test_idle_pad_ports();
     test_clock_stops_and_replay();
     test_video_status();
     test_video_status_port();
