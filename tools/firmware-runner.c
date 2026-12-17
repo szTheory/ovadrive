@@ -304,18 +304,16 @@ static int run_machine(struct pcfx_machine *machine, const uint8_t *bytes,
                            (unsigned)stop->drive_command, (int)stop->drive_atn);
                 }
                 printf(" attempts=%" PRIu32, attempts);
-                end_record(machine, spec);
             } else if (stop->has_address) {
                 printf("outcome=guest-stop fault=%s pc=0x%08" PRIx32
                        " address=0x%08" PRIx32 " attempts=%" PRIu32,
                        fault_name(stop->cause), stop->pc, stop->address, attempts);
-                end_record(machine, spec);
             } else {
                 printf("outcome=guest-stop fault=%s pc=0x%08" PRIx32
                        " attempts=%" PRIu32,
                        fault_name(stop->cause), stop->pc, attempts);
-                end_record(machine, spec);
             }
+            end_record(machine, spec);
             return EXIT_GUEST_STOP;
         }
         if (spec->prefix_count != 0) {

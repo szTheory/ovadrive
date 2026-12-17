@@ -198,11 +198,15 @@ check 3 'outcome=guest-stop fault=unsupported-opcode pc=0xffffff08 address=0xfff
     "$authored" --run "$fixture" 5 5000 0xffffff0a 0x40 0x1234
 check 4 'outcome=budget-exhausted limit=attempts pc=0xffffff04 attempts=3' \
     "$authored" --run "$fixture" 3 5000 0xffffff08 0x40 0x1234
+check 4 'outcome=budget-exhausted limit=attempts pc=0xffffff04 attempts=3 discarded-writes=0' \
+    "$authored" --count-writes --run "$fixture" 3 5000 0xffffff08 0x40 0x1234
 
 check 0 'outcome=reached pc=0xffffff04 stepped-pc=0xffffff00 ram-address=0x00000000 word=0x00000000 attempts=3' \
     "$authored" --run-prefix "$fixture" 8 250 0 0xfffffff4 0xffffff00 0xffffff04
 check 2 'outcome=wrong-result reason=prefix-pc pc=0xfffffff4 stepped-pc=0xfffffff0 expected-pc=0xfffffff2 attempts=1' \
     "$authored" --run-prefix "$fixture" 8 250 0 0xfffffff2 0xffffff00 0xffffff04
+check 2 'outcome=wrong-result reason=prefix-pc pc=0xfffffff4 stepped-pc=0xfffffff0 expected-pc=0xfffffff2 attempts=1 discarded-writes=0' \
+    "$authored" --count-writes --run-prefix "$fixture" 8 250 0 0xfffffff2 0xffffff00 0xffffff04
 check 4 'outcome=budget-exhausted limit=attempts pc=0xfffffff4 attempts=1' \
     "$authored" --run-prefix "$fixture" 1 250 0 0xfffffff4 0xffffff00 0xffffff04
 check 4 'outcome=budget-exhausted limit=attempts pc=0xffffff00 attempts=2' \

@@ -161,7 +161,8 @@ if ! grep -q '^machine-speed guest-seconds=0.010 ' "$scratch/speed.log"; then
     printf '%s\n' 'The speed tool did not report its run.' >&2
     exit 1
 fi
-for planted in '0 bad-duration' '10x bad-duration' '10 guest-stopped --plant-stop' \
+for planted in '0 bad-duration' '10x bad-duration' \
+    '600001 bad-duration' '10 guest-stopped --plant-stop' \
     '10 no-progress --plant-idle'; do
     # shellcheck disable=SC2086 # split into duration, message and option
     set -- $planted
