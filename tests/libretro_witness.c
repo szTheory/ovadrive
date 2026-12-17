@@ -23,6 +23,9 @@
 struct host_state {
     bool accept_xrgb8888;
     uint32_t input_mask;
+    uint32_t delivered_mask; /* What the last poll latched. */
+    bool input_late;         /* A planted host one call behind. */
+    uint32_t previous_mask;
     unsigned pixel_format_requests;
     const struct retro_input_descriptor *descriptors;
     unsigned input_polls;
@@ -156,6 +159,9 @@ static size_t RETRO_CALLCONV host_audio_sample_batch(const int16_t *data,
 static void RETRO_CALLCONV host_input_poll(void)
 {
     ++host.input_polls;
+    host.delivered_mask = host.input_late ? host.previous_mask
+                                          : host.input_mask;
+    host.previous_mask = host.input_mask;
 }
 
 static int16_t RETRO_CALLCONV host_input_state(unsigned port,
@@ -178,7 +184,7 @@ static int16_t RETRO_CALLCONV host_input_state(unsigned port,
     }
     for (bit = 0U; bit < 5U; ++bit) {
         if (id == ids[bit]) {
-            return (host.input_mask & (UINT32_C(1) << bit)) != 0U ? 1 : 0;
+            return (host.delivered_mask & (UINT32_C(1) << bit)) != 0U ? 1 : 0;
         }
     }
     return 0;
@@ -252,6 +258,40 @@ static bool test_system_contract_and_format_gate(uint8_t *track)
     }
     retro_run();
     return host.video_calls == 0U && host.audio_batch_calls == 0U;
+}
+
+/* The press must show in the very call that polls it. */
+static bool press_shows_in_the_same_call(void)
+{
+    host.input_mask = UINT32_C(1);
+    retro_run();
+    return host.first_pixel == EXPECTED_A_PIXEL;
+}
+
+static bool test_late_input_is_caught(void)
+{
+    bool passed = true;
+
+    for (unsigned late = 0U; late < 2U; ++late) {
+        host.input_mask = 0U;
+        host.previous_mask = 0U;
+        host.input_late = late != 0U;
+        retro_reset();
+        retro_run();
+        passed = passed && host.first_pixel == EXPECTED_NEUTRAL_PIXEL;
+        if (late == 0U) {
+            passed = passed && press_shows_in_the_same_call();
+        } else {
+            passed = passed && !press_shows_in_the_same_call() &&
+                     host.first_pixel == EXPECTED_NEUTRAL_PIXEL;
+            retro_run();
+            passed = passed && host.first_pixel == EXPECTED_A_PIXEL;
+        }
+    }
+    host.input_late = false;
+    host.input_mask = 0U;
+    retro_reset();
+    return passed;
 }
 
 static bool test_load_run_input_reset_and_audio(uint8_t *track)
@@ -522,6 +562,8 @@ int main(void)
                host.first_right, host.audio_frames, host.input_polls,
                host.input_queries);
     }
+    report_test("a press shows in its own call, and a late host is caught",
+                run_ok && test_late_input_is_caught());
     report_test("partial audio batch writes deliver every frame in order",
                 run_ok && test_partial_audio_writes());
     replacements_ok = run_ok && test_bad_replacements_preserve_active_game(track);

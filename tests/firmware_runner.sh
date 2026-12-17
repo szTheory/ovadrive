@@ -188,6 +188,12 @@ check 0 "$reached" "$authored" --run "$fixture" 4 5000 0xffffff08 0x40 0x1234
 check 0 "$reached" "$authored" --run "$fixture" 4 120000 0xffffff08 0x40 0x1234
 check 2 'outcome=wrong-result pc=0xffffff08 stepped-pc=0xffffff04 ram-address=0x00000040 word=0x00001234 attempts=4' \
     "$authored" --run "$fixture" 4 5000 0xffffff08 0x40 0x1235
+check 0 "$reached discarded-writes=0" \
+    "$authored" --count-writes --run "$fixture" 4 5000 0xffffff08 0x40 0x1234
+check 3 'outcome=guest-stop fault=unsupported-opcode pc=0xffffff08 address=0xffffff08 opcode=0x1b attempts=5 discarded-writes=0' \
+    "$authored" --count-writes --run "$fixture" 5 5000 0xffffff0a 0x40 0x1234
+check 5 'outcome=host-error reason=usage' "$authored" --count-writes --qualify "$fixture"
+check 5 'outcome=host-error reason=usage' "$authored" --count-writes
 check 3 'outcome=guest-stop fault=unsupported-opcode pc=0xffffff08 address=0xffffff08 opcode=0x1b attempts=5' \
     "$authored" --run "$fixture" 5 5000 0xffffff0a 0x40 0x1234
 check 4 'outcome=budget-exhausted limit=attempts pc=0xffffff04 attempts=3' \
@@ -221,6 +227,8 @@ check 2 'outcome=wrong-result pc=0xffffff0c stepped-pc=0xffffff08 ram-address=0x
 
 check 0 'outcome=reached pc=0xffffff10 stepped-pc=0xffffff0c ram-address=0x00000040 word=0x00001234 attempts=6' \
     "$window" --run "$window_fixture" 6 5000 0xffffff10 0x40 0x1234
+check 0 'outcome=reached pc=0xffffff10 stepped-pc=0xffffff0c ram-address=0x00000040 word=0x00001234 attempts=6 discarded-writes=1' \
+    "$window" --count-writes --run "$window_fixture" 6 5000 0xffffff10 0x40 0x1234
 check 2 'outcome=wrong-result pc=0xffffff10 stepped-pc=0xffffff0c ram-address=0x00000040 word=0x00001234 attempts=6' \
     "$window" --run "$window_fixture" 6 5000 0xffffff10 0x40 0x1235
 

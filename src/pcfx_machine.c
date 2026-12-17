@@ -811,6 +811,42 @@ static uint64_t irq_next_wake(const struct pcfx_machine *machine)
     return wake;
 }
 
+/* Zero division (V810 code 0xff80). The restore PC is the divide's own address;
+ * flags, level and the operands are unchanged. With EP already set the
+ * exception is duplexed. Returns false when NP is set, where the processor
+ * would halt until reset. */
+static bool enter_zero_divide(struct pcfx_machine *machine, uint32_t pc,
+                              uint32_t *handler)
+{
+    const uint32_t code = UINT32_C(0xff80);
+    uint32_t psw =
+        pcfx_machine_read_system_register(machine, PCFX_SYSREG_PSW);
+    uint32_t ecr = machine->system_register[PCFX_SYSREG_ECR];
+    uint32_t next = machine->system_register[PCFX_SYSREG_PSW];
+
+    if ((psw & PCFX_PSW_NP) != 0U) {
+        return false;
+    }
+    if ((psw & PCFX_PSW_EP) != 0U) {
+        machine->system_register[PCFX_SYSREG_FEPC] = pc;
+        machine->system_register[PCFX_SYSREG_FEPSW] = psw;
+        machine->system_register[PCFX_SYSREG_ECR] =
+            (ecr & UINT32_C(0x0000ffff)) | (code << 16);
+        machine->system_register[PCFX_SYSREG_PSW] =
+            (next & ~PCFX_PSW_AE) | PCFX_PSW_NP | PCFX_PSW_ID;
+        *handler = UINT32_C(0xffffffd0);
+        return true;
+    }
+    machine->system_register[PCFX_SYSREG_EIPC] = pc;
+    machine->system_register[PCFX_SYSREG_EIPSW] = psw;
+    machine->system_register[PCFX_SYSREG_ECR] =
+        (ecr & UINT32_C(0xffff0000)) | code;
+    machine->system_register[PCFX_SYSREG_PSW] =
+        (next & ~PCFX_PSW_AE) | PCFX_PSW_EP | PCFX_PSW_ID;
+    *handler = UINT32_C(0xffffff80);
+    return true;
+}
+
 /* NEC maskable interrupt entry. The current PC is the next instruction; the
  * arithmetic flags stay. Entry costs no time, as in the pinned reference. */
 static void enter_interrupt(struct pcfx_machine *machine, unsigned level)
@@ -880,6 +916,8 @@ static bool write_system_port(struct pcfx_machine *machine,
             bool high = address == PCFX_PORT_IRQ_PRIORITY_HIGH;
             machine->irq_priority[high] =
                 (uint16_t)(value & (high ? UINT32_C(0x1ff) : UINT32_C(0xfff)));
+        } else {
+            ++machine->discarded_writes;
         }
         return true;
     case PCFX_PORT_TIMER_CONTROL:
@@ -1095,11 +1133,13 @@ static bool write_builtin_port(struct pcfx_machine *machine,
     /* Decoder settings; the decoder needs a transfer that stays refused. */
     if (span_fits(address, 2U, PCFX_PORT_RAINBOW, PCFX_PORT_RAINBOW_SIZE) &&
         (address & 1U) == 0U) {
+        ++machine->discarded_writes;
         return true;
     }
     /* Sound registers; they change only what is heard. */
     if (span_fits(address, 2U, PCFX_PORT_PSG_BASE, PCFX_PORT_SOUND_SIZE) &&
         (address & 1U) == 0U) {
+        ++machine->discarded_writes;
         return true;
     }
     switch (address) {
@@ -1113,6 +1153,7 @@ static bool write_builtin_port(struct pcfx_machine *machine,
     case PCFX_PORT_VCE_DATA:
         return pcfx_video_write_encoder(machine, value);
     case PCFX_PORT_BUS_RESET: /* Latch with no modeled reader. */
+        ++machine->discarded_writes;
         return true;
     case PCFX_PORT_BACKUP_CONTROL:
         machine->backup_control = (uint8_t)(value & UINT32_C(0x3));
@@ -1160,8 +1201,15 @@ static bool write_builtin_port(struct pcfx_machine *machine,
             return true;
         }
         keep_king_register(machine, address != PCFX_PORT_KING_DATA, value);
-        return king_write_is_inert(machine->king_select,
-                                   address != PCFX_PORT_KING_DATA, value);
+        if (!king_write_is_inert(machine->king_select,
+                                 address != PCFX_PORT_KING_DATA, value)) {
+            return false;
+        }
+        uint32_t mask;
+        if (king_kept_register(machine, &mask) == NULL) {
+            ++machine->discarded_writes;
+        }
+        return true;
     default:
         return width == 2U && write_system_port(machine, address, value);
     }
@@ -1661,8 +1709,11 @@ enum pcfx_step_result pcfx_machine_step(struct pcfx_machine *machine)
     case 0x0bU: { /* DIVU */
         uint32_t divisor = read_register(machine, reg1);
         if (divisor == 0U) {
-            return stop_at(machine, PCFX_FAULT_ZERO_DIVIDE, instruction_pc,
-                           true, instruction_pc);
+            if (!enter_zero_divide(machine, instruction_pc, &next_pc)) {
+                return stop_at(machine, PCFX_FAULT_ZERO_DIVIDE,
+                               instruction_pc, true, instruction_pc);
+            }
+            break;
         }
         divide(machine, reg2, read_register(machine, reg2), divisor,
                opcode == 0x09U);
@@ -1817,9 +1868,10 @@ enum pcfx_step_result pcfx_machine_step(struct pcfx_machine *machine)
         uint32_t address = (read_register(machine, reg1) +
                             sign_extend_16(second)) &
                            ~(width - 1U);
-        if (!span_fits(address, width, PCFX_OPEN_BASE, PCFX_OPEN_SIZE) &&
-            !span_fits(address, width, PCFX_IGNORED_BASE, PCFX_IGNORED_SIZE) &&
-            !write_backup(machine, address, width,
+        if (span_fits(address, width, PCFX_OPEN_BASE, PCFX_OPEN_SIZE) ||
+            span_fits(address, width, PCFX_IGNORED_BASE, PCFX_IGNORED_SIZE)) {
+            ++machine->discarded_writes;
+        } else if (!write_backup(machine, address, width,
                           read_register(machine, reg2)) &&
             !write_ram(machine, address, width,
                        read_register(machine, reg2))) {

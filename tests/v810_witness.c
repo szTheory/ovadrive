@@ -4,6 +4,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include "vbrecomp_cases.h"
 
 /* Instruction controls built from literal halfwords. Expected values are
  * stated here and are never read back from the machine under test. */
@@ -14,6 +15,13 @@
 #define FLAG_OV 0x4U
 #define FLAG_CY 0x8U
 #define FLAGS_ALL 0xfU
+
+#define SR_EIPC 0U
+#define SR_EIPSW 1U
+#define SR_FEPC 2U
+#define SR_FEPSW 3U
+#define SR_ECR 4U
+#define SR_PSW 5U
 
 static int failures;
 static unsigned test_number;
@@ -322,9 +330,9 @@ static void test_zero_divide(void)
         uint16_t first;
         unsigned opcode;
     } cases[] = {
-        {"DIV by zero stops with its own cause", 0x2441U, 0x09U},
-        {"DIVU by zero stops with its own cause", 0x2c41U, 0x0bU},
-        {"DIV by r0 stops with its own cause", 0x2440U, 0x09U}
+        {"DIV by zero with NP set stops", 0x2441U, 0x09U},
+        {"DIVU by zero with NP set stops", 0x2c41U, 0x0bU},
+        {"DIV by r0 with NP set stops", 0x2440U, 0x09U}
     };
     for (size_t index = 0U; index < 3U; ++index) {
         begin(cases[index].first, 0U);
@@ -335,6 +343,167 @@ static void test_zero_divide(void)
                     stops_unchanged(PCFX_FAULT_ZERO_DIVIDE,
                                     cases[index].opcode));
     }
+}
+
+/* LDSR r3, PSW at the reset PC, then one divide. The PSW written sets all four
+ * flags, AE and level 5 and clears NP and EP. */
+#define DIVIDE_PSW UINT32_C(0x0005200f)
+
+static bool begin_divide(uint16_t divide, uint32_t divisor, uint32_t psw)
+{
+    begin(0x7065U, divide);
+    machine->gpr[1] = divisor;
+    machine->gpr[2] = 17U;
+    machine->gpr[3] = psw;
+    machine->gpr[30] = 9U;
+    machine->system_register[SR_ECR] = UINT32_C(0x12340000);
+    machine->system_register[SR_EIPC] = UINT32_C(0x11111110);
+    machine->system_register[SR_FEPC] = UINT32_C(0x22222220);
+    return pcfx_machine_step(machine) == PCFX_STEP_OK;
+}
+
+static uint32_t sysreg(unsigned index)
+{
+    return pcfx_machine_read_system_register(machine, index);
+}
+
+static void test_divide_exception(void)
+{
+    static const uint16_t divides[] = {0x2441U, 0x2c41U};
+    static const char *names[] = {"DIV", "DIVU"};
+    const uint32_t divide_pc = PCFX_RESET_PC + 2U;
+
+    /* MOVEA 2, r0, r1 then RETI. */
+    put_halfword(UINT32_C(0xffffff80), 0xa020U);
+    put_halfword(UINT32_C(0xffffff82), 0x0002U);
+    put_halfword(UINT32_C(0xffffff84), 0x6400U);
+    for (size_t index = 0U; index < 2U; ++index) {
+        char name[96];
+        uint64_t ticks;
+        bool passed = begin_divide(divides[index], 0U, DIVIDE_PSW);
+
+        ticks = machine->clock;
+        passed = passed && pcfx_machine_step(machine) == PCFX_STEP_OK &&
+                 machine->pc == UINT32_C(0xffffff80) &&
+                 sysreg(SR_EIPC) == divide_pc &&
+                 sysreg(SR_EIPSW) == DIVIDE_PSW &&
+                 sysreg(SR_PSW) == UINT32_C(0x0005500f) &&
+                 sysreg(SR_ECR) == UINT32_C(0x1234ff80) &&
+                 machine->gpr[2] == 17U && machine->gpr[30] == 9U &&
+                 /* The divide's own cost; entry adds nothing. */
+                 machine->clock == ticks + (index == 0U ? 38U : 36U);
+        snprintf(name, sizeof(name), "%s by zero enters the handler",
+                 names[index]);
+        report_test(name, passed);
+
+        for (unsigned step = 0U; step < 3U; ++step) {
+            passed = passed && pcfx_machine_step(machine) == PCFX_STEP_OK;
+        }
+        passed = passed && machine->gpr[2] == 8U && machine->gpr[30] == 1U;
+        snprintf(name, sizeof(name), "%s retries after RETI", names[index]);
+        report_test(name, passed);
+
+        passed = begin_divide(divides[index], 3U, DIVIDE_PSW) &&
+                 pcfx_machine_step(machine) == PCFX_STEP_OK &&
+                 machine->pc == divide_pc + 2U &&
+                 sysreg(SR_EIPC) == UINT32_C(0x11111110) &&
+                 sysreg(SR_ECR) == UINT32_C(0x12340000);
+        snprintf(name, sizeof(name), "%s by non-zero takes no exception",
+                 names[index]);
+        report_test(name, passed);
+    }
+    /* EP already set: the duplexed exception, at 0xFFFFFFD0. */
+    put_halfword(UINT32_C(0xffffffd0), 0x6400U);
+    {
+        const uint32_t psw = DIVIDE_PSW | UINT32_C(0x4000);
+        bool passed = begin_divide(0x2441U, 0U, psw) &&
+                      pcfx_machine_step(machine) == PCFX_STEP_OK &&
+                      machine->pc == UINT32_C(0xffffffd0) &&
+                      sysreg(SR_FEPC) == divide_pc &&
+                      sysreg(SR_FEPSW) == psw &&
+                      sysreg(SR_PSW) == UINT32_C(0x0005d00f) &&
+                      sysreg(SR_ECR) == UINT32_C(0xff800000) &&
+                      sysreg(SR_EIPC) == UINT32_C(0x11111110) &&
+                      machine->gpr[2] == 17U && machine->gpr[30] == 9U;
+
+        report_test("a zero divide with EP set is duplexed", passed);
+        passed = passed && pcfx_machine_step(machine) == PCFX_STEP_OK &&
+                 machine->pc == divide_pc && sysreg(SR_PSW) == psw;
+        report_test("RETI returns from it through FEPC", passed);
+    }
+    for (unsigned index = 0U; index < 2U; ++index) {
+        bool passed = begin_divide(0x2441U, 0U,
+                                   DIVIDE_PSW | UINT32_C(0x8000) |
+                                       (index == 0U ? 0U : UINT32_C(0x4000)));
+
+        report_test(index == 0U ? "NP set stops at a zero divide"
+                                : "NP and EP set stop at a zero divide",
+                    passed && stops_unchanged(PCFX_FAULT_ZERO_DIVIDE, 0x09U));
+    }
+    put_halfword(UINT32_C(0xffffffd0), 0U);
+    put_halfword(UINT32_C(0xffffff80), 0U);
+    put_halfword(UINT32_C(0xffffff82), 0U);
+    put_halfword(UINT32_C(0xffffff84), 0U);
+}
+
+/* Cold reset, run a borrowed body from the ROM base to its end, compare. */
+static bool vbrecomp_passes(const struct vbrecomp_case *test)
+{
+    const uint32_t end = PCFX_ROM_BASE + 2U * test->halfwords;
+    unsigned steps = 0U;
+    bool passed = true;
+
+    for (unsigned index = 0U; index < test->halfwords; ++index) {
+        put_halfword(PCFX_ROM_BASE + 2U * index, test->code[index]);
+    }
+    /* The callee: ADD 5, r7 then JMP [r31]. */
+    put_halfword(PCFX_ROM_BASE + 0x40U, 0x44e5U);
+    put_halfword(PCFX_ROM_BASE + 0x42U, 0x181fU);
+    if (!pcfx_machine_reset(machine, rom, PCFX_ROM_SIZE)) {
+        abort();
+    }
+    machine->pc = PCFX_ROM_BASE;
+    set_flags(0U);
+    for (unsigned index = 0U; index < test->setup_count; ++index) {
+        machine->gpr[test->setup[index].reg] = test->setup[index].value;
+    }
+    while (passed && machine->pc != end && steps++ < 64U) {
+        passed = pcfx_machine_step(machine) == PCFX_STEP_OK;
+    }
+    passed = passed && machine->pc == end;
+    for (unsigned index = 0U; index < test->expect_count; ++index) {
+        passed = passed && machine->gpr[test->expect[index].reg] ==
+                               test->expect[index].value;
+    }
+    passed = passed &&
+             (test->flags < 0 || get_flags() == (unsigned)test->flags);
+    for (unsigned index = 0U; index < 0x22U; ++index) {
+        put_halfword(PCFX_ROM_BASE + 2U * index, 0U);
+    }
+    return passed;
+}
+
+static void test_vbrecomp_cases(void)
+{
+    struct vbrecomp_case wrong = vbrecomp_cases[0];
+
+    _Static_assert(sizeof(vbrecomp_cases) / sizeof(vbrecomp_cases[0]) ==
+                       VBRECOMP_CASE_COUNT,
+                   "the borrowed table is complete");
+    for (size_t index = 0U; index < VBRECOMP_CASE_COUNT; ++index) {
+        char name[96];
+
+        snprintf(name, sizeof(name), "vbrecomp %s",
+                 vbrecomp_cases[index].name);
+        report_test(name, vbrecomp_passes(&vbrecomp_cases[index]));
+    }
+    wrong.flags ^= (int)FLAG_Z;
+    report_test("a borrowed case with one flag flipped is rejected",
+                !vbrecomp_passes(&wrong));
+    wrong = vbrecomp_cases[0];
+    wrong.expect[0].value ^= 1U;
+    report_test("a borrowed case with one register changed is rejected",
+                !vbrecomp_passes(&wrong));
 }
 
 static void test_excluded_opcodes(void)
@@ -3943,6 +4112,83 @@ static void test_video_data_registers(void)
                     ports.count == 1U);
 }
 
+/* One write instruction, value r2 at address r1, from a cold reset with the
+ * named selections. */
+static void test_discarded_writes(void)
+{
+    static const struct {
+        const char *name;
+        uint16_t first;
+        uint32_t address;
+        uint32_t value;
+        uint8_t king, encoder, vdc;
+        unsigned count; /* 0 for a kept write */
+    } cases[] = {
+        {"a RAINBOW port write is counted", 0xf441U, 0x200U, 1U, 0, 0, 0, 1},
+        {"a sound port write is counted", 0xf041U, 0x100U, 1U, 0, 0, 0, 1},
+        {"a bus reset write is counted", 0xf441U, 0x700U, 1U, 0, 0, 0, 1},
+        {"a priority write while unmasked is counted", 0xf441U, 0xe80U, 1U,
+         0, 0, 0, 1},
+        {"a video register with no storage is counted", 0xf441U, 0x404U, 1U,
+         0, 0, 0x06, 1},
+        {"an unkept encoder setting is counted", 0xf441U, 0x304U, 1U, 0, 1, 0,
+         1},
+        {"an unkept KING register is counted", 0xf441U, 0x604U, 1U, 0x16, 0,
+         0, 1},
+        {"KING 0x0B with nothing enabled is counted", 0xf441U, 0x604U, 0U,
+         0x0b, 0, 0, 1},
+        {"a word port write counts twice", 0xfc41U, 0x200U, 1U, 0, 0, 0, 2},
+        {"a byte store above RAM is counted", 0xd041U, 0x00200000U, 1U, 0, 0,
+         0, 1},
+        {"a word store to the ignored window counts once", 0xdc41U,
+         0xf8000000U, 1U, 0, 0, 0, 1},
+        {"a kept KING register is not counted", 0xf441U, 0x604U, 1U, 0x09, 0,
+         0, 0},
+        {"a kept video register is not counted", 0xf441U, 0x404U, 1U, 0, 0,
+         0x00, 0},
+        {"the kept encoder mode is not counted", 0xf441U, 0x304U, 1U, 0, 0, 0,
+         0},
+        {"the interrupt mask is not counted", 0xf441U, 0xe40U, 1U, 0, 0, 0,
+         0},
+        {"a RAM store is not counted", 0xdc41U, 0x40U, 1U, 0, 0, 0, 0}
+    };
+    for (size_t index = 0U; index < sizeof(cases) / sizeof(cases[0]);
+         ++index) {
+        uint64_t first = 0U;
+        bool passed = true;
+
+        for (unsigned run = 0U; run < 2U; ++run) {
+            begin(cases[index].first, 0U);
+            machine->gpr[1] = cases[index].address;
+            machine->gpr[2] = cases[index].value;
+            machine->king_select = cases[index].king;
+            machine->video_select = cases[index].encoder;
+            machine->vdc_select[0] = cases[index].vdc;
+            machine->irq_mask = 0U;
+            passed = passed && machine->discarded_writes == 0U &&
+                     pcfx_machine_step(machine) == PCFX_STEP_OK &&
+                     machine->discarded_writes == cases[index].count;
+            if (run == 0U) {
+                first = machine->discarded_writes;
+            }
+            passed = passed && machine->discarded_writes == first;
+        }
+        report_test(cases[index].name, passed);
+    }
+    begin(0xf441U, 0U);
+    machine->gpr[1] = 0x604U;
+    machine->king_select = 0x04U;
+    report_test("a refused write is not counted",
+                pcfx_machine_step(machine) == PCFX_STEP_STOPPED &&
+                    machine->discarded_writes == 0U);
+    begin(0xf441U, 0U);
+    attach_ports(0U);
+    machine->gpr[1] = 0x200U;
+    report_test("a write to attached ports is not counted",
+                pcfx_machine_step(machine) == PCFX_STEP_OK &&
+                    ports.count == 1U && machine->discarded_writes == 0U);
+}
+
 int main(int argc, char **argv)
 {
     if (argc == 2 && strcmp(argv[1], "--quiet") == 0) {
@@ -3965,6 +4211,9 @@ int main(int argc, char **argv)
     test_register_aliases();
     test_conditions();
     test_zero_divide();
+    test_divide_exception();
+    test_vbrecomp_cases();
+    test_discarded_writes();
     test_excluded_opcodes();
     test_system_registers();
     test_loads();

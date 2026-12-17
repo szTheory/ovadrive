@@ -33,10 +33,23 @@ ignores writes, while flags and accesses still happen. `JR` and `JAL` use the
 current PC plus a signed, even 26-bit displacement. Branches take a signed
 nine-bit byte offset with bit 0 ignored. `JMP` clears bit 0 of its target.
 
+`DIV` or `DIVU` by zero raises the V810 exception (code `0xFF80`) with the
+divide as the restore address and registers and flags unchanged. With `PSW` NP
+and EP clear it saves `EIPC` and `EIPSW` and enters `0xFFFFFF80`; with EP set it
+is duplexed through `FEPC` and `FEPSW` to `0xFFFFFFD0`. With NP set, as after
+reset, the guest stops with `zero-divide`; a real V810 writes three words from
+address 0 before halting, which Ovadrive does not. The divide is charged its
+usual clocks and entry adds none; neither timing is established on hardware.
+
+The gate also runs 60 instruction cases borrowed from
+[sp00nznet/vbrecomp](https://github.com/sp00nznet/vbrecomp) under the MIT
+licence, with the notice and changes in `tests/vbrecomp_cases.h`. They come from
+a Virtual Boy project and are not hardware evidence.
+
 Not implemented, and stopped as unsupported:
 
-- `TRAP` needs exception delivery, which does not exist. Only the maskable
-  [timer interrupt](#timer-and-interrupts) is delivered.
+- `TRAP` is not implemented. The only deliveries are the zero-divide exception
+  below and the maskable [interrupts](#timer-and-interrupts).
 - `EI` and `DI` encodings are Virtual Boy additions and are not valid here.
 - Bit-string, floating-point and `CAXI` instructions are outside this scope.
 - Reserved opcodes.
@@ -427,7 +440,8 @@ the same portable C machine as the authored witnesses and libretro.
 
 ```sh
 cc -std=c11 -O2 -Wall -Wextra -Wpedantic -Werror -Isrc \
-    src/pcfx_machine.c tools/firmware-runner.c -o /path/to/local/firmware-runner
+    src/pcfx_machine.c src/pcfx_adpcm.c src/pcfx_video.c \
+    tools/firmware-runner.c -o /path/to/local/firmware-runner
 ```
 
 After separately authorizing the exact lawful local input, qualify it with
@@ -436,6 +450,17 @@ validates the 1 MiB size and SHA-256, and exits before guest reset. The
 expected digest is
 `4b44ccf5d84cc83daa2e6a2bee00fdafa14eb58bdf5859e96d8861a891675417`.
 [Mednafen PC-FX firmware documentation](https://mednafen.github.io/documentation/pcfx.html#Section_firmware_bios)
+
+`--count-writes`, placed before `--run` or `--run-prefix`, ends the record with
+`discarded-writes=N`: how many writes the machine accepted and kept nothing
+from, with no addresses or values. Counted are RAINBOW and sound ports, the bus
+reset port, a priority write while a source is unmasked, video controller
+registers `0x06` to `0x0B` and `0x0E`, encoder settings other than register 0,
+accepted KING registers with no storage, and stores above RAM or into the
+ignored window. A word port write counts twice. Kept and refused writes, writes
+to attached port callbacks, and behaviour a modeled device is meant to have
+(disabled backup writes, ignored high halves, the unkept RAINBOW enable bit) are
+not counted.
 
 For an authorized guest run, use
 `firmware-runner --run "$firmware_path" ATTEMPTS MILLISECONDS NEXT_PC RAM_ADDRESS EXPECTED_WORD`.

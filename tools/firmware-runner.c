@@ -35,6 +35,7 @@ enum exit_status {
 };
 
 struct run_spec {
+    bool count_writes;
     uint32_t attempts;
     uint32_t milliseconds;
     uint32_t next_pc;
@@ -232,6 +233,16 @@ static bool parse_prefix(int count, char *const args[], struct run_spec *spec)
     return true;
 }
 
+/* Ends a run record, with the discarded-write count when asked for. */
+static void end_record(const struct pcfx_machine *machine,
+                       const struct run_spec *spec)
+{
+    if (spec->count_writes) {
+        printf(" discarded-writes=%" PRIu64, machine->discarded_writes);
+    }
+    putchar('\n');
+}
+
 static const char *fault_name(enum pcfx_fault_cause cause)
 {
     switch (cause) {
@@ -292,15 +303,18 @@ static int run_machine(struct pcfx_machine *machine, const uint8_t *bytes,
                     printf(" drive-command=0x%02x atn=%d",
                            (unsigned)stop->drive_command, (int)stop->drive_atn);
                 }
-                printf(" attempts=%" PRIu32 "\n", attempts);
+                printf(" attempts=%" PRIu32, attempts);
+                end_record(machine, spec);
             } else if (stop->has_address) {
                 printf("outcome=guest-stop fault=%s pc=0x%08" PRIx32
-                       " address=0x%08" PRIx32 " attempts=%" PRIu32 "\n",
+                       " address=0x%08" PRIx32 " attempts=%" PRIu32,
                        fault_name(stop->cause), stop->pc, stop->address, attempts);
+                end_record(machine, spec);
             } else {
                 printf("outcome=guest-stop fault=%s pc=0x%08" PRIx32
-                       " attempts=%" PRIu32 "\n",
+                       " attempts=%" PRIu32,
                        fault_name(stop->cause), stop->pc, attempts);
+                end_record(machine, spec);
             }
             return EXIT_GUEST_STOP;
         }
@@ -309,8 +323,9 @@ static int run_machine(struct pcfx_machine *machine, const uint8_t *bytes,
             if (machine->pc != expected_pc) {
                 printf("outcome=wrong-result reason=prefix-pc pc=0x%08" PRIx32
                        " stepped-pc=0x%08" PRIx32 " expected-pc=0x%08" PRIx32
-                       " attempts=%" PRIu32 "\n",
+                       " attempts=%" PRIu32,
                        machine->pc, stepped_pc, expected_pc, attempts);
+                end_record(machine, spec);
                 return EXIT_WRONG_RESULT;
             }
         }
@@ -323,14 +338,16 @@ static int run_machine(struct pcfx_machine *machine, const uint8_t *bytes,
             bool reached = word == spec->ram_word;
             printf("outcome=%s pc=0x%08" PRIx32 " stepped-pc=0x%08" PRIx32
                    " ram-address=0x%08" PRIx32 " word=0x%08" PRIx32
-                   " attempts=%" PRIu32 "\n",
+                   " attempts=%" PRIu32,
                    reached ? "reached" : "wrong-result", machine->pc, stepped_pc,
                    spec->ram_address, word, attempts);
+            end_record(machine, spec);
             return reached ? EXIT_REACHED : EXIT_WRONG_RESULT;
         }
     }
     printf("outcome=budget-exhausted limit=%s pc=0x%08" PRIx32
-           " attempts=%" PRIu32 "\n", limit, machine->pc, attempts);
+           " attempts=%" PRIu32, limit, machine->pc, attempts);
+    end_record(machine, spec);
     return EXIT_BUDGET;
 }
 
@@ -345,6 +362,13 @@ int main(int argc, char **argv)
 {
     struct run_spec spec = {0};
     struct sigaction action = {.sa_handler = watchdog};
+    /* --count-writes before --run or --run-prefix adds a count to the record. */
+    if (argc > 2 && strcmp(argv[1], "--count-writes") == 0 &&
+        strncmp(argv[2], "--run", 5) == 0) {
+        spec.count_writes = true;
+        ++argv;
+        --argc;
+    }
     bool qualify = argc == 3 && strcmp(argv[1], "--qualify") == 0;
     bool run = argc == 8 && strcmp(argv[1], "--run") == 0 &&
                parse_run(argv + 3, &spec);

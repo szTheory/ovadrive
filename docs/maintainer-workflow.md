@@ -14,6 +14,12 @@ The hooks and CI reject reserved private paths in the source index and
 reachable history. Hooks can be bypassed, so configure branch protection on
 `main` to require the `required` check.
 
+`tools/machine-speed.c` times the machine on an authored instruction loop and
+prints how many times real time it ran: build it with `-std=c11 -O2 -Isrc`
+beside the three machine sources and run `machine-speed MILLISECONDS`, in guest
+time. Packaging runs it and records the line with the host load. It is not a
+game or firmware figure, and no gate fails on its value.
+
 Pull requests and releases also run the packaged core in a headless RetroArch,
 built from a pinned commit by `tools/build-retroarch.sh`, and judge the
 recording with `tools/retroarch-capture.py`: a press and release of A must show
@@ -34,3 +40,7 @@ ordinary source file or log. Use explicit package inputs.
 
 Keep machine-specific assets in ignored local directories or external storage.
 The source-only clone contains everything needed to run the source gate.
+
+The publish job runs `tools/publish-release.sh`, which checks the downloaded
+checksum and evidence before anything else. The workflow's `dry_run` input
+defaults to true and creates nothing; clear it, on `main`, to create the draft.

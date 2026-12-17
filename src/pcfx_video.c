@@ -365,6 +365,7 @@ bool pcfx_video_write_vdc(struct pcfx_machine *machine,
         return true;
     case 0x06U: case 0x07U: case 0x08U: /* raster compare and scroll */
     case 0x09U: case 0x0aU: case 0x0bU: case 0x0eU: /* width and timing */
+        ++machine->discarded_writes;
         return true;
     default: /* read address, undefined numbers */
         return false;
@@ -382,7 +383,11 @@ bool pcfx_video_write_encoder(struct pcfx_machine *machine,
         machine->video_fast_dots = (value & UINT32_C(0x8)) != 0U;
         return true;
     }
-    return select != 0x03U && select <= 0x15U;
+    if (select == 0x03U || select > 0x15U) {
+        return false;
+    }
+    ++machine->discarded_writes;
+    return true;
 }
 
 uint32_t pcfx_video_read_vdc_status(struct pcfx_machine *machine,
