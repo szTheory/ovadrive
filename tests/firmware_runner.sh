@@ -7,6 +7,7 @@ scratch=$3
 jump=$4
 sysreg=$5
 window=$6
+backup=$7
 fixture="$scratch/authored image"
 wrong="$scratch/modified image"
 short="$scratch/short image"
@@ -15,6 +16,7 @@ pipe="$scratch/non-regular image"
 jump_fixture="$scratch/register jump image"
 sysreg_fixture="$scratch/system register image"
 window_fixture="$scratch/ignored window image"
+backup_fixture="$scratch/blank backup memory image"
 
 # Reset starts with MOVEA 0, r0, r3 and JR -0xf4. The handler executes
 # MOVEA 0x1234, r0, r1 and ST.W r1, 0x40[r0].
@@ -59,6 +61,16 @@ printf '\140\240\000\000\377\253\014\377' |
     dd of="$window_fixture" bs=1 seek=1048560 conv=notrunc 2>/dev/null
 printf '\100\274\000\370\040\240\064\022\042\324\006\000\040\334\100\000' |
     dd of="$window_fixture" bs=1 seek=1048320 conv=notrunc 2>/dev/null
+
+# Reset is the same MOVEA and JR pair again. The handler builds 0xe8000000 in
+# r2 (MOVHI), writes 3 to port 0xC80 to enable backup memory writes, stores
+# 0x1234 there with ST.H, loads it back with LD.H and stores the result at
+# 0x40. Backup memory is byte-wide, so only 0x34 comes back.
+dd if=/dev/zero of="$backup_fixture" bs=1048576 count=1 2>/dev/null
+printf '\140\240\000\000\377\253\014\377' |
+    dd of="$backup_fixture" bs=1 seek=1048560 conv=notrunc 2>/dev/null
+printf '\100\274\000\350\200\240\003\000\200\364\200\014\040\240\064\022\042\324\000\000\142\304\000\000\140\334\100\000' |
+    dd of="$backup_fixture" bs=1 seek=1048320 conv=notrunc 2>/dev/null
 
 check() {
     want_status=$1
@@ -128,5 +140,10 @@ check 0 'outcome=reached pc=0xffffff10 stepped-pc=0xffffff0c ram-address=0x00000
     "$window" --run "$window_fixture" 6 5000 0xffffff10 0x40 0x1234
 check 2 'outcome=wrong-result pc=0xffffff10 stepped-pc=0xffffff0c ram-address=0x00000040 word=0x00001234 attempts=6' \
     "$window" --run "$window_fixture" 6 5000 0xffffff10 0x40 0x1235
+
+check 0 'outcome=reached pc=0xffffff1c stepped-pc=0xffffff18 ram-address=0x00000040 word=0x00000034 attempts=9' \
+    "$backup" --run "$backup_fixture" 9 5000 0xffffff1c 0x40 0x34
+check 2 'outcome=wrong-result pc=0xffffff1c stepped-pc=0xffffff18 ram-address=0x00000040 word=0x00000034 attempts=9' \
+    "$backup" --run "$backup_fixture" 9 5000 0xffffff1c 0x40 0x1234
 
 printf '%s\n' '# firmware admission and bounded cold-reset replay passed'

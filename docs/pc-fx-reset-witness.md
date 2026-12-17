@@ -66,9 +66,20 @@ attached; with one attached, the callbacks alone decide.
 | `0x00200000` to `0x00ffffff` | data loads and stores, all widths | loads read all one bits; stores ignored |
 | `0xf8000000` to `0xffefffff` | data stores, all widths | ignored |
 | port `0x700` | writes | external bus reset latch, discarded; reads stop |
-| port `0xC80` | writes | backup memory write enables, discarded; reads and backup memory stop |
+| `0xe0000000` to `0xe7ffffff` | data loads and stores, all widths | internal backup memory, 32 KiB of bytes at even addresses, repeating every `0x10000`; odd bytes read all ones and ignore stores |
+| `0xe8000000` to `0xe9ffffff` | data loads and stores, all widths | external backup memory, a second 32 KiB with the same repeat; an odd byte address reaches the byte below it |
+| port `0xC80` | writes | backup memory write enables: bit 0 internal, bit 1 external; 0 at reset; reads of the port stop |
 | port `0x600` | writes | KING register select, low 7 bits kept; 0 at reset |
 | ports `0x604`, `0x606` | writes | KING data, low and high half: discarded for registers that only keep a value (`0x0C`, `0x0D`, `0x0F`, `0x10`, `0x12` to `0x16`, `0x20` to `0x25`, `0x28` to `0x3D`, `0x41` to `0x44`, `0x58` to `0x5A`, `0x5C` to `0x5E`, `0x61`), and for `0x40` and `0x50` to `0x52` when the low half enables and starts nothing; every other register and all reads stop |
+
+In both backup memories a halfword load returns one byte with a zero upper byte,
+a halfword store keeps the low byte, and a word is two halfwords. A store to a
+disabled memory succeeds and changes nothing; loads are never gated. The pinned
+emulator's setting that disables backup memory is not modeled.
+
+Backup memory starts blank in Ovadrive: every cold reset fills both with zeros
+and nothing is persisted. The pinned emulator preloads a structure there, which
+is not copied, so the boot path may differ from it. This choice is reversible.
 
 ## Witness scope
 
@@ -77,7 +88,8 @@ through `0x001fffff`, and a borrowed, immutable 1 MiB ROM span at `0xfff00000`
 through `0xffffffff`. Further regions are listed under
 [reference-behavior regions and ports](#reference-behavior-regions-and-ports).
 ROM admission requires a non-null pointer and exactly 1 MiB; rejected admission
-leaves an active instance intact. Reset clears RAM, sets
+leaves an active instance intact. Reset clears RAM, both backup memories and
+the built-in port latches, sets
 the PC to `0xfffffff0`, initializes all general registers to zero, and keeps
 r0 hardwired to zero. System registers take their documented reset values and
 no port callback is attached.
@@ -198,8 +210,8 @@ conditions, without device behavior; the raw records stay private.
 ### No-disc reset
 
 **Status: pending.** The local stock boot now runs through the regions and
-ports listed above and stops where it reads backup memory, whose contents
-Ovadrive does not model. No drive access or absent-media response has been
+ports listed above, with blank backup memory, and stops at a later unmodeled
+access. No drive access or absent-media response has been
 observed. Use a separate run with media absent. Record the exact
 initial CD/device state, including the drive's tray state and the controller's
 media-presence/status state. Before running, agree on a finite attempt ceiling

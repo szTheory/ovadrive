@@ -1029,6 +1029,176 @@ static void test_backup_control_port(void)
                     port_stops(0xe041U, 0xc80U, 0xc80U));
 }
 
+static bool all_bytes(const uint8_t *bytes, uint8_t value)
+{
+    for (size_t index = 0U; index < PCFX_BACKUP_SIZE; ++index) {
+        if (bytes[index] != value) {
+            return false;
+        }
+    }
+    return true;
+}
+
+/* A load that must succeed and leave the expected word in r2. */
+static bool loads(uint16_t first, uint32_t address, uint32_t expected)
+{
+    return port_step(first, address, 0U) == PCFX_STEP_OK &&
+           machine->gpr[2] == expected;
+}
+
+static bool stores(uint16_t first, uint32_t address, uint32_t value)
+{
+    return port_step(first, address, value) == PCFX_STEP_OK;
+}
+
+static void test_backup_blank(void)
+{
+    struct pcfx_machine *other =
+        (struct pcfx_machine *)calloc(1U, sizeof(*other));
+    bool passed;
+
+    if (other == NULL) {
+        abort();
+    }
+    begin(0U, 0U);
+    memset(machine->backup_internal, 0xa5, PCFX_BACKUP_SIZE);
+    memset(machine->backup_external, 0xa5, PCFX_BACKUP_SIZE);
+    machine->backup_control = 3U;
+    begin(0U, 0U);
+    report_test("every backup memory byte is zero after reset",
+                all_bytes(machine->backup_internal, 0U) &&
+                    all_bytes(machine->backup_external, 0U) &&
+                    machine->backup_control == 0U);
+
+    passed = pcfx_machine_reset(other, rom, PCFX_ROM_SIZE) &&
+             stores(0xf441U, 0xc80U, 3U) &&
+             stores(0xd441U, 0xe0000000U, 0x5aU) &&
+             stores(0xd441U, 0xe8000000U, 0x5aU) &&
+             machine->backup_internal[0] == 0x5aU &&
+             all_bytes(other->backup_internal, 0U) &&
+             all_bytes(other->backup_external, 0U) &&
+             other->backup_control == 0U;
+    report_test("backup memory belongs to one instance", passed);
+    free(other);
+}
+
+/* Port 0xC80 bit 0 enables internal writes and bit 1 external ones. */
+static void test_backup_gating(void)
+{
+    static const uint16_t widths[3] = {0xd041U, 0xd441U, 0xdc41U};
+    bool passed = true;
+
+    for (uint32_t enabled = 0U; enabled < 4U; ++enabled) {
+        for (size_t index = 0U; index < 3U; ++index) {
+            begin(0U, 0U);
+            passed = passed && stores(0xf441U, 0xc80U, 0xfffcU | enabled) &&
+                     machine->backup_control == enabled &&
+                     stores(widths[index], 0xe0000000U, 0x5aU) &&
+                     stores(widths[index], 0xe8000000U, 0x5aU) &&
+                     machine->backup_internal[0] ==
+                         ((enabled & 1U) != 0U ? 0x5aU : 0U) &&
+                     machine->backup_external[0] ==
+                         ((enabled & 2U) != 0U ? 0x5aU : 0U);
+        }
+    }
+    report_test("only an enabled backup memory changes", passed);
+
+    begin(0U, 0U);
+    machine->backup_internal[0] = 0x11U;
+    machine->backup_external[0] = 0x22U;
+    report_test("disabled backup memory still reads",
+                loads(0xc441U, 0xe0000000U, 0x11U) &&
+                    loads(0xc441U, 0xe8000000U, 0x22U));
+}
+
+static void test_backup_access(void)
+{
+    static const uint32_t bases[2] = {0xe0000000U, 0xe8000000U};
+    static const uint32_t ends[2] = {0xe7fffffcU, 0xe9fffffcU};
+    bool passed = true;
+
+    for (size_t index = 0U; index < 2U; ++index) {
+        uint32_t base = bases[index];
+        uint32_t end = ends[index];
+        uint8_t *bytes;
+        begin(0U, 0U);
+        bytes = index == 0U ? machine->backup_internal
+                            : machine->backup_external;
+        passed = passed && stores(0xf441U, 0xc80U, 3U) &&
+                 /* Byte */
+                 stores(0xd041U, base + 4U, 0x181U) && bytes[2] == 0x81U &&
+                 loads(0xc041U, base + 4U, 0xffffff81U) &&
+                 /* Halfword keeps the low byte and reads a zero upper one. */
+                 stores(0xd441U, base + 6U, 0x12b4U) && bytes[3] == 0xb4U &&
+                 loads(0xc441U, base + 6U, 0x000000b4U) &&
+                 /* Word is two halfwords. */
+                 stores(0xdc41U, base + 8U, 0x12345678U) &&
+                 bytes[4] == 0x78U && bytes[5] == 0x34U &&
+                 loads(0xcc41U, base + 8U, 0x00340078U) &&
+                 /* Mirrors every 0x10000. */
+                 loads(0xc441U, base + 0x10006U, 0x000000b4U) &&
+                 stores(0xd441U, base + 0x20000U, 0x66U) &&
+                 bytes[0] == 0x66U &&
+                 /* The last word of the range. */
+                 stores(0xdc41U, end, 0x009a0078U) &&
+                 bytes[PCFX_BACKUP_SIZE - 2U] == 0x78U &&
+                 bytes[PCFX_BACKUP_SIZE - 1U] == 0x9aU &&
+                 loads(0xcc41U, end, 0x009a0078U) &&
+                 loads(0xc441U, end + 2U, 0x0000009aU);
+    }
+    report_test("backup memory round trips at each width", passed);
+
+    begin(0U, 0U);
+    passed = stores(0xf441U, 0xc80U, 3U) &&
+             stores(0xd041U, 0xe0000004U, 0x21U) &&
+             stores(0xd041U, 0xe0000005U, 0x42U) &&
+             machine->backup_internal[2] == 0x21U &&
+             loads(0xc041U, 0xe0000005U, 0xffffffffU) &&
+             loads(0xc041U, 0xe7ffffffU, 0xffffffffU);
+    report_test("odd internal backup bytes read ones and keep nothing",
+                passed);
+
+    passed = stores(0xd041U, 0xe8000005U, 0x42U) &&
+             machine->backup_external[2] == 0x42U &&
+             loads(0xc041U, 0xe8000004U, 0x42U) &&
+             loads(0xc041U, 0xe8000005U, 0x42U) &&
+             stores(0xd041U, 0xe9ffffffU, 0x17U) &&
+             machine->backup_external[PCFX_BACKUP_SIZE - 1U] == 0x17U &&
+             loads(0xc041U, 0xe9ffffffU, 0x17U);
+    report_test("odd external backup bytes reach the even byte", passed);
+}
+
+static void test_backup_bounds(void)
+{
+    static const uint32_t outside[2] = {0xdffffffeU, 0xea000000U};
+    bool passed = true;
+
+    for (size_t index = 0U; index < 2U; ++index) {
+        begin(0xc441U, 0U);
+        machine->backup_control = 3U;
+        machine->gpr[1] = outside[index];
+        passed = passed && stops_at_address(PCFX_FAULT_UNMAPPED_LOAD, 0x31U,
+                                            outside[index]);
+        begin(0xd441U, 0U);
+        machine->backup_control = 3U;
+        machine->gpr[1] = outside[index];
+        machine->gpr[2] = 0x5aU;
+        passed = passed &&
+                 stops_at_address(PCFX_FAULT_UNMAPPED_STORE, 0x35U,
+                                  outside[index]) &&
+                 all_bytes(machine->backup_internal, 0U) &&
+                 all_bytes(machine->backup_external, 0U);
+    }
+    report_test("accesses beside backup memory still stop", passed);
+
+    begin(0U, 0U);
+    machine->pc = 0xe0000000U;
+    report_test("a fetch from backup memory stops",
+                pcfx_machine_step(machine) == PCFX_STEP_STOPPED &&
+                    machine->stop.cause == PCFX_FAULT_UNMAPPED_FETCH &&
+                    machine->stop.address == 0xe0000000U);
+}
+
 static void test_jal_and_reti(void)
 {
     bool passed;
@@ -1152,6 +1322,10 @@ int main(int argc, char **argv)
     test_king_data();
     test_bus_reset_port();
     test_backup_control_port();
+    test_backup_blank();
+    test_backup_gating();
+    test_backup_access();
+    test_backup_bounds();
     test_jal_and_reti();
     test_halfword_sweep();
     if (!quiet) {

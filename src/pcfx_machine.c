@@ -10,6 +10,10 @@
 /* Above RAM, the pinned reference reads all ones and ignores stores. */
 #define PCFX_OPEN_BASE UINT32_C(0x00200000)
 #define PCFX_OPEN_SIZE UINT32_C(0x00e00000)
+#define PCFX_INTERNAL_BASE UINT32_C(0xe0000000)
+#define PCFX_INTERNAL_SIZE UINT32_C(0x08000000)
+#define PCFX_EXTERNAL_BASE UINT32_C(0xe8000000)
+#define PCFX_EXTERNAL_SIZE UINT32_C(0x02000000)
 #define PCFX_DIAG_ROM_ENTRY UINT32_C(0xfffffff0)
 #define PCFX_DIAG_ROM_CODE UINT32_C(0xfff01000)
 #define PCFX_DIAG_MARKER_ADDRESS UINT32_C(0x00008000)
@@ -203,6 +207,75 @@ static bool write_ram(struct pcfx_machine *machine,
     return true;
 }
 
+/* Backup memory is byte-wide on a 16-bit bus: each byte answers at an even
+ * address and repeats every 0x10000. The odd address reaches the same byte in
+ * the external memory and nothing in the internal one. */
+static size_t backup_index(uint32_t address)
+{
+    return (size_t)((address >> 1) & (PCFX_BACKUP_SIZE - 1U));
+}
+
+/* A word load is two halfword accesses, each with a zero upper byte. */
+static bool read_backup(const struct pcfx_machine *machine,
+                        uint32_t address,
+                        uint32_t width,
+                        uint32_t *value)
+{
+    const uint8_t *bytes;
+    bool internal =
+        span_fits(address, width, PCFX_INTERNAL_BASE, PCFX_INTERNAL_SIZE);
+    if (internal) {
+        bytes = machine->backup_internal;
+    } else if (span_fits(address, width, PCFX_EXTERNAL_BASE,
+                         PCFX_EXTERNAL_SIZE)) {
+        bytes = machine->backup_external;
+    } else {
+        return false;
+    }
+    if (internal && width == 1U && (address & 1U) != 0U) {
+        *value = UINT32_C(0xff);
+        return true;
+    }
+    *value = bytes[backup_index(address)];
+    if (width == 4U) {
+        *value |= (uint32_t)bytes[backup_index(address + 2U)] << 16;
+    }
+    return true;
+}
+
+/* A store keeps the low byte of each halfword, and only while enabled. A
+ * disabled store succeeds and changes nothing. */
+static bool write_backup(struct pcfx_machine *machine,
+                         uint32_t address,
+                         uint32_t width,
+                         uint32_t value)
+{
+    uint8_t *bytes;
+    unsigned enable;
+    bool internal =
+        span_fits(address, width, PCFX_INTERNAL_BASE, PCFX_INTERNAL_SIZE);
+    if (internal) {
+        bytes = machine->backup_internal;
+        enable = 1U;
+    } else if (span_fits(address, width, PCFX_EXTERNAL_BASE,
+                         PCFX_EXTERNAL_SIZE)) {
+        bytes = machine->backup_external;
+        enable = 2U;
+    } else {
+        return false;
+    }
+    if ((machine->backup_control & enable) == 0U ||
+        (internal && width == 1U && (address & 1U) != 0U)) {
+        return true;
+    }
+    bytes[backup_index(address)] = (uint8_t)(value & UINT32_C(0xff));
+    if (width == 4U) {
+        bytes[backup_index(address + 2U)] =
+            (uint8_t)((value >> 16) & UINT32_C(0xff));
+    }
+    return true;
+}
+
 /* Loads, stores and port instructions encode their width in the low two
  * opcode bits (byte, halfword, unused, word). */
 static uint32_t access_width(unsigned opcode)
@@ -275,8 +348,10 @@ static bool write_builtin_port(struct pcfx_machine *machine,
                                uint32_t value)
 {
     switch (address) {
-    case PCFX_PORT_BUS_RESET: /* Latches with no modeled reader. */
+    case PCFX_PORT_BUS_RESET: /* Latch with no modeled reader. */
+        return true;
     case PCFX_PORT_BACKUP_CONTROL:
+        machine->backup_control = (uint8_t)(value & UINT32_C(0x3));
         return true;
     case PCFX_PORT_KING_SELECT:
         machine->king_select = (uint8_t)(value & UINT32_C(0x7f));
@@ -835,7 +910,8 @@ enum pcfx_step_result pcfx_machine_step(struct pcfx_machine *machine)
         uint32_t value = 0U;
         if (span_fits(address, width, PCFX_OPEN_BASE, PCFX_OPEN_SIZE)) {
             value = UINT32_MAX >> (32U - width * 8U);
-        } else if (!read_bus(machine, address, width, &value)) {
+        } else if (!read_backup(machine, address, width, &value) &&
+                   !read_bus(machine, address, width, &value)) {
             return stop_at(machine, PCFX_FAULT_UNMAPPED_LOAD,
                            instruction_pc, true, address);
         }
@@ -856,6 +932,8 @@ enum pcfx_step_result pcfx_machine_step(struct pcfx_machine *machine)
                            ~(width - 1U);
         if (!span_fits(address, width, PCFX_OPEN_BASE, PCFX_OPEN_SIZE) &&
             !span_fits(address, width, PCFX_IGNORED_BASE, PCFX_IGNORED_SIZE) &&
+            !write_backup(machine, address, width,
+                          read_register(machine, reg2)) &&
             !write_ram(machine, address, width,
                        read_register(machine, reg2))) {
             return stop_at(machine, PCFX_FAULT_UNMAPPED_STORE,

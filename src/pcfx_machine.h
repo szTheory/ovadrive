@@ -9,6 +9,8 @@
 #define PCFX_ROM_BASE UINT32_C(0xfff00000)
 #define PCFX_ROM_SIZE UINT32_C(0x00100000)
 #define PCFX_RESET_PC UINT32_C(0xfffffff0)
+/* Bytes in each of the internal and external backup memories. */
+#define PCFX_BACKUP_SIZE UINT32_C(0x8000)
 
 #define PCFX_DIAG_TRACK_SIZE 4096U
 #define PCFX_DIAG_SECTOR_SIZE 2048U
@@ -78,6 +80,11 @@ struct pcfx_machine {
     void *io_context;
     /* Built-in port latches, used only while io_context is NULL. */
     uint8_t king_select;
+    /* Backup memory write enables: bit 0 internal, bit 1 external. */
+    uint8_t backup_control;
+    /* Blank at every cold reset; nothing is persisted. */
+    uint8_t backup_internal[PCFX_BACKUP_SIZE];
+    uint8_t backup_external[PCFX_BACKUP_SIZE];
     bool stopped;
     struct pcfx_stop stop;
     uint8_t ram[PCFX_RAM_SIZE];
