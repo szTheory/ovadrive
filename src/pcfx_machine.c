@@ -813,6 +813,29 @@ static uint64_t irq_next_wake(const struct pcfx_machine *machine)
 
 /* NEC maskable interrupt entry. The current PC is the next instruction; the
  * arithmetic flags stay. Entry costs no time, as in the pinned reference. */
+/* Zero division (V810 code 0xff80). The restore PC is the divide's own address;
+ * flags, level and the operands are unchanged. Returns false when NP is set,
+ * where the processor would halt until reset. */
+static bool enter_zero_divide(struct pcfx_machine *machine, uint32_t pc)
+{
+    const uint32_t code = UINT32_C(0xff80);
+    uint32_t psw =
+        pcfx_machine_read_system_register(machine, PCFX_SYSREG_PSW);
+    uint32_t ecr = machine->system_register[PCFX_SYSREG_ECR];
+    uint32_t next = machine->system_register[PCFX_SYSREG_PSW];
+
+    if ((psw & (PCFX_PSW_NP | PCFX_PSW_EP)) != 0U) {
+        return false;
+    }
+    machine->system_register[PCFX_SYSREG_EIPC] = pc;
+    machine->system_register[PCFX_SYSREG_EIPSW] = psw;
+    machine->system_register[PCFX_SYSREG_ECR] =
+        (ecr & UINT32_C(0xffff0000)) | code;
+    machine->system_register[PCFX_SYSREG_PSW] =
+        (next & ~PCFX_PSW_AE) | PCFX_PSW_EP | PCFX_PSW_ID;
+    return true;
+}
+
 static void enter_interrupt(struct pcfx_machine *machine, unsigned level)
 {
     uint32_t code = UINT32_C(0xfe00) + (uint32_t)level * 16U;
@@ -1661,8 +1684,12 @@ enum pcfx_step_result pcfx_machine_step(struct pcfx_machine *machine)
     case 0x0bU: { /* DIVU */
         uint32_t divisor = read_register(machine, reg1);
         if (divisor == 0U) {
-            return stop_at(machine, PCFX_FAULT_ZERO_DIVIDE, instruction_pc,
-                           true, instruction_pc);
+            if (!enter_zero_divide(machine, instruction_pc)) {
+                return stop_at(machine, PCFX_FAULT_ZERO_DIVIDE,
+                               instruction_pc, true, instruction_pc);
+            }
+            next_pc = UINT32_C(0xffffff80);
+            break;
         }
         divide(machine, reg2, read_register(machine, reg2), divisor,
                opcode == 0x09U);
