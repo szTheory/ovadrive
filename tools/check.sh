@@ -43,6 +43,15 @@ public_check=$PWD/tools/check-public-tree.sh
     done
 )
 
+# The firmware runner is a maintainer tool built on POSIX timers and signals.
+posix_runner=yes
+case $(uname -s) in
+    MINGW* | MSYS* | CYGWIN*)
+        posix_runner=no
+        printf '%s\n' '# firmware-runner=skipped (requires POSIX)'
+        ;;
+esac
+
 cc_command=${CC:-cc}
 clang_command=${CLANG:-clang}
 if ! command -v "$cc_command" >/dev/null 2>&1; then
@@ -95,6 +104,7 @@ done
     exit 1
 }
 
+if [ "$posix_runner" = yes ]; then
 # Independently computed SHA-256 of the 1 MiB image in tests/firmware_runner.sh.
 fixture_identity='-DOVADRIVE_TEST_FIRMWARE_SHA256="5e81aef53485ab4bf82a66b4946445e57e00a86a77ca5c5024ac26d38b4b0110"'
 jump_identity='-DOVADRIVE_TEST_FIRMWARE_SHA256="b633c60413eff5b331bd15aaaea8a6290122154ff78241935ecafb51888099fe"'
@@ -138,6 +148,7 @@ sh tests/firmware_runner.sh "$scratch/firmware-runner" "$scratch/authored-runner
     "$scratch/window-runner" "$scratch/backup-runner" "$scratch/raster-runner" \
     "$scratch/select-runner" "$scratch/king-runner" "$scratch/other-stop-runner" \
     "$scratch/drive-runner" "$scratch/irq-runner"
+fi
 
 if ! "$clang_command" --analyze -std=c11 -Wall -Wextra -Wpedantic -Werror \
     -Xanalyzer -analyzer-output=plist -Isrc src/pcfx_machine.c \
@@ -184,12 +195,14 @@ if ! "$clang_command" --analyze -std=c11 -Wall -Wextra -Wpedantic -Werror \
     exit 1
 fi
 
+if [ "$posix_runner" = yes ]; then
 if ! "$clang_command" --analyze -std=c11 -Wall -Wextra -Wpedantic -Werror \
     -Xanalyzer -analyzer-werror -Xanalyzer -analyzer-output=plist -Isrc \
     tools/firmware-runner.c -o "$scratch/firmware-runner.plist" \
     >>"$scratch/analyzer.log" 2>&1; then
     cat "$scratch/analyzer.log" >&2
     exit 1
+fi
 fi
 
 "$clang_command" -std=c11 -Wall -Wextra -Wpedantic -Werror \
@@ -239,6 +252,7 @@ if ! ASAN_OPTIONS=detect_leaks=0:halt_on_error=1 \
     cat "$scratch/libretro-sanitized.tap" >&2
     exit 1
 fi
+if [ "$posix_runner" = yes ]; then
 "$clang_command" -std=c11 -Wall -Wextra -Wpedantic -Werror "$fixture_identity" \
     -fsanitize=address,undefined -fno-sanitize-recover=all \
     -fno-omit-frame-pointer -Isrc src/pcfx_machine.c tools/firmware-runner.c \
@@ -291,4 +305,5 @@ ASAN_OPTIONS=detect_leaks=0:halt_on_error=1 UBSAN_OPTIONS=halt_on_error=1 \
     "$scratch/raster-runner-sanitized" "$scratch/select-runner-sanitized" \
     "$scratch/king-runner-sanitized" "$scratch/other-stop-runner-sanitized" \
     "$scratch/drive-runner-sanitized" "$scratch/irq-runner-sanitized"
+fi
 printf '%s\n' '# clang-static-analysis=passed asan-ubsan=passed'
