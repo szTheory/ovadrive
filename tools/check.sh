@@ -164,6 +164,11 @@ fi
 "$scratch/reset-witness"
 
 "$cc_command" -std=c11 -Wall -Wextra -Wpedantic -Werror \
+    -Isrc src/pcfx_machine.c src/pcfx_adpcm.c src/pcfx_video.c tests/video_probe_witness.c \
+    -o "$scratch/video-probe-witness"
+"$scratch/video-probe-witness"
+
+"$cc_command" -std=c11 -Wall -Wextra -Wpedantic -Werror \
     -Isrc src/pcfx_machine.c src/pcfx_adpcm.c src/pcfx_video.c tests/v810_witness.c \
     -o "$scratch/v810-witness"
 "$scratch/v810-witness"
@@ -180,7 +185,7 @@ fi
 "$scratch/libretro-witness"
 
 # The shipped core is built with -O2, so run the witnesses that way too.
-for witness in reset v810 data_disc; do
+for witness in reset v810 data_disc video_probe; do
     "$cc_command" -std=c11 -O2 -Wall -Wextra -Wpedantic -Werror \
         -Isrc src/pcfx_machine.c src/pcfx_adpcm.c src/pcfx_video.c src/pcfx_diagnostic.c \
         "tests/${witness}_witness.c" \
@@ -246,6 +251,11 @@ sh tests/firmware_runner.sh "$scratch/firmware-runner" "$scratch/authored-runner
     "$scratch/window-runner" "$scratch/backup-runner" "$scratch/raster-runner" \
     "$scratch/select-runner" "$scratch/king-runner" "$scratch/other-stop-runner" \
     "$scratch/drive-runner" "$scratch/irq-runner" "$scratch/atn-runner"
+
+# The video probe's authored fixtures, admission cases and per-layer records.
+mkdir "$scratch/video-probe-harness"
+sh tests/video_probe.sh "$cc_command" "$clang_command" \
+    "$scratch/video-probe-harness"
 
 # A build for real firmware reports whether the RAM word matched, never the word.
 "$cc_command" -std=c11 -Wall -Wextra -Wpedantic -Werror "$fixture_identity" \
@@ -373,9 +383,9 @@ fi
 
 analyzed='src/pcfx_machine.c src/pcfx_adpcm.c src/pcfx_video.c src/pcfx_diagnostic.c
     src/ovadrive_libretro.c tests/reset_witness.c tests/v810_witness.c
-    tests/data_disc_witness.c tests/libretro_witness.c'
+    tests/data_disc_witness.c tests/libretro_witness.c tests/video_probe_witness.c'
 if [ "$posix_runner" = yes ]; then
-    analyzed="$analyzed tools/firmware-runner.c tools/machine-speed.c"
+    analyzed="$analyzed tools/firmware-runner.c tools/machine-speed.c tools/video-probe.c"
 fi
 for source in $analyzed; do
     if ! analyze "$source"; then
@@ -404,6 +414,17 @@ if ! ASAN_OPTIONS=detect_leaks=0:halt_on_error=1 \
     "$scratch/v810-witness-sanitized" --quiet \
     >"$scratch/v810-sanitized.tap" 2>&1; then
     cat "$scratch/v810-sanitized.tap" >&2
+    exit 1
+fi
+"$clang_command" -std=c11 -Wall -Wextra -Wpedantic -Werror \
+    -fsanitize=address,undefined -fno-sanitize-recover=all \
+    -fno-omit-frame-pointer -Isrc src/pcfx_machine.c src/pcfx_adpcm.c src/pcfx_video.c tests/video_probe_witness.c \
+    -o "$scratch/video-probe-witness-sanitized"
+if ! ASAN_OPTIONS=detect_leaks=0:halt_on_error=1 \
+    UBSAN_OPTIONS=halt_on_error=1 \
+    "$scratch/video-probe-witness-sanitized" --quiet \
+    >"$scratch/video-probe-sanitized.tap" 2>&1; then
+    cat "$scratch/video-probe-sanitized.tap" >&2
     exit 1
 fi
 "$clang_command" -std=c11 -Wall -Wextra -Wpedantic -Werror \

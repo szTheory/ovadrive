@@ -441,8 +441,11 @@ void pcfx_video_observe_frame(struct pcfx_machine *machine)
         if (observation->bg_enabled[n] && observation->king_bg_base_seen[n]) {
             scan_king_window(machine, observation->king_bg_bat[n],
                              &nonzero, &distinct, &first, &have_first);
-            scan_king_window(machine, observation->king_bg_cg[n],
-                             &nonzero, &distinct, &first, &have_first);
+            /* One window counted twice would double the counts. */
+            if (observation->king_bg_cg[n] != observation->king_bg_bat[n]) {
+                scan_king_window(machine, observation->king_bg_cg[n],
+                                 &nonzero, &distinct, &first, &have_first);
+            }
         }
         observation->bg_nonzero[n] = nonzero;
         observation->bg_distinct[n] = distinct;
