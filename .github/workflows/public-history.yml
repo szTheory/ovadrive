@@ -33,11 +33,14 @@ jobs:
             dist/preview/ovadrive-preview-linux-x86_64.tar.gz.evidence.txt
           if-no-files-found: error
 
+  retroarch:
+    uses: ./.github/workflows/retroarch.yml
+
   # The one check branch protection requires. Add new pull-request jobs to
   # needs so the protection rule never has to name them.
   required:
     if: always()
-    needs: [private-paths]
+    needs: [private-paths, retroarch]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:

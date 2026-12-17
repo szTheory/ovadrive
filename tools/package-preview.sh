@@ -171,7 +171,7 @@ digest=$(awk '{ print $1 }' "$scratch/$archive_name.sha256")
     printf 'Archive: %s\n' "$archive_name"
     printf 'Archive SHA-256: %s\n' "$digest"
     printf '%s\n' 'Verified scope: exact extracted package; six regular members; ABI and metadata identity; bounded authored fixture; wrong-magic refusal; neutral and port-0 A video callbacks; 800 stereo PCM frames at 48 kHz; unload and deinit output suppression; metadata mismatch negative control.'
-    printf '%s\n' 'Frontend launch and presented output: pending.'
+    printf '%s\n' 'Frontend launch: not part of this smoke. Presented output: pending.'
     printf '%s\n' 'Steam Deck core selection, physical controls, presented video, audible sound and quit: pending.'
 } > "$scratch/$archive_name.evidence.txt"
 

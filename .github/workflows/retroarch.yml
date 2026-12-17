@@ -1,0 +1,57 @@
+name: RetroArch capture
+
+# Runs the packaged core in a headless RetroArch and judges the recorded video
+# and audio. Called by the pull-request gate and by the release, which passes
+# the artifact it is about to publish.
+on:
+  workflow_call:
+    inputs:
+      artifact:
+        description: Preview package artifact to test; empty builds one here
+        type: string
+        default: ""
+
+permissions:
+  contents: read
+
+jobs:
+  capture:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - name: Install the RetroArch build and capture dependencies
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -q -y --no-install-recommends \
+            pkg-config libsdl2-dev libavcodec-dev libavformat-dev \
+            libavdevice-dev libavutil-dev libswscale-dev libswresample-dev \
+            zlib1g-dev ffmpeg
+      # About 70 seconds on a hosted runner, so it is not cached.
+      - name: Build the pinned RetroArch
+        run: sh tools/build-retroarch.sh "$RUNNER_TEMP/retroarch"
+      - name: Build the preview package
+        if: inputs.artifact == ''
+        run: sh tools/package-preview.sh "$RUNNER_TEMP/preview"
+      - name: Fetch the preview package under test
+        if: inputs.artifact != ''
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: ${{ inputs.artifact }}
+          path: ${{ runner.temp }}/preview
+      - name: Record and judge the packaged core
+        run: |
+          python3 tools/retroarch-capture.py \
+            --retroarch "$RUNNER_TEMP/retroarch/retroarch" \
+            --package "$RUNNER_TEMP/preview" --out "$RUNNER_TEMP/capture"
+      - name: Keep the recording and logs of a failed run
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: retroarch-capture-${{ github.sha }}
+          path: |
+            ${{ runner.temp }}/capture/*/capture.mkv
+            ${{ runner.temp }}/capture/*/retroarch.log
+          if-no-files-found: ignore
