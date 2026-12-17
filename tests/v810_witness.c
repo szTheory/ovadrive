@@ -1029,6 +1029,60 @@ static void test_king_subchannel(void)
     report_test("sub-channel start and interrupt bits stop", passed);
 }
 
+/* No medium delivers sub-channel data, so register 0x08 reads as empty. */
+static void test_king_subchannel_read(void)
+{
+    static const struct {
+        uint16_t first;
+        uint32_t port;
+    } reads[] = {
+        {0xe441U, 0x604U}, {0xe441U, 0x606U},
+        {0xec41U, 0x604U}, {0xe041U, 0x604U}
+    };
+    bool passed = true;
+
+    for (size_t index = 0U; index < 4U; ++index) {
+        begin(0U, 0U);
+        passed = passed &&
+                 port_step(0xf441U, 0x600U, 0x08U) == PCFX_STEP_OK &&
+                 port_step(reads[index].first, reads[index].port,
+                           0x5a5a5a5aU) == PCFX_STEP_OK &&
+                 machine->gpr[2] == 0U &&
+                 port_step(0xf441U, 0x604U, 0xfffcU) == PCFX_STEP_OK &&
+                 port_step(reads[index].first, reads[index].port,
+                           0x5a5a5a5aU) == PCFX_STEP_OK &&
+                 machine->gpr[2] == 0U;
+        begin(0U, 0U);
+        passed = passed &&
+                 port_step(0xf441U, 0x600U, 0x08U) == PCFX_STEP_OK &&
+                 port_step(reads[index].first, reads[index].port,
+                           0x5a5a5a5aU) == PCFX_STEP_OK &&
+                 machine->gpr[2] == 0U;
+    }
+    report_test("sub-channel data reads as empty", passed);
+
+    passed = true;
+    for (size_t index = 0U; index < 4U; ++index) {
+        static const struct {
+            uint32_t select;
+            uint16_t first;
+            uint32_t port;
+        } stops[] = {
+            {0x08U, 0xe041U, 0x605U}, {0x08U, 0xe041U, 0x607U},
+            {0x08U, 0xe441U, 0x608U}, {0x0eU, 0xe441U, 0x604U}
+        };
+        begin(0U, 0U);
+        passed = passed &&
+                 port_step(0xf441U, 0x600U, stops[index].select) ==
+                     PCFX_STEP_OK &&
+                 port_step(stops[index].first, stops[index].port, 0U) ==
+                     PCFX_STEP_STOPPED &&
+                 machine->stop.cause == PCFX_FAULT_UNMAPPED_IO &&
+                 machine->stop.address == stops[index].port;
+    }
+    report_test("sub-channel read neighbours still stop", passed);
+}
+
 static void test_bus_reset_port(void)
 {
     begin(0U, 0U);
@@ -1853,6 +1907,7 @@ int main(int argc, char **argv)
     test_king_select();
     test_king_data();
     test_king_subchannel();
+    test_king_subchannel_read();
     test_bus_reset_port();
     test_backup_control_port();
     test_backup_blank();
