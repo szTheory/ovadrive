@@ -440,7 +440,8 @@ the same portable C machine as the authored witnesses and libretro.
 
 ```sh
 cc -std=c11 -O2 -Wall -Wextra -Wpedantic -Werror -Isrc \
-    src/pcfx_machine.c tools/firmware-runner.c -o /path/to/local/firmware-runner
+    src/pcfx_machine.c src/pcfx_adpcm.c src/pcfx_video.c \
+    tools/firmware-runner.c -o /path/to/local/firmware-runner
 ```
 
 After separately authorizing the exact lawful local input, qualify it with
@@ -449,6 +450,17 @@ validates the 1 MiB size and SHA-256, and exits before guest reset. The
 expected digest is
 `4b44ccf5d84cc83daa2e6a2bee00fdafa14eb58bdf5859e96d8861a891675417`.
 [Mednafen PC-FX firmware documentation](https://mednafen.github.io/documentation/pcfx.html#Section_firmware_bios)
+
+`--count-writes`, placed before `--run` or `--run-prefix`, ends the record with
+`discarded-writes=N`: how many writes the machine accepted and kept nothing
+from, with no addresses or values. Counted are RAINBOW and sound ports, the bus
+reset port, a priority write while a source is unmasked, video controller
+registers `0x06` to `0x0B` and `0x0E`, encoder settings other than register 0,
+accepted KING registers with no storage, and stores above RAM or into the
+ignored window. A word port write counts twice. Kept and refused writes, writes
+to attached port callbacks, and behaviour a modeled device is meant to have
+(disabled backup writes, ignored high halves, the unkept RAINBOW enable bit) are
+not counted.
 
 For an authorized guest run, use
 `firmware-runner --run "$firmware_path" ATTEMPTS MILLISECONDS NEXT_PC RAM_ADDRESS EXPECTED_WORD`.

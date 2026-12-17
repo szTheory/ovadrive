@@ -4112,6 +4112,83 @@ static void test_video_data_registers(void)
                     ports.count == 1U);
 }
 
+/* One write instruction, value r2 at address r1, from a cold reset with the
+ * named selections. */
+static void test_discarded_writes(void)
+{
+    static const struct {
+        const char *name;
+        uint16_t first;
+        uint32_t address;
+        uint32_t value;
+        uint8_t king, encoder, vdc;
+        unsigned count; /* 0 for a kept write */
+    } cases[] = {
+        {"a RAINBOW port write is counted", 0xf441U, 0x200U, 1U, 0, 0, 0, 1},
+        {"a sound port write is counted", 0xf041U, 0x100U, 1U, 0, 0, 0, 1},
+        {"a bus reset write is counted", 0xf441U, 0x700U, 1U, 0, 0, 0, 1},
+        {"a priority write while unmasked is counted", 0xf441U, 0xe80U, 1U,
+         0, 0, 0, 1},
+        {"a video register with no storage is counted", 0xf441U, 0x404U, 1U,
+         0, 0, 0x06, 1},
+        {"an unkept encoder setting is counted", 0xf441U, 0x304U, 1U, 0, 1, 0,
+         1},
+        {"an unkept KING register is counted", 0xf441U, 0x604U, 1U, 0x16, 0,
+         0, 1},
+        {"KING 0x0B with nothing enabled is counted", 0xf441U, 0x604U, 0U,
+         0x0b, 0, 0, 1},
+        {"a word port write counts twice", 0xfc41U, 0x200U, 1U, 0, 0, 0, 2},
+        {"a byte store above RAM is counted", 0xd041U, 0x00200000U, 1U, 0, 0,
+         0, 1},
+        {"a word store to the ignored window counts once", 0xdc41U,
+         0xf8000000U, 1U, 0, 0, 0, 1},
+        {"a kept KING register is not counted", 0xf441U, 0x604U, 1U, 0x09, 0,
+         0, 0},
+        {"a kept video register is not counted", 0xf441U, 0x404U, 1U, 0, 0,
+         0x00, 0},
+        {"the kept encoder mode is not counted", 0xf441U, 0x304U, 1U, 0, 0, 0,
+         0},
+        {"the interrupt mask is not counted", 0xf441U, 0xe40U, 1U, 0, 0, 0,
+         0},
+        {"a RAM store is not counted", 0xdc41U, 0x40U, 1U, 0, 0, 0, 0}
+    };
+    for (size_t index = 0U; index < sizeof(cases) / sizeof(cases[0]);
+         ++index) {
+        uint64_t first = 0U;
+        bool passed = true;
+
+        for (unsigned run = 0U; run < 2U; ++run) {
+            begin(cases[index].first, 0U);
+            machine->gpr[1] = cases[index].address;
+            machine->gpr[2] = cases[index].value;
+            machine->king_select = cases[index].king;
+            machine->video_select = cases[index].encoder;
+            machine->vdc_select[0] = cases[index].vdc;
+            machine->irq_mask = 0U;
+            passed = passed && machine->discarded_writes == 0U &&
+                     pcfx_machine_step(machine) == PCFX_STEP_OK &&
+                     machine->discarded_writes == cases[index].count;
+            if (run == 0U) {
+                first = machine->discarded_writes;
+            }
+            passed = passed && machine->discarded_writes == first;
+        }
+        report_test(cases[index].name, passed);
+    }
+    begin(0xf441U, 0U);
+    machine->gpr[1] = 0x604U;
+    machine->king_select = 0x04U;
+    report_test("a refused write is not counted",
+                pcfx_machine_step(machine) == PCFX_STEP_STOPPED &&
+                    machine->discarded_writes == 0U);
+    begin(0xf441U, 0U);
+    attach_ports(0U);
+    machine->gpr[1] = 0x200U;
+    report_test("a write to attached ports is not counted",
+                pcfx_machine_step(machine) == PCFX_STEP_OK &&
+                    ports.count == 1U && machine->discarded_writes == 0U);
+}
+
 int main(int argc, char **argv)
 {
     if (argc == 2 && strcmp(argv[1], "--quiet") == 0) {
@@ -4136,6 +4213,7 @@ int main(int argc, char **argv)
     test_zero_divide();
     test_divide_exception();
     test_vbrecomp_cases();
+    test_discarded_writes();
     test_excluded_opcodes();
     test_system_registers();
     test_loads();

@@ -916,6 +916,8 @@ static bool write_system_port(struct pcfx_machine *machine,
             bool high = address == PCFX_PORT_IRQ_PRIORITY_HIGH;
             machine->irq_priority[high] =
                 (uint16_t)(value & (high ? UINT32_C(0x1ff) : UINT32_C(0xfff)));
+        } else {
+            ++machine->discarded_writes;
         }
         return true;
     case PCFX_PORT_TIMER_CONTROL:
@@ -1131,11 +1133,13 @@ static bool write_builtin_port(struct pcfx_machine *machine,
     /* Decoder settings; the decoder needs a transfer that stays refused. */
     if (span_fits(address, 2U, PCFX_PORT_RAINBOW, PCFX_PORT_RAINBOW_SIZE) &&
         (address & 1U) == 0U) {
+        ++machine->discarded_writes;
         return true;
     }
     /* Sound registers; they change only what is heard. */
     if (span_fits(address, 2U, PCFX_PORT_PSG_BASE, PCFX_PORT_SOUND_SIZE) &&
         (address & 1U) == 0U) {
+        ++machine->discarded_writes;
         return true;
     }
     switch (address) {
@@ -1149,6 +1153,7 @@ static bool write_builtin_port(struct pcfx_machine *machine,
     case PCFX_PORT_VCE_DATA:
         return pcfx_video_write_encoder(machine, value);
     case PCFX_PORT_BUS_RESET: /* Latch with no modeled reader. */
+        ++machine->discarded_writes;
         return true;
     case PCFX_PORT_BACKUP_CONTROL:
         machine->backup_control = (uint8_t)(value & UINT32_C(0x3));
@@ -1196,8 +1201,15 @@ static bool write_builtin_port(struct pcfx_machine *machine,
             return true;
         }
         keep_king_register(machine, address != PCFX_PORT_KING_DATA, value);
-        return king_write_is_inert(machine->king_select,
-                                   address != PCFX_PORT_KING_DATA, value);
+        if (!king_write_is_inert(machine->king_select,
+                                 address != PCFX_PORT_KING_DATA, value)) {
+            return false;
+        }
+        uint32_t mask;
+        if (king_kept_register(machine, &mask) == NULL) {
+            ++machine->discarded_writes;
+        }
+        return true;
     default:
         return width == 2U && write_system_port(machine, address, value);
     }
@@ -1856,9 +1868,10 @@ enum pcfx_step_result pcfx_machine_step(struct pcfx_machine *machine)
         uint32_t address = (read_register(machine, reg1) +
                             sign_extend_16(second)) &
                            ~(width - 1U);
-        if (!span_fits(address, width, PCFX_OPEN_BASE, PCFX_OPEN_SIZE) &&
-            !span_fits(address, width, PCFX_IGNORED_BASE, PCFX_IGNORED_SIZE) &&
-            !write_backup(machine, address, width,
+        if (span_fits(address, width, PCFX_OPEN_BASE, PCFX_OPEN_SIZE) ||
+            span_fits(address, width, PCFX_IGNORED_BASE, PCFX_IGNORED_SIZE)) {
+            ++machine->discarded_writes;
+        } else if (!write_backup(machine, address, width,
                           read_register(machine, reg2)) &&
             !write_ram(machine, address, width,
                        read_register(machine, reg2))) {

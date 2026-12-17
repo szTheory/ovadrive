@@ -266,6 +266,9 @@ struct pcfx_machine {
      * 21.47727 MHz). Executed instructions advance it, and a halted step
      * moves it to the timer expiry or vertical blank that wakes the CPU. */
     uint64_t clock;
+    /* Writes accepted and then thrown away since cold reset: a count only,
+     * which the guest cannot read and nothing depends on. */
+    uint64_t discarded_writes;
     bool stopped;
     struct pcfx_stop stop;
     /* Blank at every cold reset. */
