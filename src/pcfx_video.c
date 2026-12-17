@@ -28,6 +28,12 @@
 #define PCFX_VDC_LATCHED_STATUS UINT8_C(0x38)
 /* Video clocks one sprite table transfer takes. */
 #define PCFX_VDC_TABLE_CLOCKS UINT32_C(1024)
+/* Encoder picture mode bits 8 and 9: the VCE composes VDC background and
+ * sprites. Bits 10 to 13: KING backgrounds 0 to 3. Bit 14: RAINBOW. */
+#define PCFX_VCE_VDC_BG_ENABLE UINT32_C(0x00000100)
+#define PCFX_VCE_VDC_SPR_ENABLE UINT32_C(0x00000200)
+#define PCFX_VCE_BG0_ENABLE UINT32_C(0x00000400)
+#define PCFX_VCE_RAINBOW_ENABLE UINT32_C(0x00004000)
 
 /* Steps the raster line by line to the clock under the current mode. Mode bit
  * 0 sets the frame length at each step; bit 1 is sampled when the line wraps,
@@ -299,6 +305,9 @@ void pcfx_video_advance(struct pcfx_machine *machine, uint64_t clock)
             finish_transfers(machine, chip, next);
         }
         advance_video(raster, next);
+        if (raster->line == 0U && machine->video_observation.enabled) {
+            pcfx_video_observe_frame(machine);
+        }
         for (unsigned chip = 0U; chip < 2U; ++chip) {
             start_line(machine, chip);
         }
@@ -309,6 +318,76 @@ void pcfx_video_advance(struct pcfx_machine *machine, uint64_t clock)
     }
     for (unsigned chip = 0U; chip < 2U; ++chip) {
         finish_transfers(machine, chip, clock);
+    }
+}
+
+void pcfx_video_observe_vdc_control(struct pcfx_machine *machine,
+                                    unsigned chip,
+                                    uint16_t word)
+{
+    struct pcfx_video_observation *observation = &machine->video_observation;
+    bool enabled = (word & PCFX_VDC_DISPLAY_BITS) != 0U;
+
+    observation->write_pc = machine->pc;
+    observation->vdc_enabled[chip] = enabled;
+    if (enabled && !observation->enable_seen) {
+        observation->enable_seen = true;
+        observation->enable_attempt = observation->attempt;
+        observation->enable_pc = machine->pc;
+        observation->enable_layers |=
+            chip == 0U ? PCFX_OBSERVE_VDC_A : PCFX_OBSERVE_VDC_B;
+    }
+}
+
+void pcfx_video_observe_vce_mode(struct pcfx_machine *machine, uint32_t word)
+{
+    struct pcfx_video_observation *observation = &machine->video_observation;
+    for (unsigned n = 0U; n < 4U; ++n) {
+        observation->bg_enabled[n] =
+            (word & (PCFX_VCE_BG0_ENABLE << n)) != 0U;
+    }
+    observation->vce_vdc_bg_enable =
+        (word & PCFX_VCE_VDC_BG_ENABLE) != 0U;
+    observation->vce_vdc_spr_enable =
+        (word & PCFX_VCE_VDC_SPR_ENABLE) != 0U;
+    observation->rainbow_layer_enable =
+        (word & PCFX_VCE_RAINBOW_ENABLE) != 0U;
+}
+
+void pcfx_video_observe_frame(struct pcfx_machine *machine)
+{
+    struct pcfx_video_observation *observation = &machine->video_observation;
+    uint32_t layers = 0U;
+
+    for (unsigned chip = 0U; chip < 2U; ++chip) {
+        uint32_t nonzero = 0U;
+        uint32_t distinct = 0U;
+        uint16_t first_nonzero = 0U;
+        bool have_first = false;
+        for (uint32_t i = 0U; i < PCFX_VIDEO_HALFWORDS; ++i) {
+            uint16_t halfword = machine->video_memory[chip][i];
+            if (halfword == 0U) {
+                continue;
+            }
+            ++nonzero;
+            if (!have_first) {
+                first_nonzero = halfword;
+                have_first = true;
+            } else if (halfword != first_nonzero) {
+                ++distinct;
+            }
+        }
+        observation->vdc_nonzero[chip] = nonzero;
+        observation->vdc_distinct[chip] = distinct;
+        if (observation->vdc_enabled[chip] && nonzero >= 2U && distinct != 0U) {
+            layers |= chip == 0U ? PCFX_OBSERVE_VDC_A : PCFX_OBSERVE_VDC_B;
+        }
+    }
+    if (!observation->nonuniform_seen && layers != 0U) {
+        observation->nonuniform_seen = true;
+        observation->nonuniform_attempt = observation->attempt;
+        observation->nonuniform_pc = machine->pc;
+        observation->nonuniform_layers = layers;
     }
 }
 
@@ -334,6 +413,9 @@ bool pcfx_video_write_vdc(struct pcfx_machine *machine,
             return false;
         }
         vdc->control = word;
+        if (machine->video_observation.enabled) {
+            pcfx_video_observe_vdc_control(machine, chip, word);
+        }
         return true;
     case 0x0cU:
         vdc->vertical_sync = word;
@@ -381,6 +463,9 @@ bool pcfx_video_write_encoder(struct pcfx_machine *machine,
         machine->video_raster.mode = (uint8_t)(value & UINT32_C(0x3));
         /* A running transfer keeps the video clock it started with. */
         machine->video_fast_dots = (value & UINT32_C(0x8)) != 0U;
+        if (machine->video_observation.enabled) {
+            pcfx_video_observe_vce_mode(machine, value);
+        }
         return true;
     }
     if (select == 0x03U || select > 0x15U) {

@@ -102,6 +102,51 @@ struct pcfx_video_raster {
     bool field_is_odd;
 };
 
+/* Layer bits for the derived observation block, in reporting order. */
+#define PCFX_OBSERVE_VDC_A UINT32_C(0x01)
+#define PCFX_OBSERVE_VDC_B UINT32_C(0x02)
+#define PCFX_OBSERVE_BG0 UINT32_C(0x04)
+#define PCFX_OBSERVE_BG1 UINT32_C(0x08)
+#define PCFX_OBSERVE_BG2 UINT32_C(0x10)
+#define PCFX_OBSERVE_BG3 UINT32_C(0x20)
+#define PCFX_OBSERVE_RAINBOW UINT32_C(0x40)
+
+/* Derived video state a host tool may observe: booleans, counts, guest
+ * attempts and PCs only, never a register word, a halfword or a hash. The
+ * guest cannot read it and nothing depends on it until a host tool enables it
+ * after a cold reset. All zero at every cold reset. */
+struct pcfx_video_observation {
+    bool enabled;
+    uint32_t attempt;  /* The step the observer is currently inside. */
+    uint32_t write_pc; /* The PC of the last observed write. */
+    bool enable_seen;
+    uint32_t enable_attempt;
+    uint32_t enable_pc;
+    uint32_t enable_layers;
+    bool nonuniform_seen;
+    uint32_t nonuniform_attempt;
+    uint32_t nonuniform_pc;
+    uint32_t nonuniform_layers;
+    bool vdc_enabled[2];
+    uint32_t vdc_nonzero[2];
+    uint32_t vdc_distinct[2];
+    bool bg_enabled[4];
+    uint32_t bg_nonzero[4];
+    uint32_t bg_distinct[4];
+    bool vce_vdc_bg_enable;
+    bool vce_vdc_spr_enable;
+    bool rainbow_transfer_enable;
+    bool rainbow_layer_enable;
+    uint32_t king_nonzero;
+    uint32_t rainbow_nonzero;
+    uint32_t rainbow_distinct;
+    bool rainbow_counts_valid;
+    bool king_bg_base_seen[4];
+    uint32_t king_bg_bat[4];
+    uint32_t king_bg_cg[4];
+    uint32_t king_writes_since_sample;
+};
+
 struct pcfx_stop {
     enum pcfx_fault_cause cause;
     uint32_t pc;
@@ -257,6 +302,8 @@ struct pcfx_machine {
     struct pcfx_video_raster video_raster;
     /* Picture mode bit 3: a video clock is 3 master clocks in place of 4. */
     bool video_fast_dots;
+    /* Derived observation a host tool opts into after a cold reset. */
+    struct pcfx_video_observation video_observation;
     /* Backup memory write enables: bit 0 internal, bit 1 external. */
     uint8_t backup_control;
     /* Blank at every cold reset; nothing is persisted. */

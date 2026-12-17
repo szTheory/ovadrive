@@ -31,5 +31,16 @@ uint64_t pcfx_video_next_raster_line(const struct pcfx_machine *machine);
  * still be down there. */
 uint64_t pcfx_video_next_event(const struct pcfx_machine *machine,
                                unsigned chip);
+/* Records a controller's kept control word: the per-chip display enable and
+ * the first enable event. Call only while observation is enabled. */
+void pcfx_video_observe_vdc_control(struct pcfx_machine *machine,
+                                    unsigned chip,
+                                    uint16_t word);
+/* Records the encoder picture mode's global composition and layer enables.
+ * Call only while observation is enabled. */
+void pcfx_video_observe_vce_mode(struct pcfx_machine *machine, uint32_t word);
+/* Samples the frame predicate at the raster line-0 wrap. Call only while
+ * observation is enabled; it changes no raster, clock or status. */
+void pcfx_video_observe_frame(struct pcfx_machine *machine);
 
 #endif
