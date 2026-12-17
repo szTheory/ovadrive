@@ -127,6 +127,14 @@ struct pcfx_vdc {
     uint8_t status;          /* Bit 5: vertical blank seen; a read clears. */
 };
 
+/* One pad port's scan, with no controller attached. All zero after a cold
+ * reset. */
+struct pcfx_pad_scan {
+    uint64_t done_clock; /* When the running scan latches, or 0 for none. */
+    uint8_t control;     /* Low three bits; bit 0 starts a scan. */
+    bool latched;        /* A finished scan not yet read. */
+};
+
 /* Internal per-instance state. ROM bytes are borrowed and immutable. */
 struct pcfx_machine {
     const uint8_t *rom;
@@ -164,6 +172,7 @@ struct pcfx_machine {
     uint8_t king_select;
     uint8_t vdc_select[2];
     struct pcfx_vdc vdc[2];
+    struct pcfx_pad_scan pad_scan[2];
     /* Served by the built-in KING ports. */
     struct pcfx_drive drive;
     /* KING registers the guest can read back: DMA address (18 bits) and size

@@ -2665,6 +2665,85 @@ static void test_vertical_blank(void)
                     ports.count == 1U && machine->vdc[0].status == 0x20U);
 }
 
+/* A scan of an empty port latches zero data after 1536 clocks. */
+static void test_pad_scan(void)
+{
+    static struct pcfx_machine other;
+    bool passed = true;
+    uint64_t start;
+
+    for (uint32_t port = 0x00U; port <= 0x80U; port += 0x80U) {
+        begin(0U, 0U);
+        start = 100U;
+        machine->clock = start;
+        passed = passed && port_write(port, 5U);
+        machine->clock = start + 1530U;
+        passed = passed && port_reads(port, 0U) && port_reads(0xe00U, 0U);
+        machine->clock = start + 1536U;
+        passed = passed && port_reads(port, 8U) && port_reads(0xe00U, 0x10U) &&
+                 port_reads(port ^ 0x80U, 0U) &&
+                 (machine->pad_scan[port >> 7].control == 4U) &&
+                 port_reads(port + 0x42U, 0U) && port_reads(port, 8U) &&
+                 port_reads(port + 0x40U, 0U) && port_reads(port, 0U) &&
+                 port_reads(0xe00U, 0U);
+    }
+    report_test("a pad scan latches after 1536 clocks and a low read "
+                "acknowledges it", passed);
+
+    begin(0U, 0U);
+    passed = port_write(0x00U, 4U);
+    machine->clock = 5000U;
+    report_test("a control write without the start bit scans nothing",
+                passed && port_reads(0x00U, 0U) && port_reads(0xe00U, 0U));
+
+    begin(0U, 0U);
+    passed = port_write(0x00U, 1U);
+    if (!pcfx_machine_reset(&other, rom, PCFX_ROM_SIZE)) {
+        abort();
+    }
+    passed = passed && other.pad_scan[0].done_clock == 0U;
+    begin(0U, 0U);
+    report_test("pad scan state is per instance and reset to zero",
+                passed && machine->pad_scan[0].done_clock == 0U &&
+                    !machine->pad_scan[0].latched);
+
+    /* Level 8 plus bits 0 to 2 of the second priority register. */
+    put_halfword(0xfffffea0U, 0x6400U);
+    begin(0U, 0U);
+    passed = port_write(0xe40U, 0x7fU) && port_write(0xec0U, 2U) &&
+             port_write(0xe40U, 0x6fU) &&
+             port_write(0x00U, 1U);
+    machine->clock = 2000U;
+    machine->system_register[5] = 0U;
+    put_halfword(PCFX_RESET_PC, 0U);
+    machine->pc = PCFX_RESET_PC;
+    report_test("an unmasked pad scan interrupt is taken",
+                passed && pcfx_machine_step(machine) == PCFX_STEP_OK &&
+                    machine->pc == 0xfffffea0U);
+    begin(0U, 0U);
+    passed = port_write(0x00U, 1U);
+    machine->clock = 2000U;
+    machine->system_register[5] = 0U;
+    put_halfword(PCFX_RESET_PC, 0U);
+    machine->pc = PCFX_RESET_PC;
+    report_test("a masked pad scan interrupt is not taken",
+                passed && pcfx_machine_step(machine) == PCFX_STEP_OK &&
+                    machine->pc == PCFX_RESET_PC + 2U);
+
+    put_halfword(0xfffffe80U, 0x6400U);
+    begin(0U, 0U);
+    passed = port_write(0x00U, 1U);
+    start = machine->pad_scan[0].done_clock;
+    machine->irq_mask = 0x6fU;
+    machine->system_register[5] = 0U;
+    put_halfword(PCFX_RESET_PC, 0x6800U); /* HALT */
+    machine->pc = PCFX_RESET_PC;
+    report_test("HALT waits to the pad scan and is interrupted",
+                passed && pcfx_machine_step(machine) == PCFX_STEP_OK &&
+                    pcfx_machine_step(machine) == PCFX_STEP_OK &&
+                    machine->clock == start && machine->pc == 0xfffffe80U);
+}
+
 /* With nothing attached and no scan started, the pad ports read zero. */
 static void test_idle_pad_ports(void)
 {
@@ -2683,12 +2762,11 @@ static void test_idle_pad_ports(void)
              machine->gpr[2] == 0U;
     report_test("a word read of pad data takes both halves", passed);
 
-    report_test("pad neighbours, byte reads and scan writes stop",
+    report_test("pad neighbours, byte reads and data writes stop",
                 port_stops(0xe041U, 0x40U, 0x40U) &&
                     port_stops(0xe441U, 0x02U, 0x02U) &&
                     port_stops(0xe441U, 0x44U, 0x44U) &&
-                    port_stops(0xf441U, 0x00U, 0x00U) &&
-                    port_stops(0xf441U, 0x80U, 0x80U) &&
+                    port_stops(0xf441U, 0x02U, 0x02U) &&
                     port_stops(0xf441U, 0x40U, 0x40U));
 
     begin(0U, 0U);
@@ -3007,6 +3085,7 @@ int main(int argc, char **argv)
     test_halt();
     test_vertical_blank();
     test_idle_pad_ports();
+    test_pad_scan();
     test_clock_stops_and_replay();
     test_video_status();
     test_video_status_port();

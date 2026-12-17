@@ -73,7 +73,8 @@ attached; with one attached, the callbacks alone decide.
 | `0xe8000000` to `0xe9ffffff` | data loads and stores, all widths | external backup memory, a second 32 KiB with the same repeat; an odd byte address reaches the byte below it |
 | `0xea000000` to `0xefffffff` | data loads, all widths | read all one bits; stores stop |
 | port `0xC80` | writes | backup memory write enables: bit 0 internal, bit 1 external; 0 at reset; reads of the port stop |
-| ports `0x00`, `0x80`, `0x40`, `0x42`, `0xC0`, `0xC2` | halfword reads | pad status and data of an idle console: 0, since no controller is attached and the control write that starts a scan stops; emulator behavior; writes and byte reads stop |
+| ports `0x00`, `0x80`, `0x40`, `0x42`, `0xC0`, `0xC2` | halfword reads | [pad scan](#pad-scan) status and data of an idle console; byte reads and data writes stop |
+| ports `0x00`, `0x80` | writes | [pad scan](#pad-scan) control, low 3 bits kept, 0 at reset |
 | even ports `0x100` to `0x13E` | writes | sound registers, discarded, since they change only what is heard; reads stop |
 | even ports `0x200` to `0x216` | writes | RAINBOW decoder settings, discarded; reads stop |
 | port `0x300` | writes, halfword reads | write: the selected encoder register, low 5 bits kept, 0 at reset; read: video encoder status from the [machine clock](#machine-clock-and-video-status), with the selected encoder register in bits 0 to 4; byte reads stop |
@@ -209,7 +210,7 @@ callbacks, such as the diagnostic guest, never raises an interrupt.
 | Control | `0xF00` | bit 0 interrupt enable, bit 1 run, bit 2 interrupt request; 0 at reset. Writing bit 2 clear acknowledges, writing it set raises the request |
 | Period | `0xF80` | 16 bits, 0 counts as 65536; a write applies at the next reload or restart |
 | Counter | `0xFC0` | read only; master ticks left, divided by 15 and rounded up, low 16 bits |
-| Pending | `0xE00` | read only; bit `0x40` is the timer's request and bits `0x08` and `0x02` the vertical blank of the first and second video controller, masked or not |
+| Pending | `0xE00` | read only; bit `0x40` is the timer's request bit `0x10` a finished pad scan and bits `0x08` and `0x02` the vertical blank of the first and second video controller, masked or not |
 | Mask | `0xE40` | 7 bits, 1 masks; reads `0xFFFF` after reset until written. The bits are those of Pending |
 | Priorities | `0xE80`, `0xEC0` | 12 and 9 bits, 0 at reset; a write is kept only while the mask holds `0x7F`, otherwise accepted and ignored |
 
@@ -219,7 +220,8 @@ period and, with interrupt enable set, sets the request. With run clear the
 count is frozen.
 
 Delivery and `HALT` follow NEC U10082EJ1V0UM00. A source's level is 8 plus a
-3-bit priority: bits 6 to 8 of the `0xEC0` value for the timer, and bits 9 to 11
+3-bit priority: bits 6 to 8 of the `0xEC0` value for the timer, bits 0 to 2 of
+it for the pads, and bits 9 to 11
 and 3 to 5 of the `0xE80` value for the first and second video controller. The
 highest level of the pending, unmasked sources is taken. It is refused while PSW
 `NP`, `EP` or `ID` is set, or when the level is below PSW `I3` to `I0`. On entry `EIPC` takes
@@ -229,8 +231,8 @@ level times 16 (the upper half is kept), `EP` and `ID` are set, `AE` is cleared,
 the level times 16. Flags do not change.
 
 `HALT` waits for an accepted interrupt, and `EIPC` then holds the address after
-it. If no pending source would be accepted and neither the timer nor an enabled
-vertical blank can raise one that would, the next step stops the guest with
+it. If no pending source would be accepted and neither the timer, a running pad
+scan nor an enabled vertical blank can raise one that would, the next step stops the guest with
 `halt-no-wake` instead of waiting.
 
 Three simplifications:
@@ -263,6 +265,16 @@ Approximations: the event is at the start of the line, not at a dot inside it;
 the registers are used as they stand when the line begins, not latched at sync;
 and a display window short enough to open twice in one frame raises once. No
 pixel, sprite or memory transfer is modeled.
+
+### Pad scan
+
+The pad ports model an idle console, with no controller attached and no button
+pressed, following the pinned emulator's behavior. Writing port `0x00` or
+`0x80` with bit 0 set where it was clear starts a scan of that port. After 1536
+master ticks the scan latches: bit 0 of the control clears, the status read at
+the same port shows `0x8`, and the pad interrupt line goes up. The latched data
+at `0x40` and `0x42` (or `0xC0` and `0xC2`) is zero. Reading the low half
+clears that port's latch; the line stays up while either port is latched.
 
 ## Witness scope
 

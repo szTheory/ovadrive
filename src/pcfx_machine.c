@@ -52,6 +52,11 @@
 #define PCFX_IRQ_MASK_BITS UINT16_C(0x007f)
 #define PCFX_IRQ_VDC_A UINT16_C(0x0008)
 #define PCFX_IRQ_VDC_B UINT16_C(0x0002)
+#define PCFX_IRQ_PAD UINT16_C(0x0010)
+/* Master clock ticks from starting a pad scan to its latch. */
+#define PCFX_PAD_SCAN_CLOCKS UINT32_C(1536)
+#define PCFX_PAD_SCAN_START UINT32_C(0x01)
+#define PCFX_PAD_SCAN_DONE UINT32_C(0x0008)
 /* Video controller control bit 3 and status bit 5: vertical blank. */
 #define PCFX_VDC_BLANK_ENABLE UINT16_C(0x0008)
 #define PCFX_VDC_BLANK_STATUS UINT8_C(0x20)
@@ -729,15 +734,45 @@ static void advance_timer(struct pcfx_machine *machine)
     }
 }
 
+/* Latches every pad scan whose time has come and clears its start bit. */
+static void advance_pads(struct pcfx_machine *machine)
+{
+    for (unsigned port = 0U; port < 2U; ++port) {
+        struct pcfx_pad_scan *scan = &machine->pad_scan[port];
+        if (scan->done_clock != 0U && machine->clock >= scan->done_clock) {
+            scan->done_clock = 0U;
+            scan->latched = true;
+            scan->control &= (uint8_t)~PCFX_PAD_SCAN_START;
+        }
+    }
+}
+
+/* A scan starts when the start bit goes from clear to set. */
+static void write_pad_control(struct pcfx_machine *machine,
+                              unsigned port,
+                              uint32_t value)
+{
+    struct pcfx_pad_scan *scan = &machine->pad_scan[port];
+    advance_pads(machine);
+    if ((value & PCFX_PAD_SCAN_START) != 0U &&
+        (scan->control & PCFX_PAD_SCAN_START) == 0U) {
+        scan->done_clock = machine->clock + PCFX_PAD_SCAN_CLOCKS;
+    }
+    scan->control = (uint8_t)(value & UINT32_C(0x7));
+}
+
 /* The sources' bits in the controller's mask and pending registers. */
-static const uint16_t irq_sources[3] = {PCFX_IRQ_TIMER, PCFX_IRQ_VDC_A,
-                                        PCFX_IRQ_VDC_B};
+static const uint16_t irq_sources[4] = {PCFX_IRQ_TIMER, PCFX_IRQ_PAD,
+                                        PCFX_IRQ_VDC_A, PCFX_IRQ_VDC_B};
 
 static uint16_t irq_pending(const struct pcfx_machine *machine)
 {
     uint16_t pending = 0U;
     if ((machine->timer_control & PCFX_TIMER_REQUEST) != 0U) {
         pending |= PCFX_IRQ_TIMER;
+    }
+    if (machine->pad_scan[0].latched || machine->pad_scan[1].latched) {
+        pending |= PCFX_IRQ_PAD;
     }
     if ((machine->vdc[0].status & PCFX_VDC_BLANK_STATUS) != 0U) {
         pending |= PCFX_IRQ_VDC_A;
@@ -748,13 +783,16 @@ static uint16_t irq_pending(const struct pcfx_machine *machine)
     return pending;
 }
 
-/* A source's level, 8 to 15, from its three priority bits: the timer's in the
- * second priority register, the video controllers' in the first. */
+/* A source's level, 8 to 15, from its three priority bits: the timer's and the
+ * pads' in the second priority register, the video controllers' in the
+ * first. */
 static unsigned irq_level(const struct pcfx_machine *machine, uint16_t source)
 {
     unsigned priority =
         source == PCFX_IRQ_TIMER
             ? (unsigned)machine->irq_priority[1] >> 6
+        : source == PCFX_IRQ_PAD
+            ? (unsigned)machine->irq_priority[1]
             : (unsigned)machine->irq_priority[0] >>
                   (source == PCFX_IRQ_VDC_A ? 9U : 3U);
     return 8U + (priority & 7U);
@@ -776,7 +814,7 @@ static unsigned irq_accepted_level(const struct pcfx_machine *machine)
 {
     uint16_t pending = irq_pending(machine);
     unsigned level = 0U;
-    for (size_t index = 0U; index < 3U; ++index) {
+    for (size_t index = 0U; index < 4U; ++index) {
         uint16_t source = irq_sources[index];
         if ((pending & source) != 0U &&
             irq_source_accepted(machine, source) &&
@@ -797,6 +835,13 @@ static uint64_t irq_next_wake(const struct pcfx_machine *machine)
             (PCFX_TIMER_RUN | PCFX_TIMER_ENABLE) &&
         irq_source_accepted(machine, PCFX_IRQ_TIMER)) {
         wake = machine->clock + machine->timer_counter;
+    }
+    for (unsigned port = 0U; port < 2U; ++port) {
+        uint64_t done = machine->pad_scan[port].done_clock;
+        if (done != 0U && done < wake &&
+            irq_source_accepted(machine, PCFX_IRQ_PAD)) {
+            wake = done;
+        }
     }
     for (unsigned chip = 0U; chip < 2U; ++chip) {
         const struct pcfx_vdc *vdc = &machine->vdc[chip];
@@ -922,13 +967,24 @@ static bool read_builtin_port(struct pcfx_machine *machine,
                               uint32_t *value)
 {
     switch (address) {
-    /* An idle console: no controller and no scan, since a scan is started by
-     * a control write that stops. Status and data of both ports are zero. */
+    /* An idle console with no controller: the status shows a finished scan,
+     * whose data is zero. Reading the low data half acknowledges it. */
     case PCFX_PORT_PAD_CONTROL:
     case PCFX_PORT_PAD_CONTROL + 0x80U:
+        advance_pads(machine);
+        *value = machine->pad_scan[address >> 7].latched ? PCFX_PAD_SCAN_DONE
+                                                         : 0U;
+        return width == 2U;
     case PCFX_PORT_PAD_LOW:
-    case PCFX_PORT_PAD_HIGH:
     case PCFX_PORT_PAD_LOW + 0x80U:
+        if (width != 2U) {
+            return false;
+        }
+        advance_pads(machine);
+        machine->pad_scan[address >> 7].latched = false;
+        *value = 0U;
+        return true;
+    case PCFX_PORT_PAD_HIGH:
     case PCFX_PORT_PAD_HIGH + 0x80U:
         *value = 0U;
         return width == 2U;
@@ -1124,6 +1180,10 @@ static bool write_builtin_port(struct pcfx_machine *machine,
         return true;
     }
     switch (address) {
+    case PCFX_PORT_PAD_CONTROL:
+    case PCFX_PORT_PAD_CONTROL + 0x80U:
+        write_pad_control(machine, address >> 7, value);
+        return true;
     case PCFX_PORT_VCE_SELECT:
         machine->video_select = (uint8_t)(value & UINT32_C(0x1f));
         return true;
@@ -1533,6 +1593,7 @@ enum pcfx_step_result pcfx_machine_step(struct pcfx_machine *machine)
     }
     advance_timer(machine);
     advance_display(machine, machine->clock);
+    advance_pads(machine);
     if (machine->halted && irq_accepted_level(machine) == 0U) {
         /* A guest nothing modeled can wake stops instead of spinning, so a
          * missing source shows. */
@@ -1545,6 +1606,7 @@ enum pcfx_step_result pcfx_machine_step(struct pcfx_machine *machine)
         machine->clock = wake;
         advance_timer(machine);
         advance_display(machine, machine->clock);
+        advance_pads(machine);
     }
     {
         unsigned level = irq_accepted_level(machine);
