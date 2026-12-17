@@ -136,6 +136,13 @@ struct pcfx_drive {
     uint8_t console;
     uint8_t mode;
     uint8_t expected_phase;
+    /* Byte-by-byte receive, under mode bit 1: started by register 0x07, a byte
+     * is ready, and the last byte taken. */
+    bool receiving;
+    bool byte_ready;
+    uint8_t received;
+    /* Raised by a request outside the expected phase, under mode bit 1. */
+    bool interrupt;
     uint8_t command[PCFX_DRIVE_COMMAND_SIZE];
     uint8_t command_length;
     uint8_t reply[PCFX_DRIVE_SENSE_SIZE];

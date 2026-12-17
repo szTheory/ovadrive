@@ -69,6 +69,7 @@ attached; with one attached, the callbacks alone decide.
 | `0x00200000` to `0x00ffffff` | data loads and stores, all widths | loads read all one bits; stores ignored |
 | `0xf8000000` to `0xffefffff` | data stores, all widths | ignored |
 | port `0x007FFFF0` | word reads | 0: nothing answers there in the pinned emulator; the stock boot reads it; writes and every other unmapped port stop |
+| memory `0x807FFFC0` | halfword loads | 0: in the pinned emulator this mirrors a port no device answers; the stock boot reads it; other widths, neighbours and stores stop |
 | port `0x700` | writes | external bus reset latch, discarded; reads stop |
 | `0xe0000000` to `0xe7ffffff` | data loads and stores, all widths | internal backup memory, 32 KiB of bytes at even addresses, repeating every `0x10000`; odd bytes read all ones and ignore stores |
 | `0xe8000000` to `0xe9ffffff` | data loads and stores, all widths | external backup memory, a second 32 KiB with the same repeat; an odd byte address reaches the byte below it |
@@ -110,10 +111,10 @@ register is 0 and no sense is pending.
 
 The console writes through KING registers: `0x00` the data lines, `0x01` SEL
 (`0x04`), ACK (`0x10`) and RST (`0x80`), `0x02` the mode and `0x03` the
-expected phase (3 bits). ATN and DMA mode stop the guest. While RST is held,
+expected phase (3 bits). ATN stops the guest. While RST is held,
 writes to `0x00`, `0x02` and `0x03` are ignored; its rising edge frees the bus
 and clears the data lines, mode and expected phase. High halves are ignored.
-Writes to `0x04` to `0x07` are not part of the drive model.
+Writes to `0x04` to `0x06` are not part of the drive model.
 
 | Read | Value |
 | --- | --- |
@@ -121,9 +122,10 @@ Writes to `0x04` to `0x07` are not part of the drive model.
 | `0x01` | control bits `0x97` as written, or `0x80` alone while RST is set |
 | `0x02`, `0x03` | the mode and expected phase |
 | `0x04`, port `0x602` | the lines: SEL `0x02`, I/O `0x04`, C/D `0x08`, MSG `0x10`, REQ `0x20`, BSY `0x40`, RST `0x80` |
-| `0x05` | ACK `0x01` and `0x08` when I/O, C/D and MSG match the expected phase; 0 while RST is set, and in the high half |
-| `0x06` | 0, since no transfer runs |
-| `0x07` | `0xFF`, since no drive interrupt is ever pending |
+| `0x05`, low half | ACK `0x01`, `0x08` when I/O, C/D and MSG match the expected phase, the interrupt `0x10` and a ready byte `0x40`; 0 while RST is set |
+| `0x05`, high half | the received byte; see transfer mode |
+| `0x06` | the last received byte, 0 before one |
+| `0x07` | `0xFF`; the read acknowledges the interrupt |
 
 SEL while the bus is free starts the command phase. Every command that needs a
 disc (`0x00`, `0x08`, `0x0B`, `0x1B`, `0x25`, `0x28`, `0x2B`, `0x34`, `0x42`
@@ -133,10 +135,22 @@ to `0xDE`) returns check condition (`0x02`) with sense not ready, no disc (key
 sense. Every other command stops the guest at the write that completes it.
 Status and message are each acknowledged before the bus is free.
 
+### Transfer mode
+
+Mode bit 1 turns it on. A request for a byte outside the expected phase then
+raises the drive's interrupt: the KING interrupt source, and bit 14 of the
+status at port `0x600`. A write of register `0x07` starts a receive. In the
+data-in phase each requested byte becomes ready, and reading it at the high
+half of register `0x05` takes it and moves the drive on. Clearing mode bit 1
+ends the receive, drops the interrupt and releases ACK; a drive reset does the
+same. Reading that half with no byte ready during a receive stops the guest, as
+do sending and transfers to KING memory.
+
 Two choices differ from the pinned emulator. The drive changes phase on the
 console write that causes it, including raising REQ for the first byte of a
 reply, where the emulator does so a little later. A drive reset also drops a
-partly received command, so a command buffer cannot overflow.
+partly received command, so a command buffer cannot overflow. In transfer mode
+a byte is ready as soon as it is requested, where the emulator takes 10 clocks.
 
 ## Machine clock and video status
 
@@ -477,13 +491,16 @@ conditions, without device behavior; the raw records stay private.
 
 ### No-disc reset
 
-**Status: pending.** The local stock boot now runs through the regions and
-ports listed above, with blank backup memory, into video setup, KING memory
-writes, vertical blank interrupts, idle pad scans and the video controller
-transfers, the RAINBOW transfer enable and ADPCM playback setup. It then sends
-the closed, empty drive a command that needs a disc, takes the check condition
-reply through to bus free and sends request sense. It stops next at a write of
-KING register `0x02`, before reading the sense data. Use a separate run with media absent. Record the exact
+**Status: reached on Ovadrive (2026-12-17).** With blank backup memory and a
+closed, empty drive, the stock boot sends a command that needs a disc, takes the
+check condition reply, asks for sense and reads all of it in transfer mode. It
+then stops at its next drive action, a write of KING register `0x01`. Two cold
+boots matched an expectation written beforehand. A build whose no-disc status is
+changed to good does not match: the boot repeats the disc command and never asks
+for sense. The expected program counter and attempt counts come from Ovadrive's
+own run, not from a reference comparison, and this is not hardware evidence.
+
+For a new qualification, use a separate run with media absent. Record the exact
 initial CD/device state, including the drive's tray state and the controller's
 media-presence/status state. Before running, agree on a finite attempt ceiling
 and predeclare a revision-specific guest observation of the absent-media
@@ -494,15 +511,15 @@ Record:
 
 | Field | Value |
 | --- | --- |
-| Firmware revision and private digest record | Pending local input |
-| Media state and initial CD/device state | Pending explicit no-media setup |
-| Ovadrive revision and reset/device map | Pending run record |
-| Attempt ceiling, fixed before execution | Pending agreement |
-| Absent-media event: guest PC and expected access/state | Pending source-based predicate |
-| Predicate reached | Pending |
-| Outcome: reached, first stop, or exhausted | Pending |
-| Guest PC, relevant guest address, attempts, device state | Pending |
-| Private evidence record | Pending private destination |
+| Firmware revision and private digest record | version 1.00, digest pinned in the runner |
+| Media state and initial CD/device state | no disc, tray closed, bus free, drive registers 0, no sense |
+| Ovadrive revision and reset/device map | private record; cold reset and the device map above |
+| Attempt ceiling, fixed before execution | 200,000,000 |
+| Absent-media event: guest PC and expected access/state | check condition and sense consumed, then KING register `0x01` write at `0xFFF05D82` |
+| Predicate reached | yes, twice; altered status does not match |
+| Outcome: reached, first stop, or exhausted | reached |
+| Guest PC, relevant guest address, attempts, device state | `0xFFF05D82`, port `0x604`, attempt 87,276,173 |
+| Private evidence record | ignored local evidence and private planning |
 
 The witness does not implement firmware-specific initialization, the CD
 controller, media responses, interrupt sources other than the timer, vertical
