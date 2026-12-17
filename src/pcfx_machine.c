@@ -25,6 +25,9 @@
 #define PCFX_PORT_BUS_RESET UINT32_C(0x0700)
 /* A word no device answers, which the stock boot reads. */
 #define PCFX_PORT_UNUSED_WORD UINT32_C(0x007ffff0)
+/* A halfword in the memory mirror of the ports that no device answers, which
+ * the stock boot also reads. */
+#define PCFX_MIRRORED_UNUSED_HALFWORD UINT32_C(0x807fffc0)
 #define PCFX_PORT_BACKUP_CONTROL UINT32_C(0x0c80)
 #define PCFX_PORT_SOUND_SIZE UINT32_C(0x0040)
 #define PCFX_PORT_IRQ_PENDING UINT32_C(0x0e00)
@@ -1776,6 +1779,8 @@ enum pcfx_step_result pcfx_machine_step(struct pcfx_machine *machine)
         if (span_fits(address, width, PCFX_OPEN_BASE, PCFX_OPEN_SIZE) ||
             span_fits(address, width, PCFX_UNUSED_BASE, PCFX_UNUSED_SIZE)) {
             value = UINT32_MAX >> (32U - width * 8U);
+        } else if (address == PCFX_MIRRORED_UNUSED_HALFWORD && width == 2U) {
+            value = 0U;
         } else if (!read_backup(machine, address, width, &value) &&
                    !read_bus(machine, address, width, &value)) {
             return stop_at(machine, PCFX_FAULT_UNMAPPED_LOAD,

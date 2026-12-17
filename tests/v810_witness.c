@@ -3313,6 +3313,32 @@ static void test_unused_port(void)
                 "writes stop", passed);
 }
 
+static void test_mirrored_unused(void)
+{
+    static const struct {
+        uint16_t opcode;
+        uint32_t address;
+    } refused[] = {
+        {0xc441U, 0x807fffbeU}, {0xc441U, 0x807fffc2U},
+        {0xc041U, 0x807fffc0U}, {0xcc41U, 0x807fffc0U},
+        {0xd441U, 0x807fffc0U}
+    };
+    bool passed;
+
+    begin(0xc441U, 0U); /* LD.H 0[r1], r2 */
+    machine->gpr[1] = 0x807fffc0U;
+    machine->gpr[2] = 0x5a5a5a5aU;
+    passed = pcfx_machine_step(machine) == PCFX_STEP_OK &&
+             machine->gpr[2] == 0U;
+    for (size_t index = 0U; index < 5U; ++index) {
+        begin(refused[index].opcode, 0U);
+        machine->gpr[1] = refused[index].address;
+        passed = passed && pcfx_machine_step(machine) == PCFX_STEP_STOPPED;
+    }
+    report_test("the one mirrored unused halfword loads zero; neighbours, "
+                "other widths and stores stop", passed);
+}
+
 static void test_adpcm(void)
 {
     static struct pcfx_machine other;
@@ -3959,6 +3985,7 @@ int main(int argc, char **argv)
     test_raster_interrupt();
     test_adpcm();
     test_unused_port();
+    test_mirrored_unused();
     test_vertical_blank();
     test_idle_pad_ports();
     test_pad_scan();
