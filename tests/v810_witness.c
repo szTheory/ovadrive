@@ -2010,10 +2010,10 @@ static void test_vdc_data(void)
         uint32_t select_port = 0x400U + chip * 0x100U;
         uint32_t data_port = select_port + 4U;
         for (unsigned select = 0U; select < 32U; ++select) {
-            /* 00 02 05-11 13: address, video memory data, control, scroll,
-             * timing, transfer control and addresses. */
+            /* 00 02 05-13: address, video memory data, control, scroll,
+             * timing, transfer control, addresses and copy length. */
             bool latch = select == 0U || select == 2U ||
-                         (select >= 5U && select <= 0x11U) || select == 0x13U;
+                         (select >= 5U && select <= 0x13U);
             uint32_t enabling = select == 0x05U ? 0x07U : 0U;
             begin(0U, 0U);
             passed = stores(0xf441U, select_port, select) && passed;
@@ -2874,6 +2874,235 @@ static void test_vdc_sprite_transfer(void)
                 passed && port_stops(0xe441U, 0x404U, 0x404U));
 }
 
+/* Requests a copy of length plus 1 halfwords, the length write landing at a
+ * clock. */
+static bool vdc_copy_at(unsigned chip, uint32_t source, uint32_t destination,
+                        uint32_t length, uint64_t clock)
+{
+    uint32_t port = 0x400U + chip * 0x100U;
+    bool written = vdc_set(chip, 0x10U, source) &&
+                   vdc_set(chip, 0x11U, destination) &&
+                   port_write(port, 0x12U);
+    machine->clock = clock;
+    return port_write(port + 4U, length) && written;
+}
+
+/* A fresh machine with the display bits clear, past the first display line, so
+ * the copy gate is open, and four halfwords at 0x1000. */
+static bool begin_copy(unsigned chip, uint32_t transfer,
+                       const uint16_t words[4])
+{
+    begin(0U, 0U);
+    if (!vdc_program(chip, 0U) || !vdc_set(chip, 0x0fU, transfer) ||
+        !vdc_store(chip, 0x1000U, words, 4U)) {
+        return false;
+    }
+    machine->clock = LINE_AT(20);
+    return true;
+}
+
+static void test_vdc_copy(void)
+{
+    static const uint16_t bits[2] = {0x08U, 0x02U};
+    static const uint16_t words[4] = {0x1111U, 0x2222U, 0x3333U, 0x4444U};
+    const uint64_t start = LINE_AT(20);
+    bool timed = true;
+    bool partial = true;
+    bool ordered = true;
+    bool gated = true;
+    bool cancelled = true;
+    bool silent = true;
+    bool wakes = true;
+
+    for (unsigned chip = 0U; chip < 2U; ++chip) {
+        uint32_t port = 0x400U + chip * 0x100U;
+        const uint16_t *memory = machine->video_memory[chip];
+
+        for (unsigned fast = 0U; fast < 2U; ++fast) {
+            uint64_t done = start + (fast != 0U ? 48U : 64U);
+            bool ready = begin_copy(chip, 2U, words);
+            if (fast != 0U) {
+                ready = ready && port_write(0x300U, 0U) &&
+                        port_write(0x304U, 0x08U);
+            }
+            timed = timed && ready &&
+                    vdc_copy_at(chip, 0x1000U, 0x2000U, 3U, start) &&
+                    vdc_status_at(chip, done - 1U, 0U) &&
+                    vdc_status_at(chip, done, 0x10U) &&
+                    port_reads(port, 0U) && memory[0x2003U] == 0x4444U &&
+                    memory[0x2004U] == 0U;
+        }
+
+        partial = partial && begin_copy(chip, 2U, words) &&
+                  vdc_copy_at(chip, 0x1000U, 0x2000U, 3U, start) &&
+                  vdc_status_at(chip, start + 32U, 0U) &&
+                  memory[0x2001U] == 0x2222U && memory[0x2002U] == 0U;
+
+        ordered = ordered && begin_copy(chip, 0x0eU, words) &&
+                  vdc_copy_at(chip, 0x1003U, 0x2003U, 3U, start) &&
+                  vdc_status_at(chip, start + 64U, 0x10U) &&
+                  memory[0x2000U] == 0x1111U && memory[0x2003U] == 0x4444U;
+        ordered = ordered && begin_copy(chip, 2U, words) &&
+                  vdc_copy_at(chip, 0x1000U, 0x1001U, 3U, start) &&
+                  vdc_status_at(chip, start + 64U, 0x10U) &&
+                  memory[0x1004U] == 0x1111U;
+        ordered = ordered && begin_copy(chip, 2U, words) &&
+                  vdc_copy_at(chip, 0x1000U, 0xffffU, 1U, start) &&
+                  vdc_status_at(chip, start + 32U, 0x10U) &&
+                  memory[0xffffU] == 0x1111U && memory[0] == 0x2222U;
+
+        /* Display bits set: the copy waits for a sprite table transfer. */
+        begin(0U, 0U);
+        gated = gated && vdc_program(chip, 0x80U) &&
+                vdc_set(chip, 0x0fU, 3U) &&
+                vdc_store(chip, 0x1000U, words, 4U) &&
+                vdc_copy_at(chip, 0x1000U, 0x2000U, 3U, LINE_AT(20)) &&
+                vdc_set(chip, 0x13U, 0x1000U) &&
+                vdc_status_at(chip, LINE_AT(110) + 4095U, 0U) &&
+                memory[0x2000U] == 0U &&
+                vdc_status_at(chip, LINE_AT(110) + 4096U, 0x08U) &&
+                vdc_status_at(chip, LINE_AT(110) + 4160U, 0x10U) &&
+                memory[0x2003U] == 0x4444U;
+        begin(0U, 0U);
+        gated = gated && vdc_program(chip, 0x40U) &&
+                vdc_set(chip, 0x0fU, 2U) &&
+                vdc_store(chip, 0x1000U, words, 4U) &&
+                vdc_copy_at(chip, 0x1000U, 0x2000U, 3U, LINE_AT(20)) &&
+                vdc_status_at(chip, LINE_AT(600), 0U) &&
+                memory[0x2000U] == 0U;
+
+        /* The first display line with display bits set ends a running copy. */
+        cancelled = cancelled && begin_copy(chip, 2U, words) &&
+                    vdc_copy_at(chip, 0x1000U, 0x2000U, 999U,
+                                LINE_AT(263 + 5)) &&
+                    vdc_set(chip, 0x05U, 0x80U) &&
+                    vdc_status_at(chip, LINE_AT(263 + 40), 0U) &&
+                    memory[0x2000U] == 0x1111U &&
+                    machine->vdc[chip].copy_destination > 0x2000U &&
+                    machine->vdc[chip].copy_destination < 0x23e8U &&
+                    !machine->vdc[chip].copy_running;
+
+        silent = silent && begin_copy(chip, 0U, words) &&
+                 vdc_copy_at(chip, 0x1000U, 0x2000U, 3U, start) &&
+                 vdc_status_at(chip, start + 200U, 0U) &&
+                 port_reads(0xe00U, 0U) && memory[0x2003U] == 0x4444U;
+
+        /* HALT: an enabled copy wakes it, at once or behind a closed gate. */
+        for (unsigned closed = 0U; closed < 2U; ++closed) {
+            uint64_t clock;
+            put_halfword(0xfffffeb0U, 0x6400U); /* RETI */
+            begin(0U, 0U);
+            wakes = wakes && port_write(0xe40U, 0x7fU) &&
+                    port_write(0xe80U, 3U << (chip == 0U ? 9U : 3U)) &&
+                    port_write(0xe40U, 0x7fU & ~(uint32_t)bits[chip]) &&
+                    vdc_program(chip, 0U) && vdc_set(chip, 0x0fU, 2U);
+            clock = closed != 0U ? 100U : start;
+            wakes = wakes &&
+                    vdc_copy_at(chip, 0x1000U, 0x2000U, 3U, clock);
+            machine->system_register[5] = 0U;
+            put_halfword(PCFX_RESET_PC, 0x6800U); /* HALT */
+            machine->pc = PCFX_RESET_PC;
+            wakes = wakes && pcfx_machine_step(machine) == PCFX_STEP_OK;
+            if (closed != 0U) {
+                /* The display line opens the gate and raises nothing. */
+                wakes = wakes && pcfx_machine_step(machine) == PCFX_STEP_OK &&
+                        machine->halted && machine->clock == LINE_AT(10);
+            }
+            wakes = wakes && pcfx_machine_step(machine) == PCFX_STEP_OK &&
+                    !machine->halted && machine->pc == 0xfffffeb0U &&
+                    machine->clock ==
+                        (closed != 0U ? LINE_AT(10) : start) + 64U;
+        }
+        begin(0U, 0U);
+        wakes = wakes && vdc_program(chip, 0x80U) &&
+                vdc_set(chip, 0x0fU, 2U) &&
+                vdc_copy_at(chip, 0x1000U, 0x2000U, 3U, LINE_AT(20));
+        machine->irq_mask = (uint16_t)(0x7fU & ~(uint32_t)bits[chip]);
+        machine->system_register[5] = 0U;
+        put_halfword(PCFX_RESET_PC, 0x6800U);
+        machine->pc = PCFX_RESET_PC;
+        wakes = wakes && pcfx_machine_step(machine) == PCFX_STEP_OK &&
+                pcfx_machine_step(machine) == PCFX_STEP_STOPPED &&
+                machine->stop.cause == PCFX_FAULT_HALT_WITHOUT_WAKE;
+    }
+    report_test("a video memory copy takes 4 video clocks a halfword", timed);
+    report_test("only the halfwords whose time has passed are copied",
+                partial);
+    report_test("a copy runs in order, counts either way and wraps", ordered);
+    report_test("with display bits set a copy waits for a sprite table "
+                "transfer", gated);
+    report_test("the first display line cancels a running copy", cancelled);
+    report_test("with its enable clear a copy raises nothing", silent);
+    report_test("an enabled copy wakes HALT and an unreachable one stops",
+                wakes);
+}
+
+static void test_vdc_busy(void)
+{
+    static const uint16_t words[4] = {0x1111U, 0x2222U, 0x3333U, 0x4444U};
+    static const uint16_t first[1] = {0xabcdU};
+    static const uint16_t second[1] = {0x5678U};
+    const uint64_t start = LINE_AT(20);
+    bool table = true;
+    bool copy = true;
+    bool forced = true;
+    bool idle = true;
+
+    for (unsigned chip = 0U; chip < 2U; ++chip) {
+        uint32_t port = 0x400U + chip * 0x100U;
+        const uint16_t *memory = machine->video_memory[chip];
+
+        begin(0U, 0U);
+        table = table && vdc_request_table(chip, 1U, 0x1000U);
+        machine->clock = LINE_AT(110);
+        table = table && vdc_store(chip, 0x3000U, first, 1U) &&
+                memory[0x3000U] == 0U &&
+                machine->vdc[chip].write_address == 0x3001U &&
+                port_reads(port, 0x40U) && port_reads(port, 0x40U) &&
+                vdc_status_at(chip, LINE_AT(110) + 4096U, 0x08U) &&
+                memory[0x3000U] == 0xabcdU;
+
+        copy = copy && begin_copy(chip, 2U, words) &&
+               vdc_copy_at(chip, 0x1000U, 0x2000U, 3U, start) &&
+               vdc_store(chip, 0x3000U, first, 1U) &&
+               memory[0x3000U] == 0U && port_reads(port, 0x40U) &&
+               vdc_status_at(chip, start + 64U, 0x10U) &&
+               memory[0x3000U] == 0xabcdU && port_reads(port, 0U);
+
+        /* A second write while one is held ends both transfers at once. */
+        begin(0U, 0U);
+        forced = forced && vdc_request_table(chip, 3U, 0x1000U) &&
+                 vdc_store(chip, 0x1000U, words, 4U);
+        machine->clock = LINE_AT(110);
+        forced = forced && vdc_copy_at(chip, 0x1000U, 0x2000U, 999U,
+                                       LINE_AT(110) + 8U) &&
+                 vdc_store(chip, 0x3000U, first, 1U) &&
+                 memory[0x3000U] == 0U &&
+                 vdc_store(chip, 0x3000U, second, 1U) &&
+                 memory[0x3000U] == 0x5678U && port_reads(port, 0x18U);
+        begin(0U, 0U);
+        forced = forced && vdc_program(chip, 0U) &&
+                 vdc_set(chip, 0x0fU, 2U) &&
+                 vdc_store(chip, 0x1000U, words, 4U) &&
+                 vdc_copy_at(chip, 0x1000U, 0x2000U, 999U, start) &&
+                 vdc_store(chip, 0x2003U, first, 1U) &&
+                 vdc_store(chip, 0x3000U, second, 1U) &&
+                 memory[0x2003U] == 0xabcdU && memory[0x3000U] == 0x5678U &&
+                 !machine->vdc[chip].copy_running &&
+                 port_reads(port, 0x10U);
+
+        begin(0U, 0U);
+        idle = idle && vdc_store(chip, 0x3000U, first, 1U) &&
+               memory[0x3000U] == 0xabcdU && port_reads(port, 0U);
+    }
+    report_test("a write during a sprite table transfer is held and busy "
+                "shows it", table);
+    report_test("a write during a copy lands when the copy ends", copy);
+    report_test("a second held write ends the transfers at once", forced);
+    report_test("with no transfer a write lands at once and is not busy",
+                idle);
+}
+
 static void test_vertical_blank(void)
 {
     static const uint16_t bits[2] = {0x08U, 0x02U};
@@ -3427,6 +3656,8 @@ int main(int argc, char **argv)
     test_interrupt_replay();
     test_halt();
     test_vdc_sprite_transfer();
+    test_vdc_copy();
+    test_vdc_busy();
     test_vertical_blank();
     test_idle_pad_ports();
     test_pad_scan();

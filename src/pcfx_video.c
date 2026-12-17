@@ -13,6 +13,17 @@
 #define PCFX_VDC_TABLE_ENABLE UINT16_C(0x0001)
 #define PCFX_VDC_TABLE_REPEAT UINT16_C(0x0010)
 #define PCFX_VDC_TABLE_STATUS UINT8_C(0x08)
+/* Transfer control bits 1 to 3, and status bit 4: video memory copy. */
+#define PCFX_VDC_COPY_ENABLE UINT16_C(0x0002)
+#define PCFX_VDC_SOURCE_DOWN UINT16_C(0x0004)
+#define PCFX_VDC_DESTINATION_DOWN UINT16_C(0x0008)
+#define PCFX_VDC_COPY_STATUS UINT8_C(0x10)
+/* Status bit 6, live: a data write is held. */
+#define PCFX_VDC_BUSY_STATUS UINT8_C(0x40)
+/* Control bits 6 and 7: sprites and background shown. */
+#define PCFX_VDC_DISPLAY_BITS UINT16_C(0x00c0)
+/* Video clocks a copied halfword takes. */
+#define PCFX_VDC_COPY_CLOCKS UINT32_C(4)
 /* Every latched status bit: the interrupt line is up while one is set. */
 #define PCFX_VDC_LATCHED_STATUS UINT8_C(0x38)
 /* Video clocks one sprite table transfer takes. */
@@ -91,6 +102,89 @@ static bool vdc_blanks_here(const struct pcfx_vdc *vdc,
     return raster->line == vdc_blank_line(vdc, frame_lines_of(raster));
 }
 
+/* The raster line on which the display window opens, or the frame length
+ * when it never does. */
+static uint32_t vdc_display_line(const struct pcfx_vdc *vdc,
+                                 uint32_t frame_lines)
+{
+    uint32_t line = ((uint32_t)vdc->vertical_sync & UINT32_C(0x1f)) +
+                    ((uint32_t)vdc->vertical_sync >> 8) + UINT32_C(3);
+    return line < frame_lines ? line : frame_lines;
+}
+
+static uint32_t master_clocks_per_video_clock(
+    const struct pcfx_machine *machine)
+{
+    return machine->video_fast_dots ? 3U : 4U;
+}
+
+static void release_held_write(struct pcfx_machine *machine, unsigned chip)
+{
+    struct pcfx_vdc *vdc = &machine->vdc[chip];
+    if (vdc->write_held) {
+        machine->video_memory[chip][vdc->held_address] = vdc->held_value;
+        vdc->write_held = false;
+    }
+}
+
+static void start_requested_copy(struct pcfx_machine *machine,
+                                 unsigned chip,
+                                 uint64_t clock)
+{
+    struct pcfx_vdc *vdc = &machine->vdc[chip];
+    if (vdc->copy_requested && vdc->copy_gate) {
+        vdc->copy_requested = false;
+        vdc->copy_running = true;
+        vdc->copy_step_clocks =
+            PCFX_VDC_COPY_CLOCKS * master_clocks_per_video_clock(machine);
+        vdc->copy_due = clock + vdc->copy_step_clocks;
+    }
+}
+
+/* One halfword of the running copy, and its end. */
+static void copy_halfword(struct pcfx_machine *machine, unsigned chip)
+{
+    struct pcfx_vdc *vdc = &machine->vdc[chip];
+    uint16_t *memory = machine->video_memory[chip];
+    memory[vdc->copy_destination] = memory[vdc->copy_source];
+    vdc->copy_source = (uint16_t)(
+        vdc->copy_source +
+        ((vdc->transfer_control & PCFX_VDC_SOURCE_DOWN) != 0U ? -1 : 1));
+    vdc->copy_destination = (uint16_t)(
+        vdc->copy_destination +
+        ((vdc->transfer_control & PCFX_VDC_DESTINATION_DOWN) != 0U ? -1 : 1));
+    vdc->copy_length = (uint16_t)(vdc->copy_length - 1U);
+    if (vdc->copy_length == UINT16_MAX) {
+        vdc->copy_running = false;
+        if ((vdc->transfer_control & PCFX_VDC_COPY_ENABLE) != 0U) {
+            vdc->status |= PCFX_VDC_COPY_STATUS;
+        }
+        if (!vdc->table_running) {
+            release_held_write(machine, chip);
+        }
+    }
+}
+
+/* The sprite table transfer ends and opens the copy gate. A copy it paused
+ * goes on from here. */
+static void end_table(struct pcfx_machine *machine,
+                      unsigned chip,
+                      uint64_t clock)
+{
+    struct pcfx_vdc *vdc = &machine->vdc[chip];
+    vdc->table_running = false;
+    if ((vdc->transfer_control & PCFX_VDC_TABLE_ENABLE) != 0U) {
+        vdc->status |= PCFX_VDC_TABLE_STATUS;
+    }
+    if (vdc->copy_running) {
+        vdc->copy_due = clock + vdc->copy_step_clocks;
+    } else {
+        release_held_write(machine, chip);
+    }
+    vdc->copy_gate = true;
+    start_requested_copy(machine, chip, clock);
+}
+
 /* A sprite table transfer reads its whole block as it starts, and nothing
  * past the end of video memory. */
 static void start_table(struct pcfx_machine *machine,
@@ -108,20 +202,40 @@ static void start_table(struct pcfx_machine *machine,
     vdc->table_requested = false;
     vdc->table_running = true;
     vdc->table_done = clock + PCFX_VDC_TABLE_CLOCKS *
-                                  (machine->video_fast_dots ? 3U : 4U);
+                                  master_clocks_per_video_clock(machine);
 }
 
-/* Completes whatever transfer work is due by a clock. */
+/* Completes whatever transfer work is due by a clock. A copy does not move
+ * while a sprite table transfer runs. */
 static void finish_transfers(struct pcfx_machine *machine,
                              unsigned chip,
                              uint64_t clock)
 {
     struct pcfx_vdc *vdc = &machine->vdc[chip];
     if (vdc->table_running && vdc->table_done <= clock) {
+        end_table(machine, chip, vdc->table_done);
+    }
+    while (vdc->copy_running && !vdc->table_running &&
+           vdc->copy_due <= clock) {
+        vdc->copy_due += vdc->copy_step_clocks;
+        copy_halfword(machine, chip);
+    }
+}
+
+/* The first display line opens the copy gate when nothing is shown, and
+ * otherwise closes it, ending both transfers with no status. */
+static void start_display(struct pcfx_machine *machine,
+                          unsigned chip,
+                          uint64_t clock)
+{
+    struct pcfx_vdc *vdc = &machine->vdc[chip];
+    vdc->copy_gate = (vdc->control & PCFX_VDC_DISPLAY_BITS) == 0U;
+    if (vdc->copy_gate) {
+        start_requested_copy(machine, chip, clock);
+    } else {
         vdc->table_running = false;
-        if ((vdc->transfer_control & PCFX_VDC_TABLE_ENABLE) != 0U) {
-            vdc->status |= PCFX_VDC_TABLE_STATUS;
-        }
+        vdc->copy_running = false;
+        release_held_write(machine, chip);
     }
 }
 
@@ -130,6 +244,9 @@ static void start_line(struct pcfx_machine *machine, unsigned chip)
 {
     const struct pcfx_video_raster *raster = &machine->video_raster;
     struct pcfx_vdc *vdc = &machine->vdc[chip];
+    if (raster->line == vdc_display_line(vdc, frame_lines_of(raster))) {
+        start_display(machine, chip, raster->line_start);
+    }
     if (!vdc_blanks_here(vdc, raster)) {
         return;
     }
@@ -139,6 +256,36 @@ static void start_line(struct pcfx_machine *machine, unsigned chip)
     if (vdc->table_requested ||
         (vdc->transfer_control & PCFX_VDC_TABLE_REPEAT) != 0U) {
         start_table(machine, chip, raster->line_start);
+    }
+}
+
+/* A data write while a transfer runs is held. A second one ends the running
+ * transfers at once and no time is charged. */
+static void write_video_memory(struct pcfx_machine *machine,
+                               unsigned chip,
+                               uint16_t value)
+{
+    static const uint16_t steps[4] = {1U, 32U, 64U, 128U};
+    struct pcfx_vdc *vdc = &machine->vdc[chip];
+    uint16_t address = vdc->write_address;
+    vdc->write_address =
+        (uint16_t)(address + steps[(vdc->control >> 11) & 3U]);
+    if (!vdc->table_running && !vdc->copy_running) {
+        machine->video_memory[chip][address] = value;
+    } else if (!vdc->write_held) {
+        vdc->write_held = true;
+        vdc->held_address = address;
+        vdc->held_value = value;
+    } else {
+        bool table = vdc->table_running;
+        while (vdc->copy_running) {
+            copy_halfword(machine, chip);
+        }
+        release_held_write(machine, chip);
+        machine->video_memory[chip][address] = value;
+        if (table) {
+            end_table(machine, chip, machine->clock);
+        }
     }
 }
 
@@ -175,13 +322,9 @@ bool pcfx_video_write_vdc(struct pcfx_machine *machine,
     case 0x00U:
         vdc->write_address = word;
         return true;
-    case 0x02U: { /* video memory data */
-        static const uint16_t steps[4] = {1U, 32U, 64U, 128U};
-        machine->video_memory[chip][vdc->write_address] = word;
-        vdc->write_address = (uint16_t)(
-            vdc->write_address + steps[(vdc->control >> 11) & 3U]);
+    case 0x02U:
+        write_video_memory(machine, chip, word);
         return true;
-    }
     case 0x05U:
         if ((word & PCFX_VDC_REFUSED_ENABLES) != 0U) {
             return false;
@@ -197,15 +340,29 @@ bool pcfx_video_write_vdc(struct pcfx_machine *machine,
     case 0x0fU:
         vdc->transfer_control = word;
         return true;
+    case 0x10U:
+        vdc->copy_source = word;
+        return true;
+    case 0x11U:
+        vdc->copy_destination = word;
+        return true;
+    case 0x12U: /* a new length restarts a running copy's timing */
+        vdc->copy_length = word;
+        if (vdc->copy_running) {
+            vdc->copy_due = machine->clock + vdc->copy_step_clocks;
+        } else {
+            vdc->copy_requested = true;
+            start_requested_copy(machine, chip, machine->clock);
+        }
+        return true;
     case 0x13U:
         vdc->table_source = word;
         vdc->table_requested = true;
         return true;
     case 0x06U: case 0x07U: case 0x08U: /* raster compare and scroll */
     case 0x09U: case 0x0aU: case 0x0bU: case 0x0eU: /* width and timing */
-    case 0x10U: case 0x11U: /* copy source and destination */
         return true;
-    default: /* read address, copy length, undefined numbers */
+    default: /* read address, undefined numbers */
         return false;
     }
 }
@@ -230,7 +387,8 @@ uint32_t pcfx_video_read_vdc_status(struct pcfx_machine *machine,
     struct pcfx_vdc *vdc = &machine->vdc[chip];
     uint32_t status;
     pcfx_video_advance(machine, machine->clock);
-    status = vdc->status;
+    status = (uint32_t)vdc->status |
+             (vdc->write_held ? PCFX_VDC_BUSY_STATUS : 0U);
     vdc->status = 0U;
     return status;
 }
@@ -245,23 +403,36 @@ uint64_t pcfx_video_next_event(const struct pcfx_machine *machine,
 {
     const struct pcfx_vdc *vdc = &machine->vdc[chip];
     struct pcfx_video_raster raster = machine->video_raster;
-    bool table = (vdc->transfer_control & PCFX_VDC_TABLE_ENABLE) != 0U;
+    bool copy =
+        (vdc->transfer_control & PCFX_VDC_COPY_ENABLE) != 0U &&
+        (vdc->copy_requested || vdc->copy_running);
+    /* A copy can need a sprite table transfer to open the gate or to end. */
+    bool table =
+        copy || (vdc->transfer_control & PCFX_VDC_TABLE_ENABLE) != 0U;
     bool blank = (vdc->control & PCFX_VDC_BLANK_ENABLE) != 0U ||
                  (table && (vdc->table_requested ||
                             (vdc->transfer_control &
                              PCFX_VDC_TABLE_REPEAT) != 0U));
+    bool display = copy && vdc->copy_requested &&
+                   (vdc->control & PCFX_VDC_DISPLAY_BITS) == 0U;
     uint64_t next =
         table && vdc->table_running ? vdc->table_done : UINT64_MAX;
-    if (!blank) {
+    if (copy && vdc->copy_running && !vdc->table_running) {
+        next = vdc->copy_due +
+               (uint64_t)vdc->copy_length * vdc->copy_step_clocks;
+    }
+    if (!blank && !display) {
         return next;
     }
-    /* The blank line comes at most once per frame. */
+    /* Each of these lines comes at most once per frame. */
     for (uint32_t step = 0U; step < 2U * PCFX_FRAME_LINES; ++step) {
         advance_video(&raster, raster.line_start + PCFX_LINE_CLOCKS);
         if (raster.line_start >= next) {
             break;
         }
-        if (vdc_blanks_here(vdc, &raster)) {
+        if ((blank && vdc_blanks_here(vdc, &raster)) ||
+            (display && raster.line == vdc_display_line(
+                                           vdc, frame_lines_of(&raster)))) {
             return raster.line_start;
         }
     }

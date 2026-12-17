@@ -132,11 +132,24 @@ struct pcfx_vdc {
     uint16_t display_height; /* Register 0x0D, bits 0-8. */
     uint16_t write_address;  /* Register 0x00. */
     uint16_t transfer_control; /* Register 0x0F. */
+    uint16_t copy_source;      /* Register 0x10. */
+    uint16_t copy_destination; /* Register 0x11. */
+    uint16_t copy_length;      /* Register 0x12: halfwords left, less 1. */
     uint16_t table_source;     /* Register 0x13. */
     bool table_requested; /* A sprite table transfer waits for the blank. */
     bool table_running;
     uint64_t table_done; /* Clock at which the running transfer ends. */
-    uint8_t status; /* Bits 3 (table done) and 5 (blank); a read clears. */
+    bool copy_requested; /* A copy waits for the gate. */
+    bool copy_running;
+    bool copy_gate; /* Closed at reset. */
+    uint32_t copy_step_clocks; /* Master clocks a halfword. */
+    uint64_t copy_due;         /* Clock at which the next one is copied. */
+    /* A data write held until the running transfers end. */
+    bool write_held;
+    uint16_t held_address;
+    uint16_t held_value;
+    /* Bits 3 (table done), 4 (copy done) and 5 (blank); a read clears. */
+    uint8_t status;
 };
 
 /* One pad port's scan, with no controller attached. All zero after a cold
