@@ -76,7 +76,7 @@ attached; with one attached, the callbacks alone decide.
 | ports `0x400`, `0x500` | writes, byte and halfword reads | write: register select of the two video display controllers, low 5 bits kept, 0 at reset; read: status 0, since every event enable, transfer and VRAM access stops |
 | ports `0x404`, `0x504` | writes | video display controller data: discarded for registers that only keep a value (`0x00`, VRAM data `0x02`, `0x06` to `0x0E`, `0x10`, `0x11`), for `0x05` with the interrupt enables clear and for `0x0F` with interrupt enables and repeat clear; every other register and all reads stop |
 | port `0x600` | writes, halfword reads | write: KING register select, low 7 bits kept, 0 at reset; read: the selected number with no interrupt pending, since every enable, transfer and disc stops; taken from pinned emulator behavior; byte reads stop |
-| ports `0x604`, `0x606` | writes | KING data, low and high half: discarded for registers that only keep a value (`0x09`, `0x0A`, `0x0C`, `0x0D`, `0x0F`, `0x10`, `0x12` to `0x16`, `0x20` to `0x25`, `0x28` to `0x3D`, `0x41` to `0x44`, `0x58` to `0x5A`, `0x5C` to `0x5E`, `0x61`), for `0x08` when bits 0 and 1 of the written half are clear, and for `0x0B`, `0x40` and `0x50` to `0x52` when the low half enables and starts nothing; every other register stops |
+| ports `0x604`, `0x606` | writes | KING data, low and high half: accepted for registers that only keep a value (`0x09`, `0x0A`, `0x0C`, `0x0D`, `0x0F`, `0x10`, `0x12` to `0x16`, `0x20` to `0x25`, `0x28` to `0x3D`, `0x41` to `0x44`, `0x58` to `0x5A`, `0x5C` to `0x5E`, `0x61`), for `0x08` when bits 0 and 1 of the written half are clear, and for `0x0B`, `0x40` and `0x50` to `0x52` when the low half enables and starts nothing; every other register stops |
 | ports `0x604`, `0x606` | reads | KING sub-channel data, register `0x08`: 0, since no medium delivers any and enabling its capture stops; taken from pinned emulator behavior; the kept registers are below; every other register and all other reads stop |
 | ports `0x604`, `0x606` | halfword reads | what was written to the selected register, 0 at reset, for `0x0C` and `0x0D` (KRAM addresses), `0x0F` (page setting, low half at either port), `0x10` (background mode, 16 bits) and `0x15` (1 bit, either port); every other register and byte reads stop |
 
@@ -280,10 +280,10 @@ conditions, without device behavior; the raw records stay private.
 **Status: pending.** The local stock boot now runs through the regions and
 ports listed above, with blank backup memory, into video setup. It passes the
 raster and blanking status read, answered from the machine clock, and the video
-encoder's register select and data writes and a KING write to a DMA or
-sub-channel register, and stops next at a read of the KING data port that
-Ovadrive refuses. The record does not name the register. No drive register has
-been written up to that stop, and no
+encoder's register select and data writes, then reads empty KING sub-channel
+data, the KING status and a kept KING register. It stops next at another read of
+the KING data port that Ovadrive refuses; the record does not name the
+register. No drive register has been written up to that stop, and no
 absent-media response has been observed. Use a separate run with media absent. Record the exact
 initial CD/device state, including the drive's tray state and the controller's
 media-presence/status state. Before running, agree on a finite attempt ceiling
