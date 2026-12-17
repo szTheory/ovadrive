@@ -929,7 +929,7 @@ static void test_king_data(void)
         unsigned select;
         uint32_t enabling;
     } gated[] = {
-        {0x0bU, 3U}, {0x40U, 3U}, {0x50U, 3U}, {0x51U, 6U}, {0x52U, 6U}
+        {0x0bU, 3U}, {0x40U, 1U}, {0x50U, 3U}, {0x51U, 6U}, {0x52U, 6U}
     };
     bool passed = true;
     bool refused = true;
@@ -3103,6 +3103,85 @@ static void test_vdc_busy(void)
                 idle);
 }
 
+/* Keeps the raster interrupt's line in register 0x44 and writes register
+ * 0x40, whose bit 1 enables it. */
+static bool raster_program(uint32_t line, uint32_t control)
+{
+    return port_write(0x600U, 0x44U) && port_write(0x604U, line) &&
+           port_write(0x600U, 0x40U) && port_write(0x604U, control);
+}
+
+static void test_raster_interrupt(void)
+{
+    static struct pcfx_machine other;
+    bool passed;
+    bool quiet_line;
+
+    begin(0U, 0U);
+    passed = raster_program(110U, 2U);
+    machine->clock = LINE_AT(110) - 4U;
+    passed = passed && port_reads(0x600U, 0x40U) && port_reads(0xe00U, 0U);
+    machine->clock = LINE_AT(110);
+    passed = passed && port_reads(0xe00U, 0x04U) &&
+             port_reads(0x600U, 0x840U) && port_reads(0x600U, 0x40U) &&
+             port_reads(0xe00U, 0U);
+    machine->clock = LINE_AT(263 + 110);
+    passed = passed && port_reads(0x600U, 0x840U);
+    report_test("the raster interrupt is raised on its line each frame and a "
+                "status read acknowledges it", passed);
+
+    begin(0U, 0U);
+    passed = raster_program(110U, 2U);
+    machine->clock = LINE_AT(110);
+    passed = passed && port_write(0x606U, 0U) && port_reads(0xe00U, 0U);
+    machine->clock = LINE_AT(263 + 110);
+    passed = passed && port_write(0x604U, 0U) && port_reads(0xe00U, 0U) &&
+             port_write(0x600U, 0x44U) && port_write(0x606U, 0x1ffU) &&
+             machine->king_raster_line == 110U;
+    report_test("a write of register 0x40 acknowledges and the high half of "
+                "the line does nothing", passed);
+
+    begin(0U, 0U);
+    quiet_line = raster_program(110U, 0U);
+    machine->clock = LINE_AT(600);
+    quiet_line = quiet_line && port_reads(0xe00U, 0U);
+    begin(0U, 0U);
+    quiet_line = quiet_line && raster_program(0x1ffU, 2U);
+    machine->clock = LINE_AT(600);
+    quiet_line = quiet_line && port_reads(0xe00U, 0U);
+    machine->irq_mask = 0x7bU;
+    machine->system_register[5] = 0U;
+    put_halfword(PCFX_RESET_PC, 0x6800U); /* HALT */
+    machine->pc = PCFX_RESET_PC;
+    quiet_line = quiet_line && pcfx_machine_step(machine) == PCFX_STEP_OK &&
+                 pcfx_machine_step(machine) == PCFX_STEP_STOPPED &&
+                 machine->stop.cause == PCFX_FAULT_HALT_WITHOUT_WAKE;
+    report_test("a clear enable or a line past the frame raises nothing",
+                quiet_line);
+
+    put_halfword(0xfffffeb0U, 0x6400U); /* RETI */
+    begin(0U, 0U);
+    passed = port_write(0xe40U, 0x7fU) && port_write(0xe80U, 3U << 6) &&
+             port_write(0xe40U, 0x7bU) && raster_program(110U, 2U);
+    machine->system_register[5] = 0U;
+    put_halfword(PCFX_RESET_PC, 0x6800U);
+    machine->pc = PCFX_RESET_PC;
+    passed = passed && pcfx_machine_step(machine) == PCFX_STEP_OK &&
+             pcfx_machine_step(machine) == PCFX_STEP_OK &&
+             machine->clock == LINE_AT(110) && machine->pc == 0xfffffeb0U;
+    report_test("HALT waits to the raster line and is interrupted", passed);
+
+    if (!pcfx_machine_reset(&other, rom, PCFX_ROM_SIZE)) {
+        abort();
+    }
+    begin(0U, 0U);
+    report_test("raster interrupt state is per instance and reset to zero",
+                other.king_raster_line == 0U && !other.king_raster_enabled &&
+                    !other.king_raster_pending &&
+                    machine->king_raster_line == 0U &&
+                    !machine->king_raster_enabled);
+}
+
 static void test_vertical_blank(void)
 {
     static const uint16_t bits[2] = {0x08U, 0x02U};
@@ -3658,6 +3737,7 @@ int main(int argc, char **argv)
     test_vdc_sprite_transfer();
     test_vdc_copy();
     test_vdc_busy();
+    test_raster_interrupt();
     test_vertical_blank();
     test_idle_pad_ports();
     test_pad_scan();

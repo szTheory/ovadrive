@@ -81,8 +81,8 @@ attached; with one attached, the callbacks alone decide.
 | port `0x304` | writes | video encoder data for the selected register: `0x00` sets picture mode bits 0 and 1; `0x01`, `0x02` and `0x04` to `0x15` are display settings, discarded; every other register and all reads stop |
 | ports `0x400`, `0x500` | writes, byte and halfword reads | write: register select of the two video display controllers, low 5 bits kept, 0 at reset; read: the [vertical blank](#vertical-blank-interrupt) status in bit 5 and the [transfer](#video-memory-and-transfers) status in bits 3 and 4, all cleared by the read; bit 6 shows a held video memory write; the other bits are 0, since their enables stop |
 | ports `0x404`, `0x504` | writes | video display controller data: `0x00` and `0x02` write [video memory](#video-memory-and-transfers); `0x05` is kept with the collision, overflow and raster enables clear; `0x0C` and `0x0D` time the [vertical blank](#vertical-blank-interrupt); `0x0F` to `0x13` drive the [transfers](#video-memory-and-transfers); `0x06` to `0x0B` and `0x0E` are accepted and discarded; a byte write sets the whole register to the byte; every other register and all reads stop |
-| port `0x600` | writes, halfword reads | write: KING register select, low 7 bits kept, 0 at reset; read: the selected number with no interrupt pending, since every enable, transfer and disc stops; taken from pinned emulator behavior; byte reads stop |
-| ports `0x604`, `0x606` | writes | KING data, low and high half: accepted for registers that only keep a value (`0x09`, `0x0A`, `0x0C`, `0x0D`, `0x0F`, `0x10`, `0x12` to `0x16`, `0x20` to `0x25`, `0x28` to `0x3D`, `0x41` to `0x44`, `0x58` to `0x5A`, `0x5C` to `0x5E`, `0x61`), `0x00` to `0x03` drive the [empty CD drive](#empty-cd-drive), for `0x08` when bits 0 and 1 of the written half are clear, and for `0x0B`, `0x40` and `0x50` to `0x52` when the low half enables and starts nothing; every other register stops |
+| port `0x600` | writes, halfword reads | write: KING register select, low 7 bits kept, 0 at reset; read: the selected number, plus bit 11 for a pending [raster interrupt](#raster-line-interrupt), which the read clears; every other source needs an enable, transfer or disc that stops; taken from pinned emulator behavior; byte reads stop |
+| ports `0x604`, `0x606` | writes | KING data, low and high half: accepted for registers that only keep a value (`0x09`, `0x0A`, `0x0C`, `0x0D`, `0x0F`, `0x10`, `0x12` to `0x16`, `0x20` to `0x25`, `0x28` to `0x3D`, `0x41` to `0x43`, `0x58` to `0x5A`, `0x5C` to `0x5E`, `0x61`), `0x00` to `0x03` drive the [empty CD drive](#empty-cd-drive), for `0x08` when bits 0 and 1 of the written half are clear, and for `0x0B` and `0x50` to `0x52` when the low half enables and starts nothing, `0x40` and `0x44` drive the [raster interrupt](#raster-line-interrupt); every other register stops |
 | ports `0x604`, `0x606` | reads | KING sub-channel data, register `0x08`: 0, since no medium delivers any and enabling its capture stops; taken from pinned emulator behavior; the drive and kept registers are below; every other register and all other reads stop |
 | ports `0x604`, `0x606` | halfword reads and writes | KING memory data, register `0x0E`: one halfword at the kept read address (`0x0C`) or write address (`0x0D`), which then moves by its signed 10-bit step (bits 18 to 27) inside its low 17 bits; bit 31 picks one of two pages of 262144 halfwords, zeroed at reset (the pinned emulator preloads a fill value); emulator behavior; byte reads stop |
 | ports `0x604`, `0x606` | halfword reads | nothing to report: 0 for register `0x53` (sound playback status, since starting playback and its interrupt enables stop) and for numbers with no readable register (any but `0x00` to `0x10`, `0x15` and `0x53`); emulator behavior; byte reads stop |
@@ -211,7 +211,7 @@ callbacks, such as the diagnostic guest, never raises an interrupt.
 | Control | `0xF00` | bit 0 interrupt enable, bit 1 run, bit 2 interrupt request; 0 at reset. Writing bit 2 clear acknowledges, writing it set raises the request |
 | Period | `0xF80` | 16 bits, 0 counts as 65536; a write applies at the next reload or restart |
 | Counter | `0xFC0` | read only; master ticks left, divided by 15 and rounded up, low 16 bits |
-| Pending | `0xE00` | read only; bit `0x40` is the timer's request bit `0x10` a finished pad scan and bits `0x08` and `0x02` the vertical blank of the first and second video controller, masked or not |
+| Pending | `0xE00` | read only; bit `0x40` is the timer's request, bit `0x04` the KING raster line, bit `0x10` a finished pad scan and bits `0x08` and `0x02` the vertical blank of the first and second video controller, masked or not |
 | Mask | `0xE40` | 7 bits, 1 masks; reads `0xFFFF` after reset until written. The bits are those of Pending |
 | Priorities | `0xE80`, `0xEC0` | 12 and 9 bits, 0 at reset; a write is kept only while the mask holds `0x7F`, otherwise accepted and ignored |
 
@@ -223,7 +223,8 @@ count is frozen.
 Delivery and `HALT` follow NEC U10082EJ1V0UM00. A source's level is 8 plus a
 3-bit priority: bits 6 to 8 of the `0xEC0` value for the timer, bits 0 to 2 of
 it for the pads, and bits 9 to 11
-and 3 to 5 of the `0xE80` value for the first and second video controller. The
+and 3 to 5 of the `0xE80` value for the first and second video controller, with
+bits 6 to 8 of it for the KING. The
 highest level of the pending, unmasked sources is taken. It is refused while PSW
 `NP`, `EP` or `ID` is set, or when the level is below PSW `I3` to `I0`. On entry `EIPC` takes
 the next PC and `EIPSW` the PSW, the low half of `ECR` takes `0xFE00` plus the
@@ -245,8 +246,8 @@ Three simplifications:
 - The timer is evaluated at the start of each step, so an expiry takes effect at
   the next instruction boundary.
 
-The other sources are the two below, the video controllers' vertical blank and
-the pad scan. No further source exists, and every enable for one still stops the
+The other sources are those below: the video controllers' vertical blank and
+transfers, the pad scan and the KING raster line. No further source exists, and every enable for one still stops the
 guest.
 
 ### Vertical blank interrupt
@@ -303,6 +304,15 @@ one raises an accepted interrupt. If none can, it stops with `halt-no-wake`.
 Approximations: the pinned emulator also delays some data writes for a few dot
 clocks during horizontal blanking, which is not modeled; and every event here is
 placed at the start of its line.
+
+### Raster line interrupt
+
+This follows the pinned emulator's behavior; it is not hardware evidence. KING
+register `0x40` bit 1 enables the interrupt and register `0x44` holds its line
+in bits 0 to 8; both are 0 at reset. When the raster reaches that line with the
+enable set, the request is pending until the status at port `0x600` is read,
+which shows it in bit 11, or register `0x40` is written. Bit 0 of register
+`0x40` starts a RAINBOW transfer and stops. A line past the frame never comes.
 
 ### Pad scan
 
