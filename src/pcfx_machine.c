@@ -384,14 +384,18 @@ static uint32_t *king_kept_register(struct pcfx_machine *machine,
 
 /* A KING data read of a kept register. The page setting and microprogram
  * control read their low half from either port. Register 0x0B is the transfer
- * interrupt flag, clear since starting a transfer stops the guest. */
+ * interrupt flag, clear since starting a transfer stops the guest. Register
+ * 0x53, the sound playback status, and numbers above 0x10 with no readable
+ * register have nothing to report: starting playback and its interrupt enables
+ * are refused. */
 static bool read_king_register(struct pcfx_machine *machine,
                                bool high,
                                uint32_t *value)
 {
     uint32_t mask;
     const uint32_t *kept = king_kept_register(machine, &mask);
-    if (machine->king_select == 0x0bU) {
+    if (machine->king_select == 0x0bU ||
+        (machine->king_select > 0x10U && machine->king_select != 0x15U)) {
         *value = 0U;
         return true;
     }

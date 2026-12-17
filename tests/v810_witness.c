@@ -983,7 +983,8 @@ static void test_king_data(void)
     report_test("every other KING register and enabling value stops",
                 refused);
 
-    /* Register 0x12 is latch-only, so only the port or direction differs. */
+    /* Register 0x12 is latch-only, so only the port differs for the writes.
+     * The reads use KRAM data, since 0x12 has nothing to report. */
     passed = true;
     for (size_t index = 0U; index < 4U; ++index) {
         static const struct {
@@ -995,7 +996,8 @@ static void test_king_data(void)
         };
         begin(0U, 0U);
         passed = passed &&
-                 port_step(0xf441U, 0x600U, 0x12U) == PCFX_STEP_OK &&
+                 port_step(0xf441U, 0x600U, index < 2U ? 0x12U : 0x0eU) ==
+                     PCFX_STEP_OK &&
                  port_step(stops[index].first, stops[index].port, 0U) ==
                      PCFX_STEP_STOPPED &&
                  machine->stop.cause == PCFX_FAULT_UNMAPPED_IO &&
@@ -1163,17 +1165,58 @@ static void test_king_read_back(void)
     report_test("kept KING registers are per instance and reset to zero",
                 passed && king_reads(0x0dU, 0x606U, 0U));
 
-    passed = true;
-    for (size_t index = 0U; index < 4U; ++index) {
-        static const unsigned refused[] = {0x13U, 0x11U, 0x0eU, 0x16U};
-        begin(0U, 0U);
-        passed = passed &&
-                 port_step(0xf441U, 0x600U, refused[index]) == PCFX_STEP_OK &&
-                 port_step(0xe441U, 0x604U, 0U) == PCFX_STEP_STOPPED &&
-                 machine->stop.cause == PCFX_FAULT_UNMAPPED_IO &&
-                 machine->stop.address == 0x604U;
-    }
+    begin(0U, 0U);
+    passed = port_step(0xf441U, 0x600U, 0x0eU) == PCFX_STEP_OK &&
+             port_step(0xe441U, 0x604U, 0U) == PCFX_STEP_STOPPED &&
+             machine->stop.cause == PCFX_FAULT_UNMAPPED_IO &&
+             machine->stop.address == 0x604U;
     report_test("neighbouring KING data reads stop", passed);
+}
+
+/* Register 0x53 with no sound running, and numbers with no readable register,
+ * have nothing to report. */
+static void test_king_nothing_to_report(void)
+{
+    static const unsigned selects[] = {0x53U, 0x11U, 0x40U, 0x7fU};
+    bool passed = true;
+    bool bytes = true;
+
+    for (size_t index = 0U; index < 4U; ++index) {
+        unsigned select = selects[index];
+        begin(0U, 0U);
+        passed = passed && king_reads(select, 0x604U, 0U) &&
+                 king_reads(select, 0x606U, 0U);
+        if (!pcfx_machine_reset(machine, rom, PCFX_ROM_SIZE)) {
+            abort();
+        }
+        passed = passed && king_reads(select, 0x604U, 0U) &&
+                 king_reads(select, 0x606U, 0U);
+    }
+    report_test("KING reads with nothing to report are zero", passed);
+
+    for (size_t index = 0U; index < 4U; ++index) {
+        begin(0U, 0U);
+        bytes = bytes &&
+                port_step(0xf441U, 0x600U, selects[index]) == PCFX_STEP_OK &&
+                port_step(0xe041U, 0x604U, 0U) == PCFX_STEP_STOPPED &&
+                machine->stop.cause == PCFX_FAULT_UNMAPPED_IO &&
+                machine->stop.king_register == selects[index];
+    }
+    report_test("byte KING reads with nothing to report stop", bytes);
+
+    begin(0U, 0U);
+    passed = port_step(0xf441U, 0x600U, 0x0eU) == PCFX_STEP_OK &&
+             port_step(0xe441U, 0x606U, 0U) == PCFX_STEP_STOPPED &&
+             machine->stop.has_king_register &&
+             machine->stop.king_register == 0x0eU;
+    report_test("a KING memory data read stops and names it", passed);
+
+    begin(0U, 0U);
+    attach_ports(0U);
+    machine->king_select = 0x53U;
+    report_test("an attached device owns a read with nothing to report",
+                port_step(0xe441U, 0x604U, 0U) == PCFX_STEP_OK &&
+                    ports.count == 1U && machine->gpr[2] != 0U);
 }
 
 static void test_king_dma_reads(void)
@@ -1239,8 +1282,8 @@ static void test_king_register_report(void)
         uint32_t port;
         uint8_t select;
     } named[] = {
-        {0xf441U, 0x604U, 0x51U}, {0xe441U, 0x604U, 0x51U},
-        {0xf441U, 0x606U, 0x08U}, {0xe441U, 0x606U, 0x51U}
+        {0xf441U, 0x604U, 0x51U}, {0xe441U, 0x604U, 0x0eU},
+        {0xf441U, 0x606U, 0x08U}, {0xe441U, 0x606U, 0x0eU}
     };
     static const struct {
         uint16_t first;
@@ -1268,7 +1311,7 @@ static void test_king_register_report(void)
     passed = port_step(0xf441U, 0x600U, 0x13U) == PCFX_STEP_STOPPED &&
              port_step(0xe441U, 0xe02U, 0U) == PCFX_STEP_STOPPED &&
              machine->stop.has_king_register &&
-             machine->stop.king_register == 0x51U &&
+             machine->stop.king_register == 0x0eU &&
              machine->stop.address == 0x606U;
     report_test("a later step keeps the first named register", passed);
 
@@ -2748,6 +2791,7 @@ int main(int argc, char **argv)
     test_king_subchannel_read();
     test_king_status();
     test_king_read_back();
+    test_king_nothing_to_report();
     test_king_dma_reads();
     test_king_register_report();
     test_bus_reset_port();
