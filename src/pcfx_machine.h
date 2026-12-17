@@ -80,6 +80,7 @@ struct pcfx_machine {
     void *io_context;
     /* Built-in port latches, used only while io_context is NULL. */
     uint8_t king_select;
+    uint8_t vdc_select[2];
     /* Backup memory write enables: bit 0 internal, bit 1 external. */
     uint8_t backup_control;
     /* Blank at every cold reset; nothing is persisted. */

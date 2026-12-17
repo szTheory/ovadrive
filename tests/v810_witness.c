@@ -1229,6 +1229,40 @@ static void test_unused_range_loads(void)
     report_test("stores there and loads past it still stop", stopped);
 }
 
+/* Ports 0x400 and 0x500 latch a video controller register number. */
+static void test_vdc_select(void)
+{
+    bool passed = true;
+
+    for (unsigned chip = 0U; chip < 2U; ++chip) {
+        uint32_t port = 0x400U + chip * 0x100U;
+        begin(0U, 0U);
+        passed = passed && machine->vdc_select[chip] == 0U &&
+                 stores(0xf441U, port, 0x0000ffffU) &&
+                 machine->vdc_select[chip] == 0x1fU &&
+                 stores(0xf041U, port, 0x25U) &&
+                 machine->vdc_select[chip] == 0x05U &&
+                 machine->vdc_select[chip ^ 1U] == 0U;
+        begin(0U, 0U);
+        passed = passed && machine->vdc_select[chip] == 0U;
+    }
+    report_test("each video controller keeps a five-bit register select",
+                passed);
+    report_test("video controller neighbours and reads still stop",
+                port_stops(0xf441U, 0x402U, 0x402U) &&
+                    port_stops(0xf041U, 0x401U, 0x401U) &&
+                    port_stops(0xf441U, 0x408U, 0x408U) &&
+                    port_stops(0xe441U, 0x400U, 0x400U) &&
+                    port_stops(0xe041U, 0x500U, 0x500U));
+    begin(0xf441U, 0U);
+    attach_ports(0U);
+    machine->gpr[1] = 0x400U;
+    machine->gpr[2] = 5U;
+    report_test("an attached port device owns the video controller ports",
+                pcfx_machine_step(machine) == PCFX_STEP_OK &&
+                    ports.count == 1U && machine->vdc_select[0] == 0U);
+}
+
 static void test_jal_and_reti(void)
 {
     bool passed;
@@ -1357,6 +1391,7 @@ int main(int argc, char **argv)
     test_backup_access();
     test_backup_bounds();
     test_unused_range_loads();
+    test_vdc_select();
     test_jal_and_reti();
     test_halfword_sweep();
     if (!quiet) {

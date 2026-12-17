@@ -20,6 +20,8 @@
 #define PCFX_DIAG_ROM_CODE UINT32_C(0xfff01000)
 #define PCFX_DIAG_MARKER_ADDRESS UINT32_C(0x00008000)
 #define PCFX_DIAG_MARKER UINT32_C(0x50465821)
+#define PCFX_PORT_VDC_A UINT32_C(0x0400)
+#define PCFX_PORT_VDC_B UINT32_C(0x0500)
 #define PCFX_PORT_KING_SELECT UINT32_C(0x0600)
 #define PCFX_PORT_KING_DATA UINT32_C(0x0604)
 #define PCFX_PORT_VCE_SELECT UINT32_C(0x0300)
@@ -354,6 +356,11 @@ static bool write_builtin_port(struct pcfx_machine *machine,
         return true;
     case PCFX_PORT_BACKUP_CONTROL:
         machine->backup_control = (uint8_t)(value & UINT32_C(0x3));
+        return true;
+    case PCFX_PORT_VDC_A:
+    case PCFX_PORT_VDC_B:
+        machine->vdc_select[address == PCFX_PORT_VDC_B] =
+            (uint8_t)(value & UINT32_C(0x1f));
         return true;
     case PCFX_PORT_KING_SELECT:
         machine->king_select = (uint8_t)(value & UINT32_C(0x7f));
