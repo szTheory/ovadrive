@@ -71,6 +71,7 @@ attached; with one attached, the callbacks alone decide.
 | `0xea000000` to `0xefffffff` | data loads, all widths | read all one bits; stores stop |
 | port `0xC80` | writes | backup memory write enables: bit 0 internal, bit 1 external; 0 at reset; reads of the port stop |
 | even ports `0x200` to `0x216` | writes | RAINBOW decoder settings, discarded; reads stop |
+| port `0x300` | halfword reads | video encoder status from the [machine clock](#machine-clock-and-video-status), video mode 0; byte reads and all writes stop |
 | ports `0x400`, `0x500` | writes, byte and halfword reads | write: register select of the two video display controllers, low 5 bits kept, 0 at reset; read: status 0, since every event enable, transfer and VRAM access stops |
 | ports `0x404`, `0x504` | writes | video display controller data: discarded for registers that only keep a value (`0x00`, VRAM data `0x02`, `0x06` to `0x0E`, `0x10`, `0x11`), for `0x05` with the interrupt enables clear and for `0x0F` with interrupt enables and repeat clear; every other register and all reads stop |
 | port `0x600` | writes | KING register select, low 7 bits kept; 0 at reset |
@@ -84,6 +85,59 @@ emulator's setting that disables backup memory is not modeled.
 Backup memory starts blank in Ovadrive: every cold reset fills both with zeros
 and nothing is persisted. The pinned emulator preloads a structure there, which
 is not copied, so the boot path may differ from it. This choice is reversible.
+
+## Machine clock and video status
+
+Each machine instance counts guest time in ticks of the console master clock,
+nominally 21.47727 MHz. Cold reset sets it to 0. Only an instruction that
+executes adds time; a guest stop adds none. Host time never enters it. An
+access observes the clock as it was before its own instruction is charged.
+
+The costs come from Table 5-11 of NEC's V810 Family user's manual,
+U10082EJ1V0UM00.
+
+| Instructions | Ticks | Source |
+| --- | --- | --- |
+| `MOV`, `ADD`, `SUB`, `CMP`, logic, shifts, `SETF`, five-bit immediate forms, `MOVEA`, `ADDI`, `MOVHI`, `ORI`, `ANDI`, `XORI` | 1 | NEC U10082EJ1V0UM00 Table 5-11 |
+| `MUL`, `MULU` | 13 | NEC Table 5-11 |
+| `DIV` | 38 | NEC Table 5-11 |
+| `DIVU` | 36 | NEC Table 5-11 |
+| `JMP`, `JR`, `JAL`, taken branch | 3 | NEC Table 5-11 |
+| Branch not taken, including the never condition | 1 | NEC Table 5-11 |
+| `RETI` | 10 | NEC Table 5-11 |
+| `LD.B`, `LD.H` | 3 | NEC Table 5-11, a load executed alone |
+| `LD.W` below `0x01000000` (32-bit bus) | 3 | NEC Table 5-11; bus width from the pinned emulator |
+| `LD.W` elsewhere (16-bit bus) | 5 | NEC Table 5-11; bus width from the pinned emulator |
+| `ST.B`, `ST.H`, `ST.W` | 1 | NEC Table 5-11, a single store |
+| `IN.B`, `IN.H` | 3 | NEC Table 5-11 |
+| `IN.W` | 5 | NEC Table 5-11 |
+| `OUT.B`, `OUT.H`, `OUT.W` | 1 | NEC Table 5-11, a single output |
+| `LDSR`, `STSR` | 1 | the pinned emulator; the table gives no figure, so this is the least certain row |
+
+The NEC counts are minimums with a cache hit, no hazard and no wait, so the
+clock is an approximate lower bound. Instruction fetch, wait states, pipeline
+and cache effects and the counts that depend on the preceding instruction are
+not modeled.
+
+The video encoder status follows one pinned emulator, not hardware:
+
+| Item | Behavior |
+| --- | --- |
+| Line | 1365 ticks; a frame is 263 lines, or 262 when video mode bit 0 is set |
+| Line start | the point where the line number increments, inside horizontal blanking |
+| Active span | ticks 293 to 1316 of a line, on lines 22 to 261 |
+| Bits 0 to 4 | selected register; 0, since no select write is modeled |
+| Bits 5 to 13 | line number |
+| Bit 14 | 1 on odd frames when video mode bit 1 (interlace) is set, else 0 |
+| Bit 15 | 1 in the active span |
+
+No video mode write is modeled, so the machine always uses mode 0. Ovadrive
+puts clock 0 at the start of line 0 of an even field. The emulator's start
+offset is not copied, and the hardware phase at reset is unknown.
+
+The video display controller can stay busy for a few dot clocks after a VRAM
+data write. Ovadrive completes that write at once, and the status at `0x400`
+and `0x500` stays 0.
 
 ## Witness scope
 
@@ -115,7 +169,7 @@ checked only after a successful step.
 
 An instruction attempt is one call to `pcfx_machine_step`, including a call
 whose fetch, decode, or data access faults. Attempts are host-budget units and
-are not V810 cycles or elapsed time. The positive witness reaches its marker
+are not machine clock ticks or elapsed time. The positive witness reaches its marker
 on attempt 6 with a 16-attempt ceiling. The harness reports `success`,
 `wrong-result`, `budget-exhausted`, `guest-stop`, or `rejected-admission`.
 Fault results retain the PC before the failed attempt, cause, and relevant
@@ -239,7 +293,8 @@ Record:
 | Private evidence record | Pending private destination |
 
 The witness does not implement firmware-specific initialization, the CD
-controller, media responses, interrupts, cycle timing, audio, or video. Identify
+controller, media responses, interrupts, cycle-accurate timing, audio, or
+video output. Identify
 any behavior needed for either predicate that falls outside this scope before
 claiming the checkpoint result. The authored witness results are not evidence
 for either pending firmware checkpoint.

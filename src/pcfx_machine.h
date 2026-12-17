@@ -14,6 +14,11 @@
 /* Master clock ticks in one video line, and lines in a non-interlaced frame. */
 #define PCFX_LINE_CLOCKS UINT32_C(1365)
 #define PCFX_FRAME_LINES UINT32_C(263)
+/* Active display: these ticks of a line, on these lines. */
+#define PCFX_ACTIVE_FIRST_TICK UINT32_C(293)
+#define PCFX_ACTIVE_LAST_TICK UINT32_C(1316)
+#define PCFX_ACTIVE_FIRST_LINE UINT32_C(22)
+#define PCFX_ACTIVE_LAST_LINE UINT32_C(261)
 
 #define PCFX_DIAG_TRACK_SIZE 4096U
 #define PCFX_DIAG_SECTOR_SIZE 2048U
@@ -205,7 +210,8 @@ enum pcfx_step_result pcfx_machine_step(struct pcfx_machine *machine);
 uint32_t pcfx_machine_read_system_register(const struct pcfx_machine *machine,
                                            unsigned index);
 /* The video encoder status word at a clock value: the line number in bits 5
- * to 13. */
+ * to 13, the odd field of an interlaced mode in bit 14 and the active display
+ * in bit 15. Mode bit 0 drops one line; bit 1 selects interlace. */
 uint16_t pcfx_video_status(uint64_t clock, uint16_t video_mode);
 bool pcfx_machine_read_ram_word(const struct pcfx_machine *machine,
                                 uint32_t address,

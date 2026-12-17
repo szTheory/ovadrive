@@ -292,9 +292,21 @@ static uint32_t access_width(unsigned opcode)
 
 uint16_t pcfx_video_status(uint64_t clock, uint16_t video_mode)
 {
-    uint64_t line = (clock / PCFX_LINE_CLOCKS) % PCFX_FRAME_LINES;
-    (void)video_mode;
-    return (uint16_t)(line << 5);
+    uint64_t frame_lines =
+        PCFX_FRAME_LINES - (uint32_t)(video_mode & UINT16_C(1));
+    uint64_t frame_clocks = frame_lines * PCFX_LINE_CLOCKS;
+    uint64_t line = (clock % frame_clocks) / PCFX_LINE_CLOCKS;
+    uint64_t tick = clock % PCFX_LINE_CLOCKS;
+    uint16_t status = (uint16_t)(line << 5);
+    if ((video_mode & UINT16_C(2)) != 0U &&
+        ((clock / frame_clocks) & 1U) != 0U) {
+        status |= UINT16_C(0x4000);
+    }
+    if (line >= PCFX_ACTIVE_FIRST_LINE && line <= PCFX_ACTIVE_LAST_LINE &&
+        tick >= PCFX_ACTIVE_FIRST_TICK && tick <= PCFX_ACTIVE_LAST_TICK) {
+        status |= UINT16_C(0x8000);
+    }
+    return status;
 }
 
 /* Ports read while no device callbacks are attached. Video controller status
@@ -514,12 +526,26 @@ static uint32_t instruction_cost(unsigned opcode, bool branch_taken)
         return 3U;
     }
     switch (opcode) {
+    case 0x08U: /* MUL */
+    case 0x0aU: /* MULU */
+        return 13U;
+    case 0x09U: /* DIV */
+        return 38U;
+    case 0x0bU: /* DIVU */
+        return 36U;
+    case 0x19U: /* RETI */
+        return 10U;
     case 0x06U: /* JMP */
     case 0x2aU: /* JR */
     case 0x2bU: /* JAL */
+    case 0x30U: /* LD.B */
+    case 0x31U: /* LD.H */
+    case 0x33U: /* LD.W from the 32-bit bus */
     case 0x38U: /* IN.B */
     case 0x39U: /* IN.H */
         return 3U;
+    case 0x3bU: /* IN.W */
+        return 5U;
     default:
         return 1U;
     }
@@ -1019,6 +1045,10 @@ enum pcfx_step_result pcfx_machine_step(struct pcfx_machine *machine)
             value = sign_extend_16((uint16_t)value);
         }
         write_register(machine, reg2, value);
+        /* Above the first 16 MiB the bus is 16 bits wide. */
+        if (width == 4U && address >= UINT32_C(0x01000000)) {
+            machine->clock += 2U;
+        }
         break;
     }
     case 0x34U:   /* ST.B */

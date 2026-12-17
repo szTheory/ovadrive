@@ -1486,6 +1486,197 @@ static void test_halfword_sweep(void)
     report_test("all 65536 first halfwords step or stop cleanly", passed);
 }
 
+struct cost_vector {
+    uint16_t first;
+    uint16_t second;
+    uint32_t base;  /* r1 */
+    unsigned flags;
+    bool ports;
+    uint32_t ticks;
+};
+
+/* Every row of the declared cost table, one literal halfword each. */
+static void test_instruction_costs(void)
+{
+    static const struct cost_vector costs[] = {
+        {0x0041U, 0U, 1U, 0U, false, 1U},          /* MOV */
+        {0xa041U, 0U, 1U, 0U, false, 1U},          /* MOVEA */
+        {0x2041U, 0U, 1U, 0U, false, 13U},         /* MUL */
+        {0x2841U, 0U, 1U, 0U, false, 13U},         /* MULU */
+        {0x2441U, 0U, 1U, 0U, false, 38U},         /* DIV */
+        {0x2c41U, 0U, 1U, 0U, false, 36U},         /* DIVU */
+        {0x1801U, 0U, 0U, 0U, false, 3U},          /* JMP */
+        {0x6400U, 0U, 0U, 0U, false, 10U},         /* RETI */
+        {0x7040U, 0U, 0U, 0U, false, 1U},          /* LDSR */
+        {0x7440U, 0U, 0U, 0U, false, 1U},          /* STSR */
+        {0xa800U, 0x0010U, 0U, 0U, false, 3U},     /* JR */
+        {0xac00U, 0x0010U, 0U, 0U, false, 3U},     /* JAL */
+        {0x8404U, 0U, 0U, FLAG_Z, false, 3U},      /* BE taken */
+        {0x8404U, 0U, 0U, 0U, false, 1U},          /* BE not taken */
+        {0x8a04U, 0U, 0U, 0U, false, 3U},          /* BR */
+        {0x9a00U, 0U, 0U, 0U, false, 1U},          /* never */
+        {0xc041U, 0U, 0x100U, 0U, false, 3U},      /* LD.B */
+        {0xc441U, 0U, 0x100U, 0U, false, 3U},      /* LD.H */
+        {0xcc41U, 0U, 0x100U, 0U, false, 3U},      /* LD.W from RAM */
+        {0xcc41U, 0U, 0xfff00000U, 0U, false, 5U}, /* LD.W from ROM */
+        {0xd041U, 0U, 0x100U, 0U, false, 1U},      /* ST.B */
+        {0xd441U, 0U, 0x100U, 0U, false, 1U},      /* ST.H */
+        {0xdc41U, 0U, 0x100U, 0U, false, 1U},      /* ST.W */
+        {0xe041U, 0U, 0x100U, 0U, true, 3U},       /* IN.B */
+        {0xe441U, 0U, 0x100U, 0U, true, 3U},       /* IN.H */
+        {0xec41U, 0U, 0x100U, 0U, true, 5U},       /* IN.W */
+        {0xf041U, 0U, 0x100U, 0U, true, 1U},       /* OUT.B */
+        {0xf441U, 0U, 0x100U, 0U, true, 1U},       /* OUT.H */
+        {0xfc41U, 0U, 0x100U, 0U, true, 1U}        /* OUT.W */
+    };
+    for (size_t index = 0U; index < sizeof(costs) / sizeof(costs[0]);
+         ++index) {
+        const struct cost_vector *item = &costs[index];
+        char name[64];
+        begin(item->first, item->second);
+        machine->gpr[1] = item->base;
+        set_flags(item->flags);
+        if (item->ports) {
+            attach_ports(0U);
+        }
+        machine->clock = 100U;
+        (void)snprintf(name, sizeof(name), "cost %zu, halfword 0x%04x", index,
+                       (unsigned)item->first);
+        report_test(name, pcfx_machine_step(machine) == PCFX_STEP_OK &&
+                              machine->clock == 100U + item->ticks);
+    }
+}
+
+static void test_clock_stops_and_replay(void)
+{
+    static const struct {
+        uint16_t first;
+        uint32_t base;
+    } stops[] = {
+        {0x6c00U, 0U},          /* reserved opcode */
+        {0xc441U, 0x01000000U}, /* unmapped load */
+        {0x2441U, 0U},          /* zero divisor */
+        {0xe441U, 0x302U}       /* refused port */
+    };
+    /* MOVEA 5, r0, r1; MUL r1, r1; ST.W r1, 0x40[r0]; LD.W 0x40[r0], r2. */
+    static const uint16_t program[7] = {
+        0xa020U, 0x0005U, 0x2021U, 0xdc20U, 0x0040U, 0xcc40U, 0x0040U};
+    bool passed = true;
+
+    for (size_t index = 0U; index < sizeof(stops) / sizeof(stops[0]);
+         ++index) {
+        begin(stops[index].first, 0U);
+        machine->gpr[1] = stops[index].base;
+        machine->clock = 100U;
+        passed = passed &&
+                 pcfx_machine_step(machine) == PCFX_STEP_STOPPED &&
+                 machine->clock == 100U &&
+                 pcfx_machine_step(machine) == PCFX_STEP_STOPPED &&
+                 machine->clock == 100U;
+    }
+    report_test("a stopped instruction advances no time", passed);
+
+    passed = true;
+    for (unsigned run = 0U; run < 2U; ++run) {
+        for (size_t index = 0U; index < 7U; ++index) {
+            put_halfword(PCFX_RESET_PC + (uint32_t)index * 2U, program[index]);
+        }
+        passed = passed &&
+                 pcfx_machine_reset(machine, rom, PCFX_ROM_SIZE) &&
+                 machine->clock == 0U;
+        for (unsigned step = 0U; step < 4U; ++step) {
+            passed = passed &&
+                     pcfx_machine_step(machine) == PCFX_STEP_OK;
+        }
+        passed = passed && machine->clock == 18U;
+    }
+    report_test("equal runs from reset give the same clock", passed);
+}
+
+/* Literal clock values at line, active span, frame and field boundaries. */
+static void test_video_status(void)
+{
+    static const struct {
+        uint64_t clock;
+        uint16_t mode;
+        uint16_t word;
+    } words[] = {
+        {0U, 0U, 0x0000U},       {1364U, 0U, 0x0000U},
+        {1365U, 0U, 0x0020U},    {28958U, 0U, 0x02a0U},
+        {30322U, 0U, 0x02c0U},   {30323U, 0U, 0x82c0U},
+        {31346U, 0U, 0x82c0U},   {31347U, 0U, 0x02c0U},
+        {356558U, 0U, 0xa0a0U},  {357923U, 0U, 0x20c0U},
+        {358994U, 0U, 0x20c0U},  {358995U, 0U, 0x0000U},
+        {357630U, 1U, 0x0000U},  {0U, 2U, 0x0000U},
+        {358995U, 2U, 0x4000U},  {717990U, 2U, 0x0000U}
+    };
+    for (size_t index = 0U; index < sizeof(words) / sizeof(words[0]);
+         ++index) {
+        char name[64];
+        (void)snprintf(name, sizeof(name), "video status at clock %lu mode %u",
+                       (unsigned long)words[index].clock,
+                       (unsigned)words[index].mode);
+        report_test(name, pcfx_video_status(words[index].clock,
+                                            words[index].mode) ==
+                              words[index].word);
+    }
+}
+
+static void test_video_status_port(void)
+{
+    static const struct {
+        uint16_t first;
+        uint32_t port;
+        uint32_t address;
+    } stops[] = {
+        {0xe041U, 0x300U, 0x300U}, {0xe441U, 0x302U, 0x302U},
+        {0xe441U, 0x304U, 0x304U}, {0xf441U, 0x300U, 0x300U},
+        {0xf441U, 0x304U, 0x304U}, {0xec41U, 0x300U, 0x302U}
+    };
+    static const uint64_t clocks[2] = {30323U, 357923U};
+    bool passed;
+
+    begin(0xe441U, 0U);
+    machine->gpr[1] = 0x300U;
+    machine->clock = 30323U;
+    passed = pcfx_machine_step(machine) == PCFX_STEP_OK &&
+             machine->gpr[2] == 0x82c0U;
+    begin(0xe441U, 0U);
+    machine->gpr[1] = 0x300U;
+    machine->clock = 30322U;
+    passed = passed && pcfx_machine_step(machine) == PCFX_STEP_OK &&
+             machine->gpr[2] == 0x02c0U;
+    report_test("port 0x300 reads the status before its own cost", passed);
+
+    passed = true;
+    for (size_t index = 0U; index < sizeof(stops) / sizeof(stops[0]);
+         ++index) {
+        passed = passed && port_stops(stops[index].first, stops[index].port,
+                                      stops[index].address);
+    }
+    report_test("video encoder neighbours and writes stop", passed);
+
+    begin(0xe441U, 0U);
+    attach_ports(0U);
+    machine->gpr[1] = 0x300U;
+    report_test("an attached port device owns the status read",
+                pcfx_machine_step(machine) == PCFX_STEP_OK &&
+                    ports.count == 1U);
+
+    passed = true;
+    for (uint32_t port = 0x400U; port <= 0x500U; port += 0x100U) {
+        for (size_t index = 0U; index < 2U; ++index) {
+            begin(0xe441U, 0U);
+            machine->gpr[1] = port;
+            machine->gpr[2] = 0x5aU;
+            machine->clock = clocks[index];
+            passed = passed && pcfx_machine_step(machine) == PCFX_STEP_OK &&
+                     machine->gpr[2] == 0U;
+        }
+    }
+    report_test("video controller status stays zero as time passes", passed);
+}
+
 int main(int argc, char **argv)
 {
     if (argc == 2 && strcmp(argv[1], "--quiet") == 0) {
@@ -1531,6 +1722,10 @@ int main(int argc, char **argv)
     test_rainbow_ports();
     test_jal_and_reti();
     test_halfword_sweep();
+    test_instruction_costs();
+    test_clock_stops_and_replay();
+    test_video_status();
+    test_video_status_port();
     if (!quiet) {
         printf("1..%u\n", test_number);
     }
