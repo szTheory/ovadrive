@@ -47,6 +47,25 @@ fi
     -o "$scratch/libretro-witness"
 "$scratch/libretro-witness"
 
+# The shipped core is built with -O2, so run the witnesses that way too.
+for witness in reset v810 data_disc; do
+    "$cc_command" -std=c11 -O2 -Wall -Wextra -Wpedantic -Werror \
+        -Isrc src/pcfx_machine.c "tests/${witness}_witness.c" \
+        -o "$scratch/$witness-witness-optimized"
+    "$scratch/$witness-witness-optimized" >"$scratch/optimized.tap" 2>&1 || {
+        cat "$scratch/optimized.tap" >&2
+        exit 1
+    }
+done
+"$cc_command" -std=c11 -O2 -Wall -Wextra -Wpedantic -Werror \
+    -Isrc -Itests -Ithird_party/libretro src/pcfx_machine.c \
+    src/ovadrive_libretro.c tests/libretro_witness.c \
+    -o "$scratch/libretro-witness-optimized"
+"$scratch/libretro-witness-optimized" >"$scratch/optimized.tap" 2>&1 || {
+    cat "$scratch/optimized.tap" >&2
+    exit 1
+}
+
 # Independently computed SHA-256 of the 1 MiB image in tests/firmware_runner.sh.
 fixture_identity='-DOVADRIVE_TEST_FIRMWARE_SHA256="5e81aef53485ab4bf82a66b4946445e57e00a86a77ca5c5024ac26d38b4b0110"'
 jump_identity='-DOVADRIVE_TEST_FIRMWARE_SHA256="b633c60413eff5b331bd15aaaea8a6290122154ff78241935ecafb51888099fe"'
