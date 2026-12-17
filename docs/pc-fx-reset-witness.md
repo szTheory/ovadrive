@@ -406,16 +406,11 @@ conditions, without device behavior; the raw records stay private.
 ### No-disc reset
 
 **Status: pending.** The local stock boot now runs through the regions and
-ports listed above, with blank backup memory, into video setup. It passes the
-raster and blanking status read, answered from the machine clock, and the video
-encoder's register select and data writes, then reads empty KING sub-channel
-data, the KING status, kept KING registers, the DMA registers and a register of
-the empty drive, writes the sound registers and passes the timer write. It stops
-next at a halfword read of KING data with register `0x53` selected, which
-Ovadrive does not model. Whether any interrupt was taken before that stop was
-not observed. A stop at the KING data port names
-the selected register. No drive command has completed up to that stop, and no
-absent-media response has been observed. Use a separate run with media absent. Record the exact
+ports listed above, with blank backup memory, into video setup, KING memory
+writes, vertical blank interrupts and idle pad scans. It stops next at a video
+display controller data write that starts a transfer, which Ovadrive does not
+model. No drive command has completed up to that stop, and no absent-media
+response has been observed. Use a separate run with media absent. Record the exact
 initial CD/device state, including the drive's tray state and the controller's
 media-presence/status state. Before running, agree on a finite attempt ceiling
 and predeclare a revision-specific guest observation of the absent-media
@@ -437,7 +432,8 @@ Record:
 | Private evidence record | Pending private destination |
 
 The witness does not implement firmware-specific initialization, the CD
-controller, media responses, interrupt sources other than the timer,
+controller, media responses, interrupt sources other than the timer, vertical
+blank and pad scan,
 cycle-accurate timing, audio, or video output. Identify
 any behavior needed for either predicate that falls outside this scope before
 claiming the checkpoint result. The authored witness results are not evidence
