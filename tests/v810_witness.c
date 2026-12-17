@@ -329,9 +329,9 @@ static void test_zero_divide(void)
         uint16_t first;
         unsigned opcode;
     } cases[] = {
-        {"DIV by zero stops with its own cause", 0x2441U, 0x09U},
-        {"DIVU by zero stops with its own cause", 0x2c41U, 0x0bU},
-        {"DIV by r0 stops with its own cause", 0x2440U, 0x09U}
+        {"DIV by zero with NP set stops", 0x2441U, 0x09U},
+        {"DIVU by zero with NP set stops", 0x2c41U, 0x0bU},
+        {"DIV by r0 with NP set stops", 0x2440U, 0x09U}
     };
     for (size_t index = 0U; index < 3U; ++index) {
         begin(cases[index].first, 0U);
@@ -389,7 +389,8 @@ static void test_divide_exception(void)
                  sysreg(SR_PSW) == UINT32_C(0x0005500f) &&
                  sysreg(SR_ECR) == UINT32_C(0x1234ff80) &&
                  machine->gpr[2] == 17U && machine->gpr[30] == 9U &&
-                 machine->clock == ticks;
+                 /* The divide's own cost; entry adds nothing. */
+                 machine->clock == ticks + (index == 0U ? 38U : 36U);
         snprintf(name, sizeof(name), "%s by zero enters the handler",
                  names[index]);
         report_test(name, passed);
@@ -410,6 +411,35 @@ static void test_divide_exception(void)
                  names[index]);
         report_test(name, passed);
     }
+    /* EP already set: the duplexed exception, at 0xFFFFFFD0. */
+    put_halfword(UINT32_C(0xffffffd0), 0x6400U);
+    {
+        const uint32_t psw = DIVIDE_PSW | UINT32_C(0x4000);
+        bool passed = begin_divide(0x2441U, 0U, psw) &&
+                      pcfx_machine_step(machine) == PCFX_STEP_OK &&
+                      machine->pc == UINT32_C(0xffffffd0) &&
+                      sysreg(SR_FEPC) == divide_pc &&
+                      sysreg(SR_FEPSW) == psw &&
+                      sysreg(SR_PSW) == UINT32_C(0x0005d00f) &&
+                      sysreg(SR_ECR) == UINT32_C(0xff800000) &&
+                      sysreg(SR_EIPC) == UINT32_C(0x11111110) &&
+                      machine->gpr[2] == 17U && machine->gpr[30] == 9U;
+
+        report_test("a zero divide with EP set is duplexed", passed);
+        passed = passed && pcfx_machine_step(machine) == PCFX_STEP_OK &&
+                 machine->pc == divide_pc && sysreg(SR_PSW) == psw;
+        report_test("RETI returns from it through FEPC", passed);
+    }
+    for (unsigned index = 0U; index < 2U; ++index) {
+        bool passed = begin_divide(0x2441U, 0U,
+                                   DIVIDE_PSW | UINT32_C(0x8000) |
+                                       (index == 0U ? 0U : UINT32_C(0x4000)));
+
+        report_test(index == 0U ? "NP set stops at a zero divide"
+                                : "NP and EP set stop at a zero divide",
+                    passed && stops_unchanged(PCFX_FAULT_ZERO_DIVIDE, 0x09U));
+    }
+    put_halfword(UINT32_C(0xffffffd0), 0U);
     put_halfword(UINT32_C(0xffffff80), 0U);
     put_halfword(UINT32_C(0xffffff82), 0U);
     put_halfword(UINT32_C(0xffffff84), 0U);

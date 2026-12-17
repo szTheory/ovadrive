@@ -33,10 +33,18 @@ ignores writes, while flags and accesses still happen. `JR` and `JAL` use the
 current PC plus a signed, even 26-bit displacement. Branches take a signed
 nine-bit byte offset with bit 0 ignored. `JMP` clears bit 0 of its target.
 
+`DIV` or `DIVU` by zero raises the V810 exception (code `0xFF80`) with the
+divide as the restore address and registers and flags unchanged. With `PSW` NP
+and EP clear it saves `EIPC` and `EIPSW` and enters `0xFFFFFF80`; with EP set it
+is duplexed through `FEPC` and `FEPSW` to `0xFFFFFFD0`. With NP set, as after
+reset, the guest stops with `zero-divide`; a real V810 writes three words from
+address 0 before halting, which Ovadrive does not. The divide is charged its
+usual clocks and entry adds none; neither timing is established on hardware.
+
 Not implemented, and stopped as unsupported:
 
-- `TRAP` needs exception delivery, which does not exist. Only the maskable
-  [timer interrupt](#timer-and-interrupts) is delivered.
+- `TRAP` is not implemented. The only deliveries are the zero-divide exception
+  below and the maskable [interrupts](#timer-and-interrupts).
 - `EI` and `DI` encodings are Virtual Boy additions and are not valid here.
 - Bit-string, floating-point and `CAXI` instructions are outside this scope.
 - Reserved opcodes.
