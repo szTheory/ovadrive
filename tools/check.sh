@@ -43,6 +43,101 @@ public_check=$PWD/tools/check-public-tree.sh
     done
 )
 
+# Capture hygiene: every rule must reject its planted capture and accept the
+# clean or authored case, so a broken rule cannot pass silently. The data-URI
+# and base64 literals are split so this script does not trip its own scan.
+(
+    # A hook's GIT_DIR or GIT_INDEX_FILE must not leak into the scratch repos.
+    # shellcheck disable=SC2046
+    unset $(git rev-parse --local-env-vars)
+    hygiene=$scratch/capture-hygiene
+    mkdir -p "$hygiene"
+    uri='data:'
+
+    hygiene_repo() {
+        git init -q "$hygiene/$1"
+        printf '%s' "$hygiene/$1"
+    }
+    # hygiene_case NAME WANT RULE: run the index check in the prepared repo.
+    hygiene_case() {
+        case_status=0
+        (cd "$hygiene/$1" && "$public_check" --index) >"$scratch/hygiene.log" 2>&1 ||
+            case_status=$?
+        if [ "$case_status" -ne "$2" ]; then
+            cat "$scratch/hygiene.log" >&2
+            printf 'The capture hygiene check returned %s for %s, expected %s.\n' \
+                "$case_status" "$1" "$2" >&2
+            exit 1
+        fi
+        if [ -n "$3" ] && ! grep -Fq "$3" "$scratch/hygiene.log"; then
+            cat "$scratch/hygiene.log" >&2
+            printf 'The capture hygiene check did not name the rule for %s.\n' \
+                "$1" >&2
+            exit 1
+        fi
+    }
+
+    repo=$(hygiene_repo staged-image)
+    : >"$repo/x.png"
+    git -C "$repo" add x.png
+    hygiene_case staged-image 1 'capture image'
+
+    repo=$(hygiene_repo staged-data-uri)
+    printf '%s%s%s\n' "$uri" 'image/png;' 'base64,AAAA' >"$repo/x"
+    git -C "$repo" add x
+    hygiene_case staged-data-uri 1 'inline data-URI'
+
+    repo=$(hygiene_repo staged-base64)
+    printf '%s%s%s%0128d\n' "$uri" 'image/png;' 'base64,' 0 >"$repo/x"
+    git -C "$repo" add x
+    hygiene_case staged-base64 1 'inline data-URI'
+
+    # The preamble length threshold is decided by a non-image preamble, so the
+    # image-prefix rule cannot explain either side.
+    repo=$(hygiene_repo short-base64)
+    printf '%s%s%s%0127d\n' "$uri" 'application/octet-stream;' 'base64,' 0 >"$repo/x"
+    git -C "$repo" add x
+    hygiene_case short-base64 0 ''
+
+    repo=$(hygiene_repo threshold-base64)
+    printf '%s%s%s%0128d\n' "$uri" 'application/octet-stream;' 'base64,' 0 >"$repo/x"
+    git -C "$repo" add x
+    hygiene_case threshold-base64 1 'inline data-URI'
+
+    # A bare long base64 run with no preamble passes by design.
+    repo=$(hygiene_repo bare-base64)
+    printf '%0128d\n' 0 >"$repo/x"
+    git -C "$repo" add x
+    hygiene_case bare-base64 0 ''
+
+    repo=$(hygiene_repo authored-fixture)
+    mkdir -p "$repo/tests/fixtures"
+    : >"$repo/tests/fixtures/authored-control.ppm"
+    git -C "$repo" add tests/fixtures/authored-control.ppm
+    hygiene_case authored-fixture 0 ''
+
+    repo=$(hygiene_repo near-miss-fixture)
+    mkdir -p "$repo/tests/fixtures"
+    : >"$repo/tests/fixtures/other.ppm"
+    git -C "$repo" add tests/fixtures/other.ppm
+    hygiene_case near-miss-fixture 1 'capture image'
+
+    repo=$(hygiene_repo committed-image)
+    : >"$repo/x.png"
+    git -C "$repo" add x.png
+    git -C "$repo" -c user.name=control -c user.email=control@example.invalid \
+        commit -qm 'capture image'
+    history_status=0
+    (cd "$repo" && "$public_check" --history HEAD) >"$scratch/hygiene.log" 2>&1 ||
+        history_status=$?
+    if [ "$history_status" -ne 1 ] ||
+        ! grep -Fq 'capture image' "$scratch/hygiene.log"; then
+        cat "$scratch/hygiene.log" >&2
+        printf '%s\n' 'The history check did not reject a committed image.' >&2
+        exit 1
+    fi
+)
+
 # The firmware runner is a maintainer tool built on POSIX timers and signals.
 posix_runner=yes
 case $(uname -s) in
