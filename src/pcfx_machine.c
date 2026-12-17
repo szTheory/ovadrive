@@ -1123,6 +1123,64 @@ static void write_king_raster_register(struct pcfx_machine *machine,
     }
 }
 
+/* Derived KING observation: the RAINBOW transfer enable, the retained BG
+ * BAT/CG window bases, an incremental KING-memory non-zero count and the
+ * first enable event when the transfer enable rises. A refused or kept write
+ * is observed alike; no return value, stop record or clock changes. Call only
+ * while observation is enabled. */
+static void observe_king_write(struct pcfx_machine *machine,
+                               bool high,
+                               uint32_t value)
+{
+    struct pcfx_video_observation *observation = &machine->video_observation;
+    unsigned select = machine->king_select;
+    bool bg_base = select == 0x20U || select == 0x21U ||
+                   select == 0x24U || select == 0x25U ||
+                   select == 0x28U || select == 0x29U ||
+                   select == 0x2aU || select == 0x2bU;
+
+    observation->write_pc = machine->pc;
+    if (select == 0x0eU) { /* KING memory data: count the store's transition */
+        uint16_t before = *king_halfword(machine, machine->king_write_address);
+        if (before == 0U && (uint16_t)value != 0U) {
+            ++observation->king_nonzero;
+        } else if (before != 0U && (uint16_t)value == 0U) {
+            --observation->king_nonzero;
+        }
+        ++observation->king_writes_since_sample;
+        observation->rainbow_counts_valid = false;
+        return;
+    }
+    if (select == 0x40U && !high) {
+        bool enable = (value & UINT32_C(1)) != 0U;
+        if (enable != observation->rainbow_transfer_enable) {
+            observation->rainbow_counts_valid = false;
+            observation->rainbow_transfer_enable = enable;
+            if (enable && observation->rainbow_layer_enable &&
+                !observation->enable_seen) {
+                observation->enable_seen = true;
+                observation->enable_attempt = observation->attempt;
+                observation->enable_pc = machine->pc;
+                observation->enable_layers |= PCFX_OBSERVE_RAINBOW;
+            }
+        }
+        return;
+    }
+    if (bg_base && !high) {
+        unsigned index = select >= 0x2aU ? 3U : (select - 0x20U) / 4U;
+        uint32_t base = value * UINT32_C(512);
+        if (base >= PCFX_KING_PAGE_HALFWORDS) {
+            base = PCFX_KING_PAGE_HALFWORDS - 1U;
+        }
+        if ((select & 1U) != 0U) {
+            observation->king_bg_cg[index] = base;
+        } else {
+            observation->king_bg_bat[index] = base;
+        }
+        observation->king_bg_base_seen[index] = true;
+    }
+}
+
 /* Ports served while no device callbacks are attached, following the pinned
  * reference. Each latch is named; anything else is refused. */
 static bool write_builtin_port(struct pcfx_machine *machine,
@@ -1182,6 +1240,11 @@ static bool write_builtin_port(struct pcfx_machine *machine,
             machine->stop.drive_atn =
                 machine->king_select == 1U && (value & PCFX_DRIVE_ATN) != 0U;
             return false;
+        }
+        /* Observed before the register-specific handling, so registers 0x0e
+         * and 0x40 that return early are seen as well. */
+        if (machine->video_observation.enabled) {
+            observe_king_write(machine, address != PCFX_PORT_KING_DATA, value);
         }
         if (machine->king_select == 0x0eU) { /* KING memory data */
             *king_halfword(machine, machine->king_write_address) =

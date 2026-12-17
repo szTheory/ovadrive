@@ -34,6 +34,9 @@
 #define PCFX_VCE_VDC_SPR_ENABLE UINT32_C(0x00000200)
 #define PCFX_VCE_BG0_ENABLE UINT32_C(0x00000400)
 #define PCFX_VCE_RAINBOW_ENABLE UINT32_C(0x00004000)
+/* Halfwords scanned at each retained KING BG BAT/CG base: derived evidence of
+ * layer content, not pixel fidelity. */
+#define PCFX_OBSERVE_BG_WINDOW UINT32_C(1024)
 
 /* Steps the raster line by line to the clock under the current mode. Mode bit
  * 0 sets the frame length at each step; bit 1 is sampled when the line wraps,
@@ -342,16 +345,62 @@ void pcfx_video_observe_vdc_control(struct pcfx_machine *machine,
 void pcfx_video_observe_vce_mode(struct pcfx_machine *machine, uint32_t word)
 {
     struct pcfx_video_observation *observation = &machine->video_observation;
+    bool rainbow = (word & PCFX_VCE_RAINBOW_ENABLE) != 0U;
+    uint32_t risen = 0U;
+
     for (unsigned n = 0U; n < 4U; ++n) {
-        observation->bg_enabled[n] =
-            (word & (PCFX_VCE_BG0_ENABLE << n)) != 0U;
+        bool enabled = (word & (PCFX_VCE_BG0_ENABLE << n)) != 0U;
+        if (enabled && !observation->bg_enabled[n]) {
+            risen |= PCFX_OBSERVE_BG0 << n;
+        }
+        observation->bg_enabled[n] = enabled;
     }
     observation->vce_vdc_bg_enable =
         (word & PCFX_VCE_VDC_BG_ENABLE) != 0U;
     observation->vce_vdc_spr_enable =
         (word & PCFX_VCE_VDC_SPR_ENABLE) != 0U;
-    observation->rainbow_layer_enable =
-        (word & PCFX_VCE_RAINBOW_ENABLE) != 0U;
+    if (rainbow != observation->rainbow_layer_enable) {
+        observation->rainbow_counts_valid = false;
+        observation->rainbow_layer_enable = rainbow;
+        if (rainbow && observation->rainbow_transfer_enable) {
+            risen |= PCFX_OBSERVE_RAINBOW;
+        }
+    }
+    /* A BG-first boot must still report its first layer. */
+    if (risen != 0U && !observation->enable_seen) {
+        observation->enable_seen = true;
+        observation->enable_attempt = observation->attempt;
+        observation->enable_pc = machine->pc;
+        observation->enable_layers |= risen;
+    }
+}
+
+/* Counts the non-zero halfwords in one bounded KING window, and how many
+ * differ from the first one seen. Bounds are the page's; no allocation. */
+static void scan_king_window(const struct pcfx_machine *machine,
+                             uint32_t base,
+                             uint32_t *nonzero,
+                             uint32_t *distinct,
+                             uint16_t *first,
+                             bool *have_first)
+{
+    uint32_t end = base + PCFX_OBSERVE_BG_WINDOW;
+    if (end > PCFX_KING_PAGE_HALFWORDS || end < base) {
+        end = PCFX_KING_PAGE_HALFWORDS;
+    }
+    for (uint32_t i = base; i < end; ++i) {
+        uint16_t halfword = machine->king_memory[0][i];
+        if (halfword == 0U) {
+            continue;
+        }
+        ++*nonzero;
+        if (!*have_first) {
+            *first = halfword;
+            *have_first = true;
+        } else if (halfword != *first) {
+            ++*distinct;
+        }
+    }
 }
 
 void pcfx_video_observe_frame(struct pcfx_machine *machine)
@@ -383,6 +432,61 @@ void pcfx_video_observe_frame(struct pcfx_machine *machine)
             layers |= chip == 0U ? PCFX_OBSERVE_VDC_A : PCFX_OBSERVE_VDC_B;
         }
     }
+    /* KING BG windows: derived evidence from the retained BAT/CG bases. */
+    for (unsigned n = 0U; n < 4U; ++n) {
+        uint32_t nonzero = 0U;
+        uint32_t distinct = 0U;
+        uint16_t first = 0U;
+        bool have_first = false;
+        if (observation->bg_enabled[n] && observation->king_bg_base_seen[n]) {
+            scan_king_window(machine, observation->king_bg_bat[n],
+                             &nonzero, &distinct, &first, &have_first);
+            scan_king_window(machine, observation->king_bg_cg[n],
+                             &nonzero, &distinct, &first, &have_first);
+        }
+        observation->bg_nonzero[n] = nonzero;
+        observation->bg_distinct[n] = distinct;
+        if (observation->bg_enabled[n] && observation->king_bg_base_seen[n] &&
+            nonzero >= 2U && distinct != 0U) {
+            layers |= PCFX_OBSERVE_BG0 << n;
+        }
+    }
+    /* The RAINBOW layer needs both the VCE layer enable and the KING transfer
+     * enable; its counts cover both KING pages and are rescanned only when a
+     * KING memory write or an enable change made them stale. */
+    if (observation->rainbow_transfer_enable &&
+        observation->rainbow_layer_enable) {
+        if (!observation->rainbow_counts_valid ||
+            observation->king_writes_since_sample != 0U) {
+            uint32_t nonzero = 0U;
+            uint32_t distinct = 0U;
+            uint16_t first = 0U;
+            bool have_first = false;
+            for (unsigned page = 0U; page < PCFX_KING_PAGES; ++page) {
+                for (uint32_t i = 0U; i < PCFX_KING_PAGE_HALFWORDS; ++i) {
+                    uint16_t halfword = machine->king_memory[page][i];
+                    if (halfword == 0U) {
+                        continue;
+                    }
+                    ++nonzero;
+                    if (!have_first) {
+                        first = halfword;
+                        have_first = true;
+                    } else if (halfword != first) {
+                        ++distinct;
+                    }
+                }
+            }
+            observation->rainbow_nonzero = nonzero;
+            observation->rainbow_distinct = distinct;
+            observation->rainbow_counts_valid = true;
+        }
+        if (observation->rainbow_nonzero >= 2U &&
+            observation->rainbow_distinct != 0U) {
+            layers |= PCFX_OBSERVE_RAINBOW;
+        }
+    }
+    observation->king_writes_since_sample = 0U;
     if (!observation->nonuniform_seen && layers != 0U) {
         observation->nonuniform_seen = true;
         observation->nonuniform_attempt = observation->attempt;
