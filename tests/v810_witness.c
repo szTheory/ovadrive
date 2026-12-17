@@ -1930,6 +1930,33 @@ static void test_rainbow_ports(void)
                     ports.count == 1U);
 }
 
+/* Sound register writes change only what is heard. */
+static void test_sound_ports(void)
+{
+    bool passed = true;
+
+    begin(0U, 0U);
+    for (uint32_t port = 0x100U; port < 0x140U; port += 2U) {
+        passed = passed &&
+                 port_step(0xf441U, port, 0xffffU) == PCFX_STEP_OK &&
+                 port_step(0xf041U, port, 0xffU) == PCFX_STEP_OK;
+    }
+    report_test("sound register writes are accepted", passed);
+    report_test("sound port neighbours and reads still stop",
+                port_stops(0xf041U, 0x101U, 0x101U) &&
+                    port_stops(0xf441U, 0x0feU, 0x0feU) &&
+                    port_stops(0xf441U, 0x140U, 0x140U) &&
+                    port_stops(0xe441U, 0x100U, 0x100U) &&
+                    port_stops(0xe041U, 0x120U, 0x120U));
+
+    begin(0xf041U, 0U);
+    attach_ports(1U);
+    machine->gpr[1] = 0x102U;
+    report_test("an attached port device owns the sound write",
+                pcfx_machine_step(machine) == PCFX_STEP_STOPPED &&
+                    ports.count == 1U);
+}
+
 static void test_jal_and_reti(void)
 {
     bool passed;
@@ -2376,6 +2403,7 @@ int main(int argc, char **argv)
     test_vdc_data();
     test_vdc_status();
     test_rainbow_ports();
+    test_sound_ports();
     test_jal_and_reti();
     test_halfword_sweep();
     test_instruction_costs();

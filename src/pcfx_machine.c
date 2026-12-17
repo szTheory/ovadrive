@@ -31,6 +31,7 @@
 #define PCFX_PORT_BUS_RESET UINT32_C(0x0700)
 #define PCFX_PORT_BACKUP_CONTROL UINT32_C(0x0c80)
 #define PCFX_PORT_PSG_BASE UINT32_C(0x0100)
+#define PCFX_PORT_SOUND_SIZE UINT32_C(0x0040)
 #define PCFX_PORT_PAD_CONTROL UINT32_C(0x0000)
 #define PCFX_PORT_PAD_LOW UINT32_C(0x0040)
 #define PCFX_PORT_PAD_HIGH UINT32_C(0x0042)
@@ -785,6 +786,11 @@ static bool write_builtin_port(struct pcfx_machine *machine,
 {
     /* Decoder settings; the decoder needs a transfer that stays refused. */
     if (span_fits(address, 2U, PCFX_PORT_RAINBOW, PCFX_PORT_RAINBOW_SIZE) &&
+        (address & 1U) == 0U) {
+        return true;
+    }
+    /* Sound registers; they change only what is heard. */
+    if (span_fits(address, 2U, PCFX_PORT_PSG_BASE, PCFX_PORT_SOUND_SIZE) &&
         (address & 1U) == 0U) {
         return true;
     }
