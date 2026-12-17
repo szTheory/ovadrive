@@ -332,6 +332,27 @@ uint16_t pcfx_video_status(struct pcfx_video_raster *raster, uint64_t clock)
     return status;
 }
 
+/* A KING data read of the drive's registers. No modeled write touches the
+ * drive, so these are its idle values: nothing on the data or control lines,
+ * phase 0 matched with ACK and ATN clear, and no interrupt to acknowledge. */
+static bool read_idle_drive(unsigned select, uint32_t *value)
+{
+    switch (select) {
+    case 0x00U: /* data lines */
+    case 0x04U: /* control lines */
+        *value = 0U;
+        return true;
+    case 0x05U: /* bus and interrupt status */
+        *value = UINT32_C(0x08);
+        return true;
+    case 0x07U: /* drive interrupt acknowledge */
+        *value = UINT32_C(0xff);
+        return true;
+    default:
+        return false;
+    }
+}
+
 /* Ports read while no device callbacks are attached. Video controller status
  * bits need an interrupt enable, a transfer or a VRAM access, and all of those
  * stop the guest, so the status is zero. The encoder status carries the
@@ -366,11 +387,12 @@ static bool read_builtin_port(struct pcfx_machine *machine,
         return true;
     case PCFX_PORT_KING_DATA:
     case PCFX_PORT_KING_DATA + 2U:
-        if (machine->king_select != 0x08U) {
-            return false;
+        if (machine->king_select == 0x08U) {
+            *value = 0U;
+            return true;
         }
-        *value = 0U;
-        return true;
+        return address == PCFX_PORT_KING_DATA &&
+               read_idle_drive(machine->king_select, value);
     default:
         return false;
     }
