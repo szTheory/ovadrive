@@ -19,6 +19,7 @@
 #define PCFX_PORT_VCE_SELECT UINT32_C(0x0300)
 #define PCFX_PORT_VCE_DATA UINT32_C(0x0304)
 #define PCFX_PORT_BUS_RESET UINT32_C(0x0700)
+#define PCFX_PORT_BACKUP_CONTROL UINT32_C(0x0c80)
 #define PCFX_PORT_PSG_BASE UINT32_C(0x0100)
 #define PCFX_PORT_PAD_CONTROL UINT32_C(0x0000)
 #define PCFX_PORT_PAD_LOW UINT32_C(0x0040)
@@ -274,7 +275,8 @@ static bool write_builtin_port(struct pcfx_machine *machine,
                                uint32_t value)
 {
     switch (address) {
-    case PCFX_PORT_BUS_RESET: /* A latch with no modeled reader. */
+    case PCFX_PORT_BUS_RESET: /* Latches with no modeled reader. */
+    case PCFX_PORT_BACKUP_CONTROL:
         return true;
     case PCFX_PORT_KING_SELECT:
         machine->king_select = (uint8_t)(value & UINT32_C(0x7f));

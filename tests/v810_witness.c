@@ -1015,6 +1015,20 @@ static void test_bus_reset_port(void)
                     port_stops(0xe041U, 0x700U, 0x700U));
 }
 
+static void test_backup_control_port(void)
+{
+    begin(0U, 0U);
+    report_test("the backup memory control port takes writes",
+                port_step(0xf441U, 0xc80U, 0xffffU) == PCFX_STEP_OK &&
+                    port_step(0xf041U, 0xc80U, 1U) == PCFX_STEP_OK);
+    report_test("backup control neighbours and reads still stop",
+                port_stops(0xf041U, 0xc81U, 0xc81U) &&
+                    port_stops(0xf441U, 0xc82U, 0xc82U) &&
+                    port_stops(0xf441U, 0xc00U, 0xc00U) &&
+                    port_stops(0xe441U, 0xc80U, 0xc80U) &&
+                    port_stops(0xe041U, 0xc80U, 0xc80U));
+}
+
 static void test_jal_and_reti(void)
 {
     bool passed;
@@ -1137,6 +1151,7 @@ int main(int argc, char **argv)
     test_king_select();
     test_king_data();
     test_bus_reset_port();
+    test_backup_control_port();
     test_jal_and_reti();
     test_halfword_sweep();
     if (!quiet) {
