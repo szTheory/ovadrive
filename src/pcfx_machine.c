@@ -14,6 +14,8 @@
 #define PCFX_INTERNAL_SIZE UINT32_C(0x08000000)
 #define PCFX_EXTERNAL_BASE UINT32_C(0xe8000000)
 #define PCFX_EXTERNAL_SIZE UINT32_C(0x02000000)
+#define PCFX_UNUSED_BASE UINT32_C(0xea000000)
+#define PCFX_UNUSED_SIZE UINT32_C(0x06000000)
 #define PCFX_DIAG_ROM_ENTRY UINT32_C(0xfffffff0)
 #define PCFX_DIAG_ROM_CODE UINT32_C(0xfff01000)
 #define PCFX_DIAG_MARKER_ADDRESS UINT32_C(0x00008000)
@@ -908,7 +910,8 @@ enum pcfx_step_result pcfx_machine_step(struct pcfx_machine *machine)
                             sign_extend_16(second)) &
                            ~(width - 1U);
         uint32_t value = 0U;
-        if (span_fits(address, width, PCFX_OPEN_BASE, PCFX_OPEN_SIZE)) {
+        if (span_fits(address, width, PCFX_OPEN_BASE, PCFX_OPEN_SIZE) ||
+            span_fits(address, width, PCFX_UNUSED_BASE, PCFX_UNUSED_SIZE)) {
             value = UINT32_MAX >> (32U - width * 8U);
         } else if (!read_backup(machine, address, width, &value) &&
                    !read_bus(machine, address, width, &value)) {

@@ -1170,7 +1170,7 @@ static void test_backup_access(void)
 
 static void test_backup_bounds(void)
 {
-    static const uint32_t outside[2] = {0xdffffffeU, 0xea000000U};
+    static const uint32_t outside[2] = {0xdffffffeU, 0xf0000000U};
     bool passed = true;
 
     for (size_t index = 0U; index < 2U; ++index) {
@@ -1197,6 +1197,36 @@ static void test_backup_bounds(void)
                 pcfx_machine_step(machine) == PCFX_STEP_STOPPED &&
                     machine->stop.cause == PCFX_FAULT_UNMAPPED_FETCH &&
                     machine->stop.address == 0xe0000000U);
+}
+
+/* Data loads from 0xea000000 to 0xefffffff read all ones. */
+static void test_unused_range_loads(void)
+{
+    static const uint16_t widths[3] = {0xc041U, 0xc441U, 0xcc41U};
+    static const uint32_t last[3] = {
+        0xefffffffU, 0xeffffffeU, 0xeffffffcU
+    };
+    static const uint16_t stored[3] = {0xd041U, 0xd441U, 0xdc41U};
+    static const uint16_t store_opcodes[3] = {0x34U, 0x35U, 0x37U};
+    bool passed = true;
+    bool stopped = true;
+
+    for (size_t index = 0U; index < 3U; ++index) {
+        begin(0U, 0U);
+        passed = passed && loads(widths[index], 0xea000000U, 0xffffffffU) &&
+                 loads(widths[index], last[index], 0xffffffffU);
+        begin(stored[index], 0U);
+        machine->gpr[1] = 0xea000000U;
+        stopped = stopped &&
+                  stops_at_address(PCFX_FAULT_UNMAPPED_STORE,
+                                   store_opcodes[index], 0xea000000U);
+    }
+    report_test("loads above backup memory read all ones", passed);
+    begin(0xc041U, 0U);
+    machine->gpr[1] = 0xf0000000U;
+    stopped = stopped && stops_at_address(PCFX_FAULT_UNMAPPED_LOAD, 0x30U,
+                                          0xf0000000U);
+    report_test("stores there and loads past it still stop", stopped);
 }
 
 static void test_jal_and_reti(void)
@@ -1326,6 +1356,7 @@ int main(int argc, char **argv)
     test_backup_gating();
     test_backup_access();
     test_backup_bounds();
+    test_unused_range_loads();
     test_jal_and_reti();
     test_halfword_sweep();
     if (!quiet) {
