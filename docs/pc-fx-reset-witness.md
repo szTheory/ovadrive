@@ -277,9 +277,10 @@ conditions, without device behavior; the raw records stay private.
 
 **Status: pending.** The local stock boot now runs through the regions and
 ports listed above, with blank backup memory, into video setup. It passes the
-raster and blanking status read, answered from the machine clock, and stops
-next where it writes the video encoder's register select, which Ovadrive does
-not model. No drive access or absent-media response has been observed. Use a separate run with media absent. Record the exact
+raster and blanking status read, answered from the machine clock, and the video
+encoder's register select and data writes, and stops next at a write to the
+KING data port that Ovadrive refuses. The record does not name the register, and
+no absent-media response has been observed. Use a separate run with media absent. Record the exact
 initial CD/device state, including the drive's tray state and the controller's
 media-presence/status state. Before running, agree on a finite attempt ceiling
 and predeclare a revision-specific guest observation of the absent-media
