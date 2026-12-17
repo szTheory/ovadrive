@@ -1138,7 +1138,6 @@ static bool vdc_write_is_inert(unsigned select, uint32_t value)
     case 0x09U: case 0x0aU: case 0x0bU: case 0x0cU: case 0x0dU:
     case 0x0eU: /* memory width and display timing */
     case 0x10U: case 0x11U: /* DMA source and destination */
-    case 0x12U: case 0x13U: /* probe */
         return true;
     case 0x05U: /* control: only the vertical blank interrupt enable */
         return (value & UINT32_C(0x07)) == 0U;

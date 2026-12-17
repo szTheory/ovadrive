@@ -2012,7 +2012,7 @@ static void test_vdc_data(void)
         for (unsigned select = 0U; select < 32U; ++select) {
             /* 00 02 05-11: address, VRAM data, control, scroll, timing and
              * DMA address. */
-            bool latch = select == 0U || select == 2U || (select >= 5U && select <= 0x13U);
+            bool latch = select == 0U || select == 2U || (select >= 5U && select <= 0x11U);
             uint32_t enabling = select == 0x05U ? 0x07U
                                 : select == 0x0fU ? 0x13U
                                                   : 0U;
