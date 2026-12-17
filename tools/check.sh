@@ -152,6 +152,23 @@ sh tests/firmware_runner.sh "$scratch/firmware-runner" "$scratch/authored-runner
     "$scratch/select-runner" "$scratch/king-runner" "$scratch/other-stop-runner" \
     "$scratch/drive-runner" "$scratch/irq-runner" "$scratch/atn-runner"
 
+# A build for real firmware reports whether the RAM word matched, never the word.
+"$cc_command" -std=c11 -Wall -Wextra -Wpedantic -Werror "$fixture_identity" \
+    -DOVADRIVE_TEST_HIDE_RAM_WORD -Isrc src/pcfx_machine.c src/pcfx_adpcm.c src/pcfx_video.c \
+    tools/firmware-runner.c -o "$scratch/quiet-runner"
+for quiet_case in 'reached 0x1234 0' 'wrong-result 0x1235 2'; do
+    set -- $quiet_case
+    quiet_status=0
+    "$scratch/quiet-runner" --run "$scratch/firmware-controls/authored image" \
+        4 5000 0xffffff08 0x40 "$2" >"$scratch/quiet.log" 2>&1 || quiet_status=$?
+    quiet_line="outcome=$1 pc=0xffffff08 stepped-pc=0xffffff04 ram-address=0x00000040 attempts=4"
+    if [ "$quiet_status" -ne "$3" ] ||
+        ! printf '%s\n' "$quiet_line" | cmp -s - "$scratch/quiet.log"; then
+        cat "$scratch/quiet.log" >&2
+        exit 1
+    fi
+done
+
 # The speed tool: one good run, then each of its failures.
 "$cc_command" -std=c11 -O2 -Wall -Wextra -Wpedantic -Werror -Isrc \
     src/pcfx_machine.c src/pcfx_adpcm.c src/pcfx_video.c tools/machine-speed.c \
