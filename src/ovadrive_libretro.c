@@ -105,8 +105,17 @@ static bool publish_outputs(const struct pcfx_diag_snapshot *snapshot)
                        (unsigned)height, width * sizeof(uint32_t));
     }
     if (audio_batch_callback != NULL) {
-        (void)audio_batch_callback(snapshot->pcm_stereo,
-                                   snapshot->pcm_frames);
+        /* The frontend may take fewer frames than offered. Taking none ends
+         * this delivery, so a stalled frontend cannot spin the core. */
+        size_t sent = 0U;
+        while (sent < snapshot->pcm_frames) {
+            size_t taken = audio_batch_callback(
+                snapshot->pcm_stereo + 2U * sent, snapshot->pcm_frames - sent);
+            if (taken == 0U || taken > snapshot->pcm_frames - sent) {
+                break;
+            }
+            sent += taken;
+        }
     } else if (audio_sample_callback != NULL) {
         size_t frame;
         for (frame = 0U; frame < snapshot->pcm_frames; ++frame) {
