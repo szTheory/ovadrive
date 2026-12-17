@@ -335,10 +335,14 @@ static int run_machine(struct pcfx_machine *machine, const uint8_t *bytes,
             }
             bool reached = word == spec->ram_word;
             printf("outcome=%s pc=0x%08" PRIx32 " stepped-pc=0x%08" PRIx32
-                   " ram-address=0x%08" PRIx32 " word=0x%08" PRIx32
-                   " attempts=%" PRIu32,
+                   " ram-address=0x%08" PRIx32,
                    reached ? "reached" : "wrong-result", machine->pc, stepped_pc,
-                   spec->ram_address, word, attempts);
+                   spec->ram_address);
+            /* A guest value is not reportable; only authored images show it. */
+#if defined(OVADRIVE_TEST_FIRMWARE_SHA256) && !defined(OVADRIVE_TEST_HIDE_RAM_WORD)
+            printf(" word=0x%08" PRIx32, word);
+#endif
+            printf(" attempts=%" PRIu32, attempts);
             end_record(machine, spec);
             return reached ? EXIT_REACHED : EXIT_WRONG_RESULT;
         }
