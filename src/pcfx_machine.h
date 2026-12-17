@@ -213,6 +213,11 @@ struct pcfx_machine {
     uint32_t king_page_setting;
     uint32_t king_background_mode;
     uint32_t king_program_control;
+    /* The KING's raster line interrupt: register 0x40 bit 1, register 0x44's
+     * line and the flag a status read clears. */
+    bool king_raster_enabled;
+    bool king_raster_pending;
+    uint16_t king_raster_line;
     /* Video encoder register select, returned by the status read. */
     uint8_t video_select;
     struct pcfx_video_raster video_raster;

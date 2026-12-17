@@ -41,6 +41,9 @@
 #define PCFX_IRQ_MASK_BITS UINT16_C(0x007f)
 #define PCFX_IRQ_VDC_A UINT16_C(0x0008)
 #define PCFX_IRQ_VDC_B UINT16_C(0x0002)
+#define PCFX_IRQ_KING UINT16_C(0x0004)
+/* KING status bit 11: the raster line interrupt is pending. */
+#define PCFX_KING_RASTER_STATUS UINT32_C(0x0800)
 #define PCFX_IRQ_PAD UINT16_C(0x0010)
 /* Master clock ticks from starting a pad scan to its latch. */
 #define PCFX_PAD_SCAN_CLOCKS UINT32_C(1536)
@@ -594,8 +597,9 @@ static void write_pad_control(struct pcfx_machine *machine,
 }
 
 /* The sources' bits in the controller's mask and pending registers. */
-static const uint16_t irq_sources[4] = {PCFX_IRQ_TIMER, PCFX_IRQ_PAD,
-                                        PCFX_IRQ_VDC_A, PCFX_IRQ_VDC_B};
+static const uint16_t irq_sources[5] = {PCFX_IRQ_TIMER, PCFX_IRQ_PAD,
+                                        PCFX_IRQ_VDC_A, PCFX_IRQ_VDC_B,
+                                        PCFX_IRQ_KING};
 
 static uint16_t irq_pending(const struct pcfx_machine *machine)
 {
@@ -612,12 +616,15 @@ static uint16_t irq_pending(const struct pcfx_machine *machine)
     if (pcfx_video_interrupt(machine, 1U)) {
         pending |= PCFX_IRQ_VDC_B;
     }
+    if (machine->king_raster_pending) {
+        pending |= PCFX_IRQ_KING;
+    }
     return pending;
 }
 
 /* A source's level, 8 to 15, from its three priority bits: the timer's and the
- * pads' in the second priority register, the video controllers' in the
- * first. */
+ * pads' in the second priority register, the video controllers' and the KING's
+ * in the first. */
 static unsigned irq_level(const struct pcfx_machine *machine, uint16_t source)
 {
     unsigned priority =
@@ -626,7 +633,9 @@ static unsigned irq_level(const struct pcfx_machine *machine, uint16_t source)
         : source == PCFX_IRQ_PAD
             ? (unsigned)machine->irq_priority[1]
             : (unsigned)machine->irq_priority[0] >>
-                  (source == PCFX_IRQ_VDC_A ? 9U : 3U);
+                  (source == PCFX_IRQ_VDC_A  ? 9U
+                   : source == PCFX_IRQ_KING ? 6U
+                                             : 3U);
     return 8U + (priority & 7U);
 }
 
@@ -646,7 +655,7 @@ static unsigned irq_accepted_level(const struct pcfx_machine *machine)
 {
     uint16_t pending = irq_pending(machine);
     unsigned level = 0U;
-    for (size_t index = 0U; index < 4U; ++index) {
+    for (size_t index = 0U; index < 5U; ++index) {
         uint16_t source = irq_sources[index];
         if ((pending & source) != 0U &&
             irq_source_accepted(machine, source) &&
@@ -682,6 +691,12 @@ static uint64_t irq_next_wake(const struct pcfx_machine *machine)
             if (blank < wake) {
                 wake = blank;
             }
+        }
+    }
+    if (irq_source_accepted(machine, PCFX_IRQ_KING)) {
+        uint64_t line = pcfx_video_next_raster_line(machine);
+        if (line < wake) {
+            wake = line;
         }
     }
     return wake;
@@ -826,7 +841,12 @@ static bool read_builtin_port(struct pcfx_machine *machine,
         if (width != 2U) {
             return false;
         }
+        pcfx_video_advance(machine, machine->clock);
         *value = machine->king_select;
+        if (machine->king_raster_pending) {
+            *value |= PCFX_KING_RASTER_STATUS;
+            machine->king_raster_pending = false;
+        }
         return true;
     case PCFX_PORT_KING_DATA - 2U: /* drive lines; no sub-channel data */
         *value = drive_lines(&machine->drive);
@@ -887,8 +907,9 @@ static bool read_port(struct pcfx_machine *machine,
 
 /* A KING data write can be discarded only when it merely sets a value that
  * the video, sound, RAINBOW or DMA side would use later. The drive's registers
- * are handled apart; KRAM data, unknown numbers and values that enable an
- * interrupt or start playback or a transfer are refused. */
+ * are handled apart, as are 0x40 and 0x44; KRAM data, unknown numbers and
+ * values that enable an interrupt or start playback or a DMA transfer are
+ * refused. */
 static bool king_write_is_inert(unsigned select, bool high, uint32_t value)
 {
     switch (select) {
@@ -908,17 +929,37 @@ static bool king_write_is_inert(unsigned select, bool high, uint32_t value)
     case 0x32U: case 0x33U: case 0x34U: case 0x35U:
     case 0x36U: case 0x37U: case 0x38U: case 0x39U:
     case 0x3aU: case 0x3bU: case 0x3cU: case 0x3dU:
-    case 0x41U: case 0x42U: case 0x43U: case 0x44U:
+    case 0x41U: case 0x42U: case 0x43U:
     case 0x58U: case 0x59U: case 0x5aU:
     case 0x5cU: case 0x5dU: case 0x5eU: case 0x61U:
         return true;
-    case 0x40U: /* RAINBOW transfer and raster interrupt enables */
     case 0x50U: /* ADPCM channel start */
         return high || (value & UINT32_C(3)) == 0U;
     case 0x51U: case 0x52U: /* ADPCM interrupt enables */
         return high || (value & UINT32_C(6)) == 0U;
     default:
         return false;
+    }
+}
+
+/* Registers 0x40 and 0x44. A write of either half of 0x40 acknowledges the
+ * raster interrupt. Its low bit enables the RAINBOW transfer, which only feeds
+ * the picture in the pinned reference, so nothing the guest can read follows
+ * from it and it is not kept. */
+static void write_king_raster_register(struct pcfx_machine *machine,
+                                       bool high,
+                                       uint32_t value)
+{
+    bool control = machine->king_select == 0x40U;
+    /* Lines already passed keep the old setting. */
+    pcfx_video_advance(machine, machine->clock);
+    if (control) {
+        machine->king_raster_pending = false;
+        if (!high) {
+            machine->king_raster_enabled = (value & UINT32_C(2)) != 0U;
+        }
+    } else if (!high) {
+        machine->king_raster_line = (uint16_t)(value & UINT32_C(0x1ff));
     }
 }
 
@@ -977,6 +1018,11 @@ static bool write_builtin_port(struct pcfx_machine *machine,
                 (uint16_t)value;
             machine->king_write_address =
                 next_king_address(machine->king_write_address);
+            return true;
+        }
+        if (machine->king_select == 0x40U || machine->king_select == 0x44U) {
+            write_king_raster_register(
+                machine, address != PCFX_PORT_KING_DATA, value);
             return true;
         }
         keep_king_register(machine, address != PCFX_PORT_KING_DATA, value);

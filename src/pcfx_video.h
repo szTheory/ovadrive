@@ -23,6 +23,9 @@ uint32_t pcfx_video_read_vdc_status(struct pcfx_machine *machine,
                                     unsigned chip);
 /* Whether a controller's interrupt line is up. */
 bool pcfx_video_interrupt(const struct pcfx_machine *machine, unsigned chip);
+/* The next clock at which the raster reaches the KING's enabled interrupt
+ * line, or UINT64_MAX. */
+uint64_t pcfx_video_next_raster_line(const struct pcfx_machine *machine);
 /* The next clock at which a controller can move toward raising its line, or
  * UINT64_MAX. Later than the clock the machine was advanced to; the line may
  * still be down there. */

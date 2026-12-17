@@ -302,6 +302,10 @@ void pcfx_video_advance(struct pcfx_machine *machine, uint64_t clock)
         for (unsigned chip = 0U; chip < 2U; ++chip) {
             start_line(machine, chip);
         }
+        if (machine->king_raster_enabled &&
+            raster->line == machine->king_raster_line) {
+            machine->king_raster_pending = true;
+        }
     }
     for (unsigned chip = 0U; chip < 2U; ++chip) {
         finish_transfers(machine, chip, clock);
@@ -396,6 +400,21 @@ uint32_t pcfx_video_read_vdc_status(struct pcfx_machine *machine,
 bool pcfx_video_interrupt(const struct pcfx_machine *machine, unsigned chip)
 {
     return (machine->vdc[chip].status & PCFX_VDC_LATCHED_STATUS) != 0U;
+}
+
+uint64_t pcfx_video_next_raster_line(const struct pcfx_machine *machine)
+{
+    struct pcfx_video_raster raster = machine->video_raster;
+    if (!machine->king_raster_enabled) {
+        return UINT64_MAX;
+    }
+    for (uint32_t step = 0U; step < 2U * PCFX_FRAME_LINES; ++step) {
+        advance_video(&raster, raster.line_start + PCFX_LINE_CLOCKS);
+        if (raster.line == machine->king_raster_line) {
+            return raster.line_start;
+        }
+    }
+    return UINT64_MAX;
 }
 
 uint64_t pcfx_video_next_event(const struct pcfx_machine *machine,
