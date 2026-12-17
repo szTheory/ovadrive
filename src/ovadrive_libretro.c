@@ -246,7 +246,6 @@ void retro_run(void)
         return;
     }
     scans_before = snapshot.pad_scans;
-    state = PCFX_DIAG_NOT_READY;
     for (attempt = 0U; attempt < 2U; ++attempt) {
         state = pcfx_diagnostic_advance(active_diagnostic, pad_mask,
                                         OVADRIVE_GUEST_INSTRUCTION_BUDGET);
