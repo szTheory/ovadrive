@@ -23,7 +23,7 @@ halfwords and RAM words are assembled explicitly in little-endian order.
 `JR` uses the current PC plus a signed, even 26-bit displacement. `MOVHI`
 adds its unsigned immediate shifted left by 16. `MOVEA` adds a signed 16-bit
 immediate. `JMP` is a two-byte instruction that sets the PC to the reg1 value
-with bit 0 cleared and changes no register or flag. `ST.W` adds a signed displacement, clears the low two effective
+with bit 0 cleared and changes no register or flag. `BE` and `BNE` take a signed nine-bit byte offset with bit 0 ignored. `IN.H` and `OUT.H` reach a host port callback when one is attached. `ST.W` adds a signed displacement, clears the low two effective
 address bits, validates the complete four-byte RAM span, and then stores.
 Fetches must be even, and an extended instruction must fit entirely within a
 single mapped window before its second halfword is read. ROM writes, unsupported
@@ -119,10 +119,9 @@ fixture, with a wrong-target control.
 
 ## Local firmware checkpoints
 
-Both checkpoints are **pending**. The source-only gate does not read firmware,
-mount media, launch a frontend, or claim that retail software boots. Run either
-checkpoint only after separately authorizing access to the exact lawful local
-input. Keep firmware identity, raw output, and captures in private local or
+The no-media checkpoint is **pending**. The source-only gate does not read firmware,
+mount media, launch a frontend, or claim that retail software boots. Local runs use
+the exact lawful input under the maintainer's approval recorded in AGENTS.md. Keep firmware identity, raw output, and captures in private local or
 external storage; do not put private paths, firmware bytes, or captures in the
 source tree or guest diagnostics.
 
@@ -132,26 +131,10 @@ and attempt ceiling are fixed before execution.
 
 ### Stock reset
 
-**Status: pending.** The input record must identify the locally held firmware
-revision and digest, its lawful source, the Ovadrive source revision, and the
-reset PC and mapped reset ROM used. Before running, agree on a finite
-instruction-attempt ceiling and identify one revision-specific first
-initialization event by guest PC and expected guest access or state. The event
-must be fixed before execution so the result is independently observable.
-
-Record:
-
-| Field | Value |
-| --- | --- |
-| Firmware revision and private digest record | Pending local input |
-| Lawful source and access authority | Pending separate authorization |
-| Ovadrive revision and reset map | Pending run record |
-| Attempt ceiling, fixed before execution | Pending agreement |
-| First initialization event: guest PC and expected access/state | Pending source-based predicate |
-| Predicate reached | Pending |
-| Outcome: reached, first stop, or exhausted | Pending |
-| Guest PC, relevant guest address, attempts | Pending |
-| Private evidence record | Pending private destination |
+**Status: reached for the reset prefix (2026-12-16).** A local run matched the
+pinned emulator reference through the first handler instruction, with the
+predicate fixed before execution. That is reference agreement under emulator
+conditions, without device behavior; the raw records stay private.
 
 ### No-disc reset
 

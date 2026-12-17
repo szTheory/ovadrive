@@ -194,11 +194,11 @@ static uint32_t sign_extend_5(uint32_t immediate)
                : immediate;
 }
 
-static uint32_t sign_extend_10(uint32_t displacement)
+static uint32_t sign_extend_9(uint32_t displacement)
 {
-    displacement &= UINT32_C(0x3ff);
-    return (displacement & UINT32_C(0x200)) != 0U
-               ? displacement | UINT32_C(0xfffffc00)
+    displacement &= UINT32_C(0x1ff);
+    return (displacement & UINT32_C(0x100)) != 0U
+               ? displacement | UINT32_C(0xfffffe00)
                : displacement;
 }
 
@@ -226,6 +226,9 @@ static enum pcfx_step_result stop_at(struct pcfx_machine *machine,
     if (!machine->stopped) {
         machine->stopped = true;
         machine->stop.cause = cause;
+        if (cause == PCFX_FAULT_UNSUPPORTED_OPCODE) {
+            machine->stop.opcode = (uint8_t)(machine->current_instruction >> 10);
+        }
         machine->stop.pc = pc;
         machine->stop.has_address = has_address;
         machine->stop.address = address;
@@ -327,7 +330,7 @@ enum pcfx_step_result pcfx_machine_step(struct pcfx_machine *machine)
     opcode = (unsigned)(first >> 10);
     reg1 = (unsigned)(first & UINT16_C(0x001f));
     reg2 = (unsigned)((first >> 5) & UINT16_C(0x001f));
-    extended = opcode >= 0x28U || opcode == 0x1aU || opcode == 0x1eU;
+    extended = opcode >= 0x28U;
     if (extended) {
         if (instruction_pc > UINT32_MAX - 2U ||
             !span_is_mapped(machine, instruction_pc, 4U) ||
@@ -345,8 +348,9 @@ enum pcfx_step_result pcfx_machine_step(struct pcfx_machine *machine)
         (((first >> 9) & UINT16_C(0x000f)) == 2U ||
          ((first >> 9) & UINT16_C(0x000f)) == 10U)) {
         unsigned condition = (unsigned)((first >> 9) & UINT16_C(0x000f));
+        /* A signed 9-bit byte offset; bit 0 is ignored. */
         uint32_t displacement =
-            sign_extend_10((uint32_t)(first & UINT16_C(0x01ff)) << 1);
+            sign_extend_9((uint32_t)(first & UINT16_C(0x01fe)));
         if (branch_condition(machine, condition)) {
             next_pc = instruction_pc + displacement;
         }
@@ -415,7 +419,7 @@ enum pcfx_step_result pcfx_machine_step(struct pcfx_machine *machine)
         }
         break;
     }
-    case 0x1aU: {
+    case 0x39U: { /* IN.H */
         uint32_t port = read_register(machine, reg1) +
                         sign_extend_16(second);
         uint16_t value = 0U;
@@ -428,7 +432,7 @@ enum pcfx_step_result pcfx_machine_step(struct pcfx_machine *machine)
         write_register(machine, reg2, (uint32_t)value);
         break;
     }
-    case 0x1eU: {
+    case 0x3dU: { /* OUT.H */
         uint32_t port = read_register(machine, reg1) +
                         sign_extend_16(second);
         if (machine->io_write16 == NULL || machine->io_context == NULL ||
@@ -441,7 +445,6 @@ enum pcfx_step_result pcfx_machine_step(struct pcfx_machine *machine)
         break;
     }
     default:
-        machine->stop.opcode = (uint8_t)opcode;
         return stop_at(machine, PCFX_FAULT_UNSUPPORTED_OPCODE,
                        instruction_pc, true, instruction_pc);
     }
@@ -533,7 +536,7 @@ static bool rom_emit_io(uint8_t *rom,
                         uint16_t port)
 {
     return rom_emit_instruction(
-        rom, pc, encode_register_instruction(output ? 0x1eU : 0x1aU,
+        rom, pc, encode_register_instruction(output ? 0x3dU : 0x39U,
                                              0U, reg),
         port);
 }
@@ -550,13 +553,13 @@ static bool rom_emit_branch(uint8_t *rom,
     }
     displacement = target - *pc;
     if ((displacement & 1U) != 0U ||
-        (displacement > UINT32_C(510) &&
-         displacement < UINT32_MAX - UINT32_C(511))) {
+        (displacement > UINT32_C(254) &&
+         displacement < UINT32_MAX - UINT32_C(255))) {
         return false;
     }
     instruction = (uint16_t)(UINT16_C(0x8000) |
                              (uint16_t)((condition & 15U) << 9) |
-                             (uint16_t)((displacement >> 1) & 0x01ffU));
+                             (uint16_t)(displacement & 0x01feU));
     return rom_emit_short(rom, pc, instruction);
 }
 

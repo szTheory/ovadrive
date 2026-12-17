@@ -875,6 +875,100 @@ static void test_jmp_register(void)
     free(rom);
 }
 
+static uint32_t port_seen;
+static uint16_t port_value;
+
+static bool port_read(void *context, uint32_t address, uint16_t *value)
+{
+    (void)context;
+    port_seen = address;
+    *value = UINT16_C(0xbeef);
+    return true;
+}
+
+static bool port_write(void *context, uint32_t address, uint16_t value)
+{
+    (void)context;
+    port_seen = address;
+    port_value = value;
+    return true;
+}
+
+/* Literal halfwords, so the oracle does not share an encoder with the machine. */
+static bool step_one(struct pcfx_machine *machine, uint8_t *rom,
+                     uint16_t first, uint16_t second)
+{
+    return machine != NULL && rom != NULL &&
+           emit_instruction(rom, PCFX_RESET_PC, first, second) &&
+           pcfx_machine_reset(machine, rom, PCFX_ROM_SIZE);
+}
+
+static void test_branch_displacement(void)
+{
+    uint8_t *rom = new_rom();
+    struct pcfx_machine *machine = new_machine();
+    /* BE +6 with Z set; BNE -4 with Z clear. */
+    bool passed = step_one(machine, rom, UINT16_C(0x8406), 0U);
+
+    if (passed) {
+        machine->flag_zero = true;
+        passed = pcfx_machine_step(machine) == PCFX_STEP_OK &&
+                 machine->pc == PCFX_RESET_PC + 6U;
+    }
+    report_test("conditional branch takes a forward byte offset", passed, NULL);
+
+    passed = step_one(machine, rom, UINT16_C(0x95fc), 0U) &&
+             pcfx_machine_step(machine) == PCFX_STEP_OK &&
+             machine->pc == PCFX_RESET_PC - 4U;
+    report_test("conditional branch sign-extends nine bits", passed, NULL);
+    free(machine);
+    free(rom);
+}
+
+static void test_port_opcodes(void)
+{
+    uint8_t *rom = new_rom();
+    struct pcfx_machine *machine = new_machine();
+    /* IN.H 2[r5], r6 and OUT.H r6, 4[r5]. */
+    bool passed = step_one(machine, rom, UINT16_C(0xe4c5), 2U);
+
+    if (passed) {
+        machine->io_context = machine;
+        machine->io_read16 = port_read;
+        machine->gpr[5] = UINT32_C(0x100);
+        passed = pcfx_machine_step(machine) == PCFX_STEP_OK &&
+                 port_seen == UINT32_C(0x102) &&
+                 machine->gpr[6] == UINT32_C(0xbeef) &&
+                 machine->pc == PCFX_RESET_PC + 4U;
+    }
+    report_test("IN.H reads a port at opcode 0x39", passed, NULL);
+
+    passed = step_one(machine, rom, UINT16_C(0xf4c5), 4U);
+    if (passed) {
+        machine->io_context = machine;
+        machine->io_write16 = port_write;
+        machine->gpr[5] = UINT32_C(0x100);
+        machine->gpr[6] = UINT32_C(0x12345678);
+        passed = pcfx_machine_step(machine) == PCFX_STEP_OK &&
+                 port_seen == UINT32_C(0x104) &&
+                 port_value == UINT16_C(0x5678);
+    }
+    report_test("OUT.H writes a port at opcode 0x3d", passed, NULL);
+
+    passed = step_one(machine, rom, UINT16_C(0x6800), 0U) &&
+             pcfx_machine_step(machine) == PCFX_STEP_STOPPED &&
+             machine->stop.cause == PCFX_FAULT_UNSUPPORTED_OPCODE &&
+             machine->stop.opcode == 0x1aU;
+    report_test("HALT is not decoded as a port read", passed, NULL);
+
+    passed = step_one(machine, rom, UINT16_C(0xe4c5), 2U) &&
+             pcfx_machine_step(machine) == PCFX_STEP_STOPPED &&
+             machine->stop.opcode == 0x39U;
+    report_test("an unhandled port read reports its opcode", passed, NULL);
+    free(machine);
+    free(rom);
+}
+
 int main(int argc, char **argv)
 {
     if (argc == 2 && strcmp(argv[1], "--quiet") == 0) {
@@ -901,6 +995,8 @@ int main(int argc, char **argv)
     test_bus_region_boundaries();
     test_ram_fetch_maps_before_decode();
     test_jmp_register();
+    test_branch_displacement();
+    test_port_opcodes();
     if (!quiet) {
         printf("1..%u\n", test_number);
     }
