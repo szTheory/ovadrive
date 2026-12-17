@@ -29,14 +29,8 @@ jobs:
             pkg-config libsdl2-dev libavcodec-dev libavformat-dev \
             libavdevice-dev libavutil-dev libswscale-dev libswresample-dev \
             zlib1g-dev ffmpeg
-      - name: Restore the pinned RetroArch build
-        id: retroarch
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ${{ runner.temp }}/retroarch
-          key: retroarch-ubuntu24.04-${{ hashFiles('tools/build-retroarch.sh') }}
+      # About 70 seconds on a hosted runner, so it is not cached.
       - name: Build the pinned RetroArch
-        if: steps.retroarch.outputs.cache-hit != 'true'
         run: sh tools/build-retroarch.sh "$RUNNER_TEMP/retroarch"
       - name: Build the preview package
         if: inputs.artifact == ''
