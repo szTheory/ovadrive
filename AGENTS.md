@@ -35,6 +35,9 @@
   mutation controls and bounded fuzzing for distinct failure classes. Turn
   minimized failures into cheap normal regressions. Measure the actual CI
   critical path before adding caches, parallel jobs or larger matrices.
+- Each time CI runs, look for bottlenecks, checks that no longer earn their
+  cost and ways to fail sooner. Fix a lesson at once or record it in planning
+  as a seed or todo.
 - Treat media and serialized state as untrusted inputs. Bound memory and guest
   execution, validate before applying changes, and preserve the active
   session on failed loads where the API promises it. Keep host access outside

@@ -29,8 +29,16 @@ jobs:
             pkg-config libsdl2-dev libavcodec-dev libavformat-dev \
             libavdevice-dev libavutil-dev libswscale-dev libswresample-dev \
             zlib1g-dev ffmpeg
-      # About 70 seconds on a hosted runner, so it is not cached.
+      # The build takes 1 to 3 minutes on a hosted runner. The key covers the
+      # pinned commit and configure flags, which both live in the script.
+      - name: Restore the built RetroArch
+        id: retroarch
+        uses: actions/cache@5a3ec84eff668545956fd18022155c47e93e2684 # v4.2.3
+        with:
+          path: ${{ runner.temp }}/retroarch
+          key: retroarch-ubuntu-24.04-${{ hashFiles('tools/build-retroarch.sh') }}
       - name: Build the pinned RetroArch
+        if: steps.retroarch.outputs.cache-hit != 'true'
         run: sh tools/build-retroarch.sh "$RUNNER_TEMP/retroarch"
       - name: Build the preview package
         if: inputs.artifact == ''
