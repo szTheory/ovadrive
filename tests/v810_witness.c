@@ -1248,7 +1248,7 @@ static void test_king_register_report(void)
         uint32_t address;
         enum pcfx_fault_cause cause;
     } unnamed[] = {
-        {0xe441U, 0xe00U, PCFX_FAULT_UNMAPPED_IO},
+        {0xe441U, 0xe02U, PCFX_FAULT_UNMAPPED_IO},
         {0xc441U, 0x01000000U, PCFX_FAULT_UNMAPPED_LOAD},
         {0x6c00U, 0x604U, PCFX_FAULT_UNSUPPORTED_OPCODE}
     };
@@ -1267,7 +1267,7 @@ static void test_king_register_report(void)
     report_test("a refused KING data access names the register", passed);
 
     passed = port_step(0xf441U, 0x600U, 0x13U) == PCFX_STEP_STOPPED &&
-             port_step(0xe441U, 0xe00U, 0U) == PCFX_STEP_STOPPED &&
+             port_step(0xe441U, 0xe02U, 0U) == PCFX_STEP_STOPPED &&
              machine->stop.has_king_register &&
              machine->stop.king_register == 0x51U &&
              machine->stop.address == 0x606U;
@@ -2107,6 +2107,42 @@ static void test_instruction_costs(void)
     }
 }
 
+/* A software-raised timer request at level 8, with PSW clear and RETI at the
+ * level 8 vector. */
+static void raise_timer(uint16_t mask)
+{
+    put_halfword(0xfffffe80U, 0x6400U);
+    begin(0x0000U, 0U); /* MOV r0, r0 */
+    machine->system_register[5] = 0U;
+    machine->irq_mask = mask;
+    machine->timer_control = 4U;
+}
+
+static void test_interrupt_entry(void)
+{
+    bool passed;
+
+    raise_timer(0x3fU);
+    set_flags(FLAG_CY);
+    passed = pcfx_machine_step(machine) == PCFX_STEP_OK &&
+             machine->pc == 0xfffffe80U && machine->clock == 0U &&
+             machine->system_register[0] == PCFX_RESET_PC &&
+             machine->system_register[1] == 0x8U &&
+             (machine->system_register[4] & 0xffffU) == 0xfe80U;
+    machine->timer_control = 0U;
+    passed = passed && pcfx_machine_step(machine) == PCFX_STEP_OK &&
+             machine->pc == PCFX_RESET_PC &&
+             pcfx_machine_read_system_register(machine, 5U) == 0x8U;
+    report_test("a timer interrupt enters its handler and RETI returns",
+                passed);
+
+    raise_timer(0x7fU);
+    report_test("a masked timer interrupt is not taken",
+                pcfx_machine_step(machine) == PCFX_STEP_OK &&
+                    machine->pc == PCFX_RESET_PC + 2U &&
+                    machine->system_register[0] == 0U);
+}
+
 static void test_clock_stops_and_replay(void)
 {
     static const struct {
@@ -2407,6 +2443,7 @@ int main(int argc, char **argv)
     test_jal_and_reti();
     test_halfword_sweep();
     test_instruction_costs();
+    test_interrupt_entry();
     test_clock_stops_and_replay();
     test_video_status();
     test_video_status_port();

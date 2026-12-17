@@ -35,6 +35,21 @@
 #define PCFX_PORT_PAD_CONTROL UINT32_C(0x0000)
 #define PCFX_PORT_PAD_LOW UINT32_C(0x0040)
 #define PCFX_PORT_PAD_HIGH UINT32_C(0x0042)
+#define PCFX_PORT_IRQ_PENDING UINT32_C(0x0e00)
+#define PCFX_PORT_IRQ_MASK UINT32_C(0x0e40)
+#define PCFX_PORT_IRQ_PRIORITY_LOW UINT32_C(0x0e80)
+#define PCFX_PORT_IRQ_PRIORITY_HIGH UINT32_C(0x0ec0)
+#define PCFX_PORT_TIMER_CONTROL UINT32_C(0x0f00)
+#define PCFX_PORT_TIMER_PERIOD UINT32_C(0x0f80)
+#define PCFX_PORT_TIMER_COUNTER UINT32_C(0x0fc0)
+#define PCFX_TIMER_ENABLE UINT8_C(0x01)
+#define PCFX_TIMER_RUN UINT8_C(0x02)
+#define PCFX_TIMER_REQUEST UINT8_C(0x04)
+/* Master clock ticks in one timer tick. */
+#define PCFX_TIMER_TICK_CLOCKS UINT32_C(15)
+/* The timer's bit in the controller's mask and pending registers. */
+#define PCFX_IRQ_TIMER UINT16_C(0x0040)
+#define PCFX_IRQ_MASK_BITS UINT16_C(0x007f)
 #define PCFX_VCE_NEUTRAL_CHROMA UINT16_C(0x0088)
 #define PCFX_PSG_FREQUENCY_BASE UINT16_C(0x0080)
 #define PCFX_PAD_KOEND UINT16_C(0x0008)
@@ -62,7 +77,12 @@
 #define PCFX_PSW_OVERFLOW UINT32_C(0x00000004)
 #define PCFX_PSW_CARRY UINT32_C(0x00000008)
 #define PCFX_PSW_FLAGS UINT32_C(0x0000000f)
+#define PCFX_PSW_ID UINT32_C(0x00001000)
+#define PCFX_PSW_AE UINT32_C(0x00002000)
+#define PCFX_PSW_EP UINT32_C(0x00004000)
 #define PCFX_PSW_NP UINT32_C(0x00008000)
+#define PCFX_PSW_LEVEL_SHIFT 16U
+#define PCFX_PSW_LEVEL UINT32_C(0x000f0000)
 #define PCFX_PSW_WRITABLE UINT32_C(0x000ff3ff)
 #define PCFX_CACHE_STORED UINT32_C(0x00000002)
 #define PCFX_CACHE_COMMAND UINT32_C(0x00000031)
@@ -624,6 +644,139 @@ static uint32_t read_drive_register(const struct pcfx_drive *drive,
     }
 }
 
+static uint32_t timer_period_clocks(const struct pcfx_machine *machine)
+{
+    uint32_t ticks = machine->timer_period != 0U
+                         ? (uint32_t)machine->timer_period
+                         : UINT32_C(0x10000);
+    return ticks * PCFX_TIMER_TICK_CLOCKS;
+}
+
+/* Counts the running period down to the current clock. Any elapsed span costs
+ * the same, and a stopped timer only remembers the clock. */
+static void advance_timer(struct pcfx_machine *machine)
+{
+    uint64_t elapsed = machine->clock - machine->timer_clock;
+    uint32_t period;
+    machine->timer_clock = machine->clock;
+    if ((machine->timer_control & PCFX_TIMER_RUN) == 0U) {
+        return;
+    }
+    if (elapsed < machine->timer_counter) {
+        machine->timer_counter -= (uint32_t)elapsed;
+        return;
+    }
+    period = timer_period_clocks(machine);
+    machine->timer_counter =
+        period - (uint32_t)((elapsed - machine->timer_counter) % period);
+    if ((machine->timer_control & PCFX_TIMER_ENABLE) != 0U) {
+        machine->timer_control |= PCFX_TIMER_REQUEST;
+    }
+}
+
+/* The timer's level, 8 to 15, from the second priority register. */
+static unsigned timer_level(const struct pcfx_machine *machine)
+{
+    return 8U + (((unsigned)machine->irq_priority[1] >> 6) & 7U);
+}
+
+/* Whether the mask and PSW would accept a timer interrupt now. */
+static bool timer_interrupt_accepted(const struct pcfx_machine *machine)
+{
+    uint32_t psw = machine->system_register[PCFX_SYSREG_PSW];
+    return (machine->irq_mask & PCFX_IRQ_TIMER) == 0U &&
+           (psw & (PCFX_PSW_NP | PCFX_PSW_EP | PCFX_PSW_ID)) == 0U &&
+           timer_level(machine) >=
+               (unsigned)((psw & PCFX_PSW_LEVEL) >> PCFX_PSW_LEVEL_SHIFT);
+}
+
+/* NEC maskable interrupt entry. The current PC is the next instruction; the
+ * arithmetic flags stay. Entry costs no time, as in the pinned reference. */
+static void enter_interrupt(struct pcfx_machine *machine, unsigned level)
+{
+    uint32_t code = UINT32_C(0xfe00) + (uint32_t)level * 16U;
+    uint32_t psw = machine->system_register[PCFX_SYSREG_PSW];
+    uint32_t next_level = level < 15U ? level + 1U : 15U;
+    machine->system_register[PCFX_SYSREG_EIPC] = machine->pc;
+    machine->system_register[PCFX_SYSREG_EIPSW] =
+        pcfx_machine_read_system_register(machine, PCFX_SYSREG_PSW);
+    machine->system_register[PCFX_SYSREG_ECR] =
+        (machine->system_register[PCFX_SYSREG_ECR] & UINT32_C(0xffff0000)) |
+        code;
+    psw &= ~(PCFX_PSW_AE | PCFX_PSW_LEVEL);
+    machine->system_register[PCFX_SYSREG_PSW] =
+        psw | PCFX_PSW_EP | PCFX_PSW_ID |
+        (next_level << PCFX_PSW_LEVEL_SHIFT);
+    machine->pc = UINT32_C(0xffff0000) | code;
+}
+
+/* The controller and timer registers, halfword only. */
+static bool read_system_port(const struct pcfx_machine *machine,
+                             uint32_t address,
+                             uint32_t *value)
+{
+    switch (address) {
+    case PCFX_PORT_IRQ_PENDING:
+        *value = (machine->timer_control & PCFX_TIMER_REQUEST) != 0U
+                     ? PCFX_IRQ_TIMER
+                     : 0U;
+        return true;
+    case PCFX_PORT_IRQ_MASK:
+        *value = machine->irq_mask;
+        return true;
+    case PCFX_PORT_IRQ_PRIORITY_LOW:
+    case PCFX_PORT_IRQ_PRIORITY_HIGH:
+        *value = machine->irq_priority[address == PCFX_PORT_IRQ_PRIORITY_HIGH];
+        return true;
+    case PCFX_PORT_TIMER_CONTROL:
+        *value = machine->timer_control;
+        return true;
+    case PCFX_PORT_TIMER_PERIOD:
+        *value = machine->timer_period;
+        return true;
+    case PCFX_PORT_TIMER_COUNTER:
+        *value = ((machine->timer_counter + PCFX_TIMER_TICK_CLOCKS - 1U) /
+                  PCFX_TIMER_TICK_CLOCKS) &
+                 UINT32_C(0xffff);
+        return true;
+    default:
+        return false;
+    }
+}
+
+/* Pending and the counter are read only. Priorities are kept only while every
+ * source is masked. Starting the timer loads a full period. */
+static bool write_system_port(struct pcfx_machine *machine,
+                              uint32_t address,
+                              uint32_t value)
+{
+    switch (address) {
+    case PCFX_PORT_IRQ_MASK:
+        machine->irq_mask = (uint16_t)(value & PCFX_IRQ_MASK_BITS);
+        return true;
+    case PCFX_PORT_IRQ_PRIORITY_LOW:
+    case PCFX_PORT_IRQ_PRIORITY_HIGH:
+        if (machine->irq_mask == PCFX_IRQ_MASK_BITS) {
+            bool high = address == PCFX_PORT_IRQ_PRIORITY_HIGH;
+            machine->irq_priority[high] =
+                (uint16_t)(value & (high ? UINT32_C(0x1ff) : UINT32_C(0xfff)));
+        }
+        return true;
+    case PCFX_PORT_TIMER_CONTROL:
+        if ((value & PCFX_TIMER_RUN) != 0U &&
+            (machine->timer_control & PCFX_TIMER_RUN) == 0U) {
+            machine->timer_counter = timer_period_clocks(machine);
+        }
+        machine->timer_control = (uint8_t)(value & UINT32_C(0x7));
+        return true;
+    case PCFX_PORT_TIMER_PERIOD:
+        machine->timer_period = (uint16_t)(value & UINT32_C(0xffff));
+        return true;
+    default:
+        return false;
+    }
+}
+
 /* Ports read while no device callbacks are attached. Video controller status
  * bits need an interrupt enable, a transfer or a VRAM access, and all of those
  * stop the guest, so the status is zero. The encoder status carries the
@@ -674,7 +827,7 @@ static bool read_builtin_port(struct pcfx_machine *machine,
                read_king_register(machine, address != PCFX_PORT_KING_DATA,
                                   value);
     default:
-        return false;
+        return width == 2U && read_system_port(machine, address, value);
     }
 }
 
@@ -782,6 +935,7 @@ static bool write_video_register(struct pcfx_machine *machine, uint32_t value)
  * reference. Each latch is named; anything else is refused. */
 static bool write_builtin_port(struct pcfx_machine *machine,
                                uint32_t address,
+                               uint32_t width,
                                uint32_t value)
 {
     /* Decoder settings; the decoder needs a transfer that stays refused. */
@@ -827,7 +981,7 @@ static bool write_builtin_port(struct pcfx_machine *machine,
         return king_write_is_inert(machine->king_select,
                                    address != PCFX_PORT_KING_DATA, value);
     default:
-        return false;
+        return width == 2U && write_system_port(machine, address, value);
     }
 }
 
@@ -837,7 +991,7 @@ static bool write_port(struct pcfx_machine *machine,
                        uint32_t value)
 {
     if (machine->io_context == NULL) {
-        return write_builtin_port(machine, address, value);
+        return write_builtin_port(machine, address, width, value);
     }
     if (width == 1U) {
         return machine->io_write8 != NULL &&
@@ -1177,6 +1331,7 @@ bool pcfx_machine_reset(struct pcfx_machine *machine,
     machine->rom = rom;
     machine->rom_size = rom_size;
     machine->pc = PCFX_RESET_PC;
+    machine->irq_mask = UINT16_C(0xffff);
     machine->system_register[PCFX_SYSREG_ECR] = UINT32_C(0x0000fff0);
     machine->system_register[PCFX_SYSREG_PSW] = UINT32_C(0x00008000);
     machine->system_register[PCFX_SYSREG_PIR] = UINT32_C(0x00008100);
@@ -1199,6 +1354,12 @@ enum pcfx_step_result pcfx_machine_step(struct pcfx_machine *machine)
 
     if (machine == NULL || machine->rom == NULL || machine->stopped) {
         return PCFX_STEP_STOPPED;
+    }
+    advance_timer(machine);
+    if ((machine->timer_control & PCFX_TIMER_REQUEST) != 0U &&
+        timer_interrupt_accepted(machine)) {
+        enter_interrupt(machine, timer_level(machine));
+        return PCFX_STEP_OK;
     }
     instruction_pc = machine->pc;
     if ((instruction_pc & 1U) != 0U) {

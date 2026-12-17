@@ -135,6 +135,18 @@ struct pcfx_machine {
     pcfx_io_read16_fn io_read16;
     pcfx_io_write16_fn io_write16;
     void *io_context;
+    /* The console timer, served by the built-in ports: control (bit 0
+     * interrupt enable, bit 1 run, bit 2 interrupt request), period in timer
+     * ticks (0 is 65536), master clocks left in the running period and the
+     * clock at the last update. */
+    uint8_t timer_control;
+    uint16_t timer_period;
+    uint32_t timer_counter;
+    uint64_t timer_clock;
+    /* The interrupt controller: mask (7 bits after a write, 1 masks) and the
+     * two priority registers. */
+    uint16_t irq_mask;
+    uint16_t irq_priority[2];
     /* Built-in port latches, used only while io_context is NULL. */
     uint8_t king_select;
     uint8_t vdc_select[2];

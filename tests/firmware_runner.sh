@@ -13,6 +13,7 @@ select=$9
 king=${10}
 other_stop=${11}
 drive=${12}
+irq=${13}
 fixture="$scratch/authored image"
 wrong="$scratch/modified image"
 short="$scratch/short image"
@@ -27,6 +28,7 @@ select_fixture="$scratch/encoder select image"
 king_fixture="$scratch/refused KING write image"
 other_stop_fixture="$scratch/other refused port image"
 drive_fixture="$scratch/empty drive image"
+irq_fixture="$scratch/timer interrupt image"
 
 # Reset starts with MOVEA 0, r0, r3 and JR -0xf4. The handler executes
 # MOVEA 0x1234, r0, r1 and ST.W r1, 0x40[r0].
@@ -109,11 +111,12 @@ printf '\140\240\000\000\377\253\014\377' |
 printf '\040\240\121\000\040\364\000\006\100\240\002\000\100\364\004\006' |
     dd of="$king_fixture" bs=1 seek=1048320 conv=notrunc 2>/dev/null
 
-# The same selection, then IN.H from port 0xE00, which is not the KING.
+# The same selection, then IN.H from port 0xE02, which is not modeled and is
+# not the KING.
 dd if=/dev/zero of="$other_stop_fixture" bs=1048576 count=1 2>/dev/null
 printf '\140\240\000\000\377\253\014\377' |
     dd of="$other_stop_fixture" bs=1 seek=1048560 conv=notrunc 2>/dev/null
-printf '\040\240\121\000\040\364\000\006\100\344\000\016' |
+printf '\040\240\121\000\040\364\000\006\100\344\002\016' |
     dd of="$other_stop_fixture" bs=1 seek=1048320 conv=notrunc 2>/dev/null
 
 # Reset is the same MOVEA and JR pair again. The handler selects the drive
@@ -125,6 +128,20 @@ printf '\140\240\000\000\377\253\014\377' |
     dd of="$drive_fixture" bs=1 seek=1048560 conv=notrunc 2>/dev/null
 printf '\100\240\001\000\140\240\004\000\200\240\020\000\100\364\000\006\140\364\004\006\000\364\004\006\000\364\000\006\000\364\004\006\100\364\000\006\200\364\004\006\000\364\004\006\200\364\004\006\000\364\004\006\200\364\004\006\000\364\004\006\200\364\004\006\000\364\004\006\200\364\004\006\000\364\004\006\200\364\004\006\000\364\004\006\000\364\000\006\240\344\004\006\240\334\100\000' |
     dd of="$drive_fixture" bs=1 seek=1048320 conv=notrunc 2>/dev/null
+
+# Reset is the same MOVEA and JR pair again. The handler clears PSW (LDSR r0),
+# unmasks only the timer (0x7F to port 0xE40 so the priority write is kept, 0x40
+# to 0xEC0 for level 9, 0x3F to 0xE40), sets period 4 at 0xF80 and starts the
+# timer with its interrupt enabled (3 to 0xF00). It then loops on LD.W 0x40[r0],
+# CMP 0 and BE until the word is non-zero. The level 9 vector at 0xfffffe90
+# holds STSR ECR, ST.W to 0x40, OUT.H r0 to 0xF00 and RETI.
+dd if=/dev/zero of="$irq_fixture" bs=1048576 count=1 2>/dev/null
+printf '\140\240\000\000\377\253\014\377' |
+    dd of="$irq_fixture" bs=1 seek=1048560 conv=notrunc 2>/dev/null
+printf '\005\160\040\240\177\000\040\364\100\016\040\240\100\000\040\364\300\016\040\240\077\000\040\364\100\016\040\240\004\000\040\364\200\017\040\240\003\000\040\364\000\017\100\314\100\000\100\114\372\205' |
+    dd of="$irq_fixture" bs=1 seek=1048320 conv=notrunc 2>/dev/null
+printf '\144\164\140\334\100\000\000\364\000\017\000\144' |
+    dd of="$irq_fixture" bs=1 seek=1048208 conv=notrunc 2>/dev/null
 
 check() {
     want_status=$1
@@ -218,12 +235,27 @@ check 2 'outcome=wrong-result pc=0xffffff14 stepped-pc=0xffffff10 ram-address=0x
 
 check 3 'outcome=guest-stop fault=unmapped-io pc=0xffffff0c address=0x00000604 opcode=0x3d register=0x51 attempts=6' \
     "$king" --run "$king_fixture" 16 5000 0xffffff20 0x40 0
-check 3 'outcome=guest-stop fault=unmapped-io pc=0xffffff08 address=0x00000e00 opcode=0x39 attempts=5' \
+check 3 'outcome=guest-stop fault=unmapped-io pc=0xffffff08 address=0x00000e02 opcode=0x39 attempts=5' \
     "$other_stop" --run "$other_stop_fixture" 16 5000 0xffffff20 0x40 0
 
 check 0 'outcome=reached pc=0xffffff60 stepped-pc=0xffffff5c ram-address=0x00000040 word=0x00000002 attempts=26' \
     "$drive" --run "$drive_fixture" 26 5000 0xffffff60 0x40 2
 check 2 'outcome=wrong-result pc=0xffffff60 stepped-pc=0xffffff5c ram-address=0x00000040 word=0x00000002 attempts=26' \
     "$drive" --run "$drive_fixture" 26 5000 0xffffff60 0x40 0
+
+# Ticks: the reset pair costs 4 and the eleven setup instructions 1 each, so the
+# OUT.H that starts the timer begins at tick 14, after 12 earlier attempts, and
+# the 4 * 15 = 60 tick period ends at tick 74. Loop pass k (from 0) starts at
+# tick 15 + 7k (LD.W 3, CMP 1, BE taken 3). Pass 8 loads at tick 71 and the
+# next step starts at tick 74, so entry is attempt 13 + 8 * 3 + 2 = 39. The
+# handler is four attempts (to 43). RETI returns to the CMP, which still sees
+# zero (CMP, BE: 45), and the next pass (LD.W, CMP, BE: 48) leaves the loop.
+irq_reached='outcome=reached pc=0xffffff32 stepped-pc=0xffffff30 ram-address=0x00000040 word=0x0000fe90 attempts=48'
+check 0 "$irq_reached" "$irq" --run "$irq_fixture" 48 5000 0xffffff32 0x40 0xfe90
+check 0 "$irq_reached" "$irq" --run "$irq_fixture" 48 5000 0xffffff32 0x40 0xfe90
+check 2 'outcome=wrong-result pc=0xffffff32 stepped-pc=0xffffff30 ram-address=0x00000040 word=0x0000fe90 attempts=48' \
+    "$irq" --run "$irq_fixture" 48 5000 0xffffff32 0x40 0xfea0
+check 4 'outcome=budget-exhausted limit=attempts pc=0xffffff30 attempts=47' \
+    "$irq" --run "$irq_fixture" 47 5000 0xffffff32 0x40 0xfe90
 
 printf '%s\n' '# firmware admission and bounded cold-reset replay passed'

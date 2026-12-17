@@ -56,8 +56,9 @@ backup_identity='-DOVADRIVE_TEST_FIRMWARE_SHA256="bb96f36dc6f1254ccc901d6d817a0c
 raster_identity='-DOVADRIVE_TEST_FIRMWARE_SHA256="3bcc3e05fc104e883cf84aba913e96567fd6c6c50a1beb6cd50eb6ce0781a979"'
 select_identity='-DOVADRIVE_TEST_FIRMWARE_SHA256="f6c5e46d80b5db45193da180a454631bedf47690ecb65837789e167f2723023c"'
 king_identity='-DOVADRIVE_TEST_FIRMWARE_SHA256="f592ff9596582d5cb871fdfd3d735a14885c8782e49f798dd567a611727982a9"'
-other_stop_identity='-DOVADRIVE_TEST_FIRMWARE_SHA256="2420c8c94c268d4c45d2a973959f4d32439382192e9f1105e38c6e7bda15507c"'
+other_stop_identity='-DOVADRIVE_TEST_FIRMWARE_SHA256="ffc6fb3dd2ebe956e5d847d9618451701cb7d90efefa5f4e9fe3f01d6fd5c480"'
 drive_identity='-DOVADRIVE_TEST_FIRMWARE_SHA256="5d9cbccc34b14e85e4553b41c693f09bd0540b2d65274fc82a62c834a61bdb30"'
+irq_identity='-DOVADRIVE_TEST_FIRMWARE_SHA256="34049530c0458c32e56fc30e39dd33b7f488edff93fc9e146efd38614b5aff3c"'
 "$cc_command" -std=c11 -Wall -Wextra -Wpedantic -Werror \
     -Isrc src/pcfx_machine.c tools/firmware-runner.c -o "$scratch/firmware-runner"
 "$cc_command" -std=c11 -Wall -Wextra -Wpedantic -Werror "$fixture_identity" \
@@ -81,12 +82,14 @@ drive_identity='-DOVADRIVE_TEST_FIRMWARE_SHA256="5d9cbccc34b14e85e4553b41c693f09
     -o "$scratch/other-stop-runner"
 "$cc_command" -std=c11 -Wall -Wextra -Wpedantic -Werror "$drive_identity" \
     -Isrc src/pcfx_machine.c tools/firmware-runner.c -o "$scratch/drive-runner"
+"$cc_command" -std=c11 -Wall -Wextra -Wpedantic -Werror "$irq_identity" \
+    -Isrc src/pcfx_machine.c tools/firmware-runner.c -o "$scratch/irq-runner"
 mkdir "$scratch/firmware-controls" "$scratch/firmware-controls-sanitized"
 sh tests/firmware_runner.sh "$scratch/firmware-runner" "$scratch/authored-runner" \
     "$scratch/firmware-controls" "$scratch/jump-runner" "$scratch/sysreg-runner" \
     "$scratch/window-runner" "$scratch/backup-runner" "$scratch/raster-runner" \
     "$scratch/select-runner" "$scratch/king-runner" "$scratch/other-stop-runner" \
-    "$scratch/drive-runner"
+    "$scratch/drive-runner" "$scratch/irq-runner"
 
 if ! "$clang_command" --analyze -std=c11 -Wall -Wextra -Wpedantic -Werror \
     -Xanalyzer -analyzer-output=plist -Isrc src/pcfx_machine.c \
@@ -226,6 +229,10 @@ fi
     -fsanitize=address,undefined -fno-sanitize-recover=all \
     -fno-omit-frame-pointer -Isrc src/pcfx_machine.c tools/firmware-runner.c \
     -o "$scratch/drive-runner-sanitized"
+"$clang_command" -std=c11 -Wall -Wextra -Wpedantic -Werror "$irq_identity" \
+    -fsanitize=address,undefined -fno-sanitize-recover=all \
+    -fno-omit-frame-pointer -Isrc src/pcfx_machine.c tools/firmware-runner.c \
+    -o "$scratch/irq-runner-sanitized"
 ASAN_OPTIONS=detect_leaks=0:halt_on_error=1 UBSAN_OPTIONS=halt_on_error=1 \
     sh tests/firmware_runner.sh "$scratch/firmware-runner" \
     "$scratch/authored-runner-sanitized" "$scratch/firmware-controls-sanitized" \
@@ -233,5 +240,5 @@ ASAN_OPTIONS=detect_leaks=0:halt_on_error=1 UBSAN_OPTIONS=halt_on_error=1 \
     "$scratch/window-runner-sanitized" "$scratch/backup-runner-sanitized" \
     "$scratch/raster-runner-sanitized" "$scratch/select-runner-sanitized" \
     "$scratch/king-runner-sanitized" "$scratch/other-stop-runner-sanitized" \
-    "$scratch/drive-runner-sanitized"
+    "$scratch/drive-runner-sanitized" "$scratch/irq-runner-sanitized"
 printf '%s\n' '# clang-static-analysis=passed asan-ubsan=passed'
