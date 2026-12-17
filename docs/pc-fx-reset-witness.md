@@ -68,6 +68,7 @@ attached; with one attached, the callbacks alone decide.
 | --- | --- | --- |
 | `0x00200000` to `0x00ffffff` | data loads and stores, all widths | loads read all one bits; stores ignored |
 | `0xf8000000` to `0xffefffff` | data stores, all widths | ignored |
+| port `0x007FFFF0` | word reads | 0: nothing answers there in the pinned emulator; the stock boot reads it; writes and every other unmapped port stop |
 | port `0x700` | writes | external bus reset latch, discarded; reads stop |
 | `0xe0000000` to `0xe7ffffff` | data loads and stores, all widths | internal backup memory, 32 KiB of bytes at even addresses, repeating every `0x10000`; odd bytes read all ones and ignore stores |
 | `0xe8000000` to `0xe9ffffff` | data loads and stores, all widths | external backup memory, a second 32 KiB with the same repeat; an odd byte address reaches the byte below it |
