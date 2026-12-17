@@ -14,6 +14,9 @@
 /* Pages of KING memory, and halfwords in each. */
 #define PCFX_KING_PAGES UINT32_C(2)
 #define PCFX_KING_PAGE_HALFWORDS UINT32_C(0x40000)
+/* Halfwords of video memory, and of the sprite table, per video controller. */
+#define PCFX_VIDEO_HALFWORDS UINT32_C(0x10000)
+#define PCFX_SPRITE_HALFWORDS UINT32_C(256)
 /* Master clock ticks in one video line, and lines in a non-interlaced frame. */
 #define PCFX_LINE_CLOCKS UINT32_C(1365)
 #define PCFX_FRAME_LINES UINT32_C(263)
@@ -121,13 +124,32 @@ struct pcfx_drive {
     uint8_t sense_code;
 };
 
-/* The part of a video display controller that raises the vertical blank
- * interrupt. All zero after a cold reset. */
+/* A video display controller without its memory. All zero after a cold
+ * reset. */
 struct pcfx_vdc {
-    uint16_t control;        /* Register 0x05, vertical blank enable only. */
+    uint16_t control;        /* Register 0x05, refused enables never set. */
     uint16_t vertical_sync;  /* Register 0x0C: width bits 0-4, start 8-15. */
     uint16_t display_height; /* Register 0x0D, bits 0-8. */
-    uint8_t status;          /* Bit 5: vertical blank seen; a read clears. */
+    uint16_t write_address;  /* Register 0x00. */
+    uint16_t transfer_control; /* Register 0x0F. */
+    uint16_t copy_source;      /* Register 0x10. */
+    uint16_t copy_destination; /* Register 0x11. */
+    uint16_t copy_length;      /* Register 0x12: halfwords left, less 1. */
+    uint16_t table_source;     /* Register 0x13. */
+    bool table_requested; /* A sprite table transfer waits for the blank. */
+    bool table_running;
+    uint64_t table_done; /* Clock at which the running transfer ends. */
+    bool copy_requested; /* A copy waits for the gate. */
+    bool copy_running;
+    bool copy_gate; /* Closed at reset. */
+    uint32_t copy_step_clocks; /* Master clocks a halfword. */
+    uint64_t copy_due;         /* Clock at which the next one is copied. */
+    /* A data write held until the running transfers end. */
+    bool write_held;
+    uint16_t held_address;
+    uint16_t held_value;
+    /* Bits 3 (table done), 4 (copy done) and 5 (blank); a read clears. */
+    uint8_t status;
 };
 
 /* One pad port's scan, with no controller attached. All zero after a cold
@@ -194,6 +216,8 @@ struct pcfx_machine {
     /* Video encoder register select, returned by the status read. */
     uint8_t video_select;
     struct pcfx_video_raster video_raster;
+    /* Picture mode bit 3: a video clock is 3 master clocks in place of 4. */
+    bool video_fast_dots;
     /* Backup memory write enables: bit 0 internal, bit 1 external. */
     uint8_t backup_control;
     /* Blank at every cold reset; nothing is persisted. */
@@ -207,6 +231,8 @@ struct pcfx_machine {
     struct pcfx_stop stop;
     /* Blank at every cold reset. */
     uint16_t king_memory[PCFX_KING_PAGES][PCFX_KING_PAGE_HALFWORDS];
+    uint16_t video_memory[2][PCFX_VIDEO_HALFWORDS];
+    uint16_t sprite_table[2][PCFX_SPRITE_HALFWORDS];
     uint8_t ram[PCFX_RAM_SIZE];
 };
 

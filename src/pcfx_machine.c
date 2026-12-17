@@ -1,5 +1,6 @@
 #include "pcfx_machine.h"
 #include "pcfx_ports.h"
+#include "pcfx_video.h"
 
 #include <string.h>
 
@@ -45,9 +46,6 @@
 #define PCFX_PAD_SCAN_CLOCKS UINT32_C(1536)
 #define PCFX_PAD_SCAN_START UINT32_C(0x01)
 #define PCFX_PAD_SCAN_DONE UINT32_C(0x0008)
-/* Video controller control bit 3 and status bit 5: vertical blank. */
-#define PCFX_VDC_BLANK_ENABLE UINT16_C(0x0008)
-#define PCFX_VDC_BLANK_STATUS UINT8_C(0x20)
 
 #define PCFX_SYSREG_EIPC 0U
 #define PCFX_SYSREG_EIPSW 1U
@@ -221,94 +219,6 @@ static uint32_t access_width(unsigned opcode)
 {
     unsigned size = opcode & 3U;
     return size == 0U ? 1U : size == 1U ? 2U : 4U;
-}
-
-/* Steps the raster line by line to the clock under the current mode. Mode bit
- * 0 sets the frame length at each step; bit 1 is sampled when the line wraps,
- * and the field alternates only between two interlaced frames. */
-static void advance_video(struct pcfx_video_raster *raster, uint64_t clock)
-{
-    while (clock >= raster->line_start + PCFX_LINE_CLOCKS) {
-        uint32_t frame_lines =
-            PCFX_FRAME_LINES - (uint32_t)(raster->mode & 1U);
-        raster->line_start += PCFX_LINE_CLOCKS;
-        raster->line = (uint16_t)((raster->line + 1U) % frame_lines);
-        if (raster->line == 0U) {
-            bool was_interlaced = raster->interlaced;
-            raster->interlaced = (raster->mode & 2U) != 0U;
-            if (!raster->interlaced) {
-                raster->field_is_odd = false;
-            } else if (was_interlaced) {
-                raster->field_is_odd = !raster->field_is_odd;
-            }
-        }
-    }
-}
-
-uint16_t pcfx_video_status(struct pcfx_video_raster *raster, uint64_t clock)
-{
-    uint32_t line;
-    uint64_t tick;
-    uint16_t status;
-
-    advance_video(raster, clock);
-    line = raster->line;
-    tick = clock - raster->line_start;
-    status = (uint16_t)(line << 5);
-    if (raster->field_is_odd) {
-        status |= UINT16_C(0x4000);
-    }
-    if (line >= PCFX_ACTIVE_FIRST_LINE && line <= PCFX_ACTIVE_LAST_LINE &&
-        tick >= PCFX_ACTIVE_FIRST_TICK && tick <= PCFX_ACTIVE_LAST_TICK) {
-        status |= UINT16_C(0x8000);
-    }
-    return status;
-}
-
-/* The raster line on which a controller's vertical blank begins: the first
- * line after its display window, which starts after the sync and start
- * spans. A window that runs past the frame ends at line 0 of the next one.
- * Returns the frame length when the window never opens. */
-static uint32_t vdc_blank_line(const struct pcfx_vdc *vdc,
-                               uint32_t frame_lines)
-{
-    uint32_t window = ((uint32_t)vdc->vertical_sync & UINT32_C(0x1f)) +
-                      ((uint32_t)vdc->vertical_sync >> 8) + UINT32_C(2);
-    uint32_t end = window +
-                   ((uint32_t)vdc->display_height & UINT32_C(0x1ff)) +
-                   UINT32_C(2);
-    if (end < frame_lines) {
-        return end;
-    }
-    return window < frame_lines ? 0U : frame_lines;
-}
-
-/* Whether the raster's current line begins this controller's vertical
- * blank. */
-static bool vdc_blanks_here(const struct pcfx_vdc *vdc,
-                            const struct pcfx_video_raster *raster)
-{
-    uint32_t frame_lines =
-        PCFX_FRAME_LINES - (uint32_t)(raster->mode & 1U);
-    return raster->line == vdc_blank_line(vdc, frame_lines);
-}
-
-/* Brings the raster up to a clock one line at a time, latching each enabled
- * vertical blank it passes. Every raster advance in the machine goes through
- * here, so none is missed. */
-static void advance_display(struct pcfx_machine *machine, uint64_t clock)
-{
-    struct pcfx_video_raster *raster = &machine->video_raster;
-    while (clock >= raster->line_start + PCFX_LINE_CLOCKS) {
-        advance_video(raster, raster->line_start + PCFX_LINE_CLOCKS);
-        for (unsigned chip = 0U; chip < 2U; ++chip) {
-            struct pcfx_vdc *vdc = &machine->vdc[chip];
-            if ((vdc->control & PCFX_VDC_BLANK_ENABLE) != 0U &&
-                vdc_blanks_here(vdc, raster)) {
-                vdc->status |= PCFX_VDC_BLANK_STATUS;
-            }
-        }
-    }
 }
 
 /* Where a readable KING register is kept and which of its bits exist. */
@@ -696,10 +606,10 @@ static uint16_t irq_pending(const struct pcfx_machine *machine)
     if (machine->pad_scan[0].latched || machine->pad_scan[1].latched) {
         pending |= PCFX_IRQ_PAD;
     }
-    if ((machine->vdc[0].status & PCFX_VDC_BLANK_STATUS) != 0U) {
+    if (pcfx_video_interrupt(machine, 0U)) {
         pending |= PCFX_IRQ_VDC_A;
     }
-    if ((machine->vdc[1].status & PCFX_VDC_BLANK_STATUS) != 0U) {
+    if (pcfx_video_interrupt(machine, 1U)) {
         pending |= PCFX_IRQ_VDC_B;
     }
     return pending;
@@ -766,22 +676,11 @@ static uint64_t irq_next_wake(const struct pcfx_machine *machine)
         }
     }
     for (unsigned chip = 0U; chip < 2U; ++chip) {
-        const struct pcfx_vdc *vdc = &machine->vdc[chip];
-        struct pcfx_video_raster raster = machine->video_raster;
-        if ((vdc->control & PCFX_VDC_BLANK_ENABLE) == 0U ||
-            !irq_source_accepted(machine,
-                                 chip == 0U ? PCFX_IRQ_VDC_A
-                                            : PCFX_IRQ_VDC_B)) {
-            continue;
-        }
-        /* The blank line comes at most once per frame. */
-        for (uint32_t step = 0U; step < 2U * PCFX_FRAME_LINES; ++step) {
-            advance_video(&raster, raster.line_start + PCFX_LINE_CLOCKS);
-            if (vdc_blanks_here(vdc, &raster)) {
-                if (raster.line_start < wake) {
-                    wake = raster.line_start;
-                }
-                break;
+        if (irq_source_accepted(machine, chip == 0U ? PCFX_IRQ_VDC_A
+                                                    : PCFX_IRQ_VDC_B)) {
+            uint64_t blank = pcfx_video_next_event(machine, chip);
+            if (blank < wake) {
+                wake = blank;
             }
         }
     }
@@ -874,10 +773,9 @@ static bool write_system_port(struct pcfx_machine *machine,
     }
 }
 
-/* Ports read while no device callbacks are attached. The only video controller
- * status bit that can be set is vertical blank, with its enable on; the others
- * need an enable, a transfer or a VRAM read that stops the guest. A read clears
- * it and releases the controller's interrupt line. The encoder status carries the
+/* Ports read while no device callbacks are attached. A video controller status
+ * read clears its latched events and releases its interrupt line. The encoder
+ * status carries the
  * selected register in its low bits; forming it moves the raster up to the
  * current clock. KING sub-channel data is constantly zero: no medium delivers
  * any, and enabling its capture stays refused. Every KING interrupt source
@@ -914,19 +812,16 @@ static bool read_builtin_port(struct pcfx_machine *machine,
         if (width != 2U) {
             return false;
         }
-        advance_display(machine, machine->clock);
+        pcfx_video_advance(machine, machine->clock);
         *value = (uint32_t)pcfx_video_status(&machine->video_raster,
                                              machine->clock) |
                  machine->video_select;
         return true;
     case PCFX_PORT_VDC_A:
-    case PCFX_PORT_VDC_B: {
-        struct pcfx_vdc *vdc = &machine->vdc[address == PCFX_PORT_VDC_B];
-        advance_display(machine, machine->clock);
-        *value = vdc->status;
-        vdc->status = 0U;
+    case PCFX_PORT_VDC_B:
+        *value = pcfx_video_read_vdc_status(
+            machine, address == PCFX_PORT_VDC_B);
         return true;
-    }
     case PCFX_PORT_KING_SELECT:
         if (width != 2U) {
             return false;
@@ -1027,72 +922,6 @@ static bool king_write_is_inert(unsigned select, bool high, uint32_t value)
     }
 }
 
-/* A video controller data write can be discarded only when it merely keeps a
- * value for the display or a later transfer. VRAM reads, the transfer length
- * and sprite table source, unknown numbers, interrupt enables and repeat are
- * refused. */
-static bool vdc_write_is_inert(unsigned select, uint32_t value)
-{
-    switch (select) {
-    case 0x00U: /* VRAM write address */
-    case 0x02U: /* VRAM data; every way to read it back stops */
-    case 0x06U: case 0x07U: case 0x08U: /* raster compare and scroll */
-    case 0x09U: case 0x0aU: case 0x0bU: case 0x0cU: case 0x0dU:
-    case 0x0eU: /* memory width and display timing */
-    case 0x10U: case 0x11U: /* DMA source and destination */
-        return true;
-    case 0x05U: /* control: only the vertical blank interrupt enable */
-        return (value & UINT32_C(0x07)) == 0U;
-    case 0x0fU: /* DMA control: interrupt enables and repeat */
-        return (value & UINT32_C(0x13)) == 0U;
-    default:
-        return false;
-    }
-}
-
-/* A video controller data write at the low port, checked by the rule above.
- * The control and vertical timing registers are kept for the vertical blank
- * interrupt; a byte write replaces the low half. */
-static bool write_vdc_register(struct pcfx_machine *machine,
-                               unsigned chip,
-                               uint32_t width,
-                               uint32_t value)
-{
-    struct pcfx_vdc *vdc = &machine->vdc[chip];
-    unsigned select = machine->vdc_select[chip];
-    uint16_t *kept = select == 0x05U   ? &vdc->control
-                     : select == 0x0cU ? &vdc->vertical_sync
-                     : select == 0x0dU ? &vdc->display_height
-                                       : NULL;
-    if (!vdc_write_is_inert(select, value)) {
-        return false;
-    }
-    if (kept != NULL) {
-        /* Lines already passed keep the old setting. */
-        advance_display(machine, machine->clock);
-        if (width == 1U) {
-            value = (*kept & UINT32_C(0xff00)) | (value & UINT32_C(0xff));
-        }
-        *kept = (uint16_t)(select == 0x05U ? value & PCFX_VDC_BLANK_ENABLE
-                                           : value & UINT32_C(0xffff));
-    }
-    return true;
-}
-
-/* Encoder register data. Only the picture mode changes anything the guest can
- * observe, from the next line on; the palette, priority, chroma key and blend
- * registers are only kept for the display. Undefined numbers are refused. */
-static bool write_video_register(struct pcfx_machine *machine, uint32_t value)
-{
-    unsigned select = machine->video_select;
-    if (select == 0U) {
-        advance_display(machine, machine->clock);
-        machine->video_raster.mode = (uint8_t)(value & UINT32_C(0x3));
-        return true;
-    }
-    return select != 0x03U && select <= 0x15U;
-}
-
 /* Ports served while no device callbacks are attached, following the pinned
  * reference. Each latch is named; anything else is refused. */
 static bool write_builtin_port(struct pcfx_machine *machine,
@@ -1119,7 +948,7 @@ static bool write_builtin_port(struct pcfx_machine *machine,
         machine->video_select = (uint8_t)(value & UINT32_C(0x1f));
         return true;
     case PCFX_PORT_VCE_DATA:
-        return write_video_register(machine, value);
+        return pcfx_video_write_encoder(machine, value);
     case PCFX_PORT_BUS_RESET: /* Latch with no modeled reader. */
         return true;
     case PCFX_PORT_BACKUP_CONTROL:
@@ -1132,9 +961,8 @@ static bool write_builtin_port(struct pcfx_machine *machine,
         return true;
     case PCFX_PORT_VDC_A + 4U:
     case PCFX_PORT_VDC_B + 4U:
-        return write_vdc_register(machine,
-                                  address == PCFX_PORT_VDC_B + 4U, width,
-                                  value);
+        return pcfx_video_write_vdc(machine,
+                                    address == PCFX_PORT_VDC_B + 4U, value);
     case PCFX_PORT_KING_SELECT:
         machine->king_select = (uint8_t)(value & UINT32_C(0x7f));
         return true;
@@ -1532,7 +1360,7 @@ enum pcfx_step_result pcfx_machine_step(struct pcfx_machine *machine)
         return PCFX_STEP_STOPPED;
     }
     advance_timer(machine);
-    advance_display(machine, machine->clock);
+    pcfx_video_advance(machine, machine->clock);
     advance_pads(machine);
     if (machine->halted && irq_accepted_level(machine) == 0U) {
         /* A guest nothing modeled can wake stops instead of spinning, so a
@@ -1545,8 +1373,12 @@ enum pcfx_step_result pcfx_machine_step(struct pcfx_machine *machine)
         }
         machine->clock = wake;
         advance_timer(machine);
-        advance_display(machine, machine->clock);
+        pcfx_video_advance(machine, machine->clock);
         advance_pads(machine);
+        /* An event can only start work that interrupts later: stay halted. */
+        if (irq_accepted_level(machine) == 0U) {
+            return PCFX_STEP_OK;
+        }
     }
     {
         unsigned level = irq_accepted_level(machine);
