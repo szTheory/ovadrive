@@ -48,7 +48,7 @@ posix_runner=yes
 case $(uname -s) in
     MINGW* | MSYS* | CYGWIN*)
         posix_runner=no
-        printf '%s\n' '# firmware-runner=skipped (requires POSIX)'
+        printf '%s\n' '# firmware-runner=skipped, machine-speed=skipped (require POSIX)'
         ;;
 esac
 
@@ -151,6 +151,26 @@ sh tests/firmware_runner.sh "$scratch/firmware-runner" "$scratch/authored-runner
     "$scratch/window-runner" "$scratch/backup-runner" "$scratch/raster-runner" \
     "$scratch/select-runner" "$scratch/king-runner" "$scratch/other-stop-runner" \
     "$scratch/drive-runner" "$scratch/irq-runner" "$scratch/atn-runner"
+
+# The speed tool: one good run, then each of its failures.
+"$cc_command" -std=c11 -O2 -Wall -Wextra -Wpedantic -Werror -Isrc \
+    src/pcfx_machine.c src/pcfx_adpcm.c src/pcfx_video.c tools/machine-speed.c \
+    -o "$scratch/machine-speed"
+"$scratch/machine-speed" 10 >"$scratch/speed.log"
+if ! grep -q '^machine-speed guest-seconds=0.010 ' "$scratch/speed.log"; then
+    printf '%s\n' 'The speed tool did not report its run.' >&2
+    exit 1
+fi
+for planted in '0 bad-duration' '10x bad-duration' '10 guest-stopped --plant-stop' \
+    '10 no-progress --plant-idle'; do
+    # shellcheck disable=SC2086 # split into duration, message and option
+    set -- $planted
+    if "$scratch/machine-speed" "$1" ${3:+"$3"} >"$scratch/speed.log" ||
+        [ "$(cat "$scratch/speed.log")" != "machine-speed=$2" ]; then
+        printf 'The speed tool did not fail as %s.\n' "$2" >&2
+        exit 1
+    fi
+done
 fi
 
 # -Werror does not cover analyzer findings; -analyzer-werror does.
@@ -173,7 +193,7 @@ analyzed='src/pcfx_machine.c src/pcfx_adpcm.c src/pcfx_video.c src/pcfx_diagnost
     src/ovadrive_libretro.c tests/reset_witness.c tests/v810_witness.c
     tests/data_disc_witness.c tests/libretro_witness.c'
 if [ "$posix_runner" = yes ]; then
-    analyzed="$analyzed tools/firmware-runner.c"
+    analyzed="$analyzed tools/firmware-runner.c tools/machine-speed.c"
 fi
 for source in $analyzed; do
     if ! analyze "$source"; then

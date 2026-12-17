@@ -155,6 +155,16 @@ if ! grep -Fq 'metadata does not match the ABI and preview contract' \
     exit 1
 fi
 
+# Core speed on an authored loop, with the host load around the run.
+"$cc_command" -std=c11 -O2 -Wall -Wextra -Wpedantic -Werror -Isrc \
+    src/pcfx_machine.c src/pcfx_adpcm.c src/pcfx_video.c tools/machine-speed.c \
+    -o "$work/machine-speed"
+load_before=$(awk '{ print $1 }' /proc/loadavg)
+speed=$("$work/machine-speed" 5000)
+load_after=$(awk '{ print $1 }' /proc/loadavg)
+core_speed="Core speed (authored instruction loop on the machine, no frontend; not a game or firmware figure): $speed load-before=$load_before load-after=$load_after cpus=$(nproc)"
+printf '%s\n' "$core_speed"
+
 revision=$(git rev-parse HEAD)
 compiler=$($cc_command --version | sed -n '1p')
 image=unknown
@@ -171,6 +181,7 @@ digest=$(awk '{ print $1 }' "$scratch/$archive_name.sha256")
     printf 'Archive: %s\n' "$archive_name"
     printf 'Archive SHA-256: %s\n' "$digest"
     printf '%s\n' 'Verified scope: exact extracted package; six regular members; ABI and metadata identity; bounded authored fixture; wrong-magic refusal; neutral and port-0 A video callbacks; 800 stereo PCM frames at 48 kHz; unload and deinit output suppression; metadata mismatch negative control.'
+    printf '%s\n' "$core_speed"
     printf '%s\n' 'Frontend launch: not part of this smoke. Presented output: pending.'
     printf '%s\n' 'Steam Deck core selection, physical controls, presented video, audible sound and quit: pending.'
 } > "$scratch/$archive_name.evidence.txt"
