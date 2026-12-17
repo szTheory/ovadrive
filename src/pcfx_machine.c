@@ -361,13 +361,14 @@ static bool king_write_is_inert(unsigned select, bool high, uint32_t value)
 }
 
 /* A video controller data write can be discarded only when it merely keeps a
- * value for the display or a later transfer. VRAM access, the transfer length
+ * value for the display or a later transfer. VRAM reads, the transfer length
  * and sprite table source, unknown numbers, interrupt enables and repeat are
  * refused. */
 static bool vdc_write_is_inert(unsigned select, uint32_t value)
 {
     switch (select) {
     case 0x00U: /* VRAM write address */
+    case 0x02U: /* VRAM data; every way to read it back stops */
     case 0x06U: case 0x07U: case 0x08U: /* raster compare and scroll */
     case 0x09U: case 0x0aU: case 0x0bU: case 0x0cU: case 0x0dU:
     case 0x0eU: /* memory width and display timing */

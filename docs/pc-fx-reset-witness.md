@@ -71,7 +71,7 @@ attached; with one attached, the callbacks alone decide.
 | `0xea000000` to `0xefffffff` | data loads, all widths | read all one bits; stores stop |
 | port `0xC80` | writes | backup memory write enables: bit 0 internal, bit 1 external; 0 at reset; reads of the port stop |
 | ports `0x400`, `0x500` | writes, byte and halfword reads | write: register select of the two video display controllers, low 5 bits kept, 0 at reset; read: status 0, since every event enable, transfer and VRAM access stops |
-| ports `0x404`, `0x504` | writes | video display controller data: discarded for registers that only keep a value (`0x00`, `0x06` to `0x0E`, `0x10`, `0x11`), for `0x05` with the interrupt enables clear and for `0x0F` with interrupt enables and repeat clear; every other register and all reads stop |
+| ports `0x404`, `0x504` | writes | video display controller data: discarded for registers that only keep a value (`0x00`, VRAM data `0x02`, `0x06` to `0x0E`, `0x10`, `0x11`), for `0x05` with the interrupt enables clear and for `0x0F` with interrupt enables and repeat clear; every other register and all reads stop |
 | port `0x600` | writes | KING register select, low 7 bits kept; 0 at reset |
 | ports `0x604`, `0x606` | writes | KING data, low and high half: discarded for registers that only keep a value (`0x0C`, `0x0D`, `0x0F`, `0x10`, `0x12` to `0x16`, `0x20` to `0x25`, `0x28` to `0x3D`, `0x41` to `0x44`, `0x58` to `0x5A`, `0x5C` to `0x5E`, `0x61`), and for `0x40` and `0x50` to `0x52` when the low half enables and starts nothing; every other register and all reads stop |
 

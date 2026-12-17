@@ -1273,8 +1273,9 @@ static void test_vdc_data(void)
         uint32_t select_port = 0x400U + chip * 0x100U;
         uint32_t data_port = select_port + 4U;
         for (unsigned select = 0U; select < 32U; ++select) {
-            /* 00 05-11: address, control, scroll, timing and DMA address. */
-            bool latch = select == 0U || (select >= 5U && select <= 0x11U);
+            /* 00 02 05-11: address, VRAM data, control, scroll, timing and
+             * DMA address. */
+            bool latch = select == 0U || select == 2U || (select >= 5U && select <= 0x11U);
             uint32_t enabling = select == 0x05U ? 0x0fU
                                 : select == 0x0fU ? 0x13U
                                                   : 0U;
