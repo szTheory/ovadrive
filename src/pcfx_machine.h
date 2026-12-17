@@ -11,9 +11,6 @@
 #define PCFX_RESET_PC UINT32_C(0xfffffff0)
 /* Bytes in each of the internal and external backup memories. */
 #define PCFX_BACKUP_SIZE UINT32_C(0x8000)
-/* Pages of KING memory, and halfwords in each. */
-#define PCFX_KING_PAGES UINT32_C(2)
-#define PCFX_KING_PAGE_HALFWORDS UINT32_C(0x40000)
 /* Master clock ticks in one video line, and lines in a non-interlaced frame. */
 #define PCFX_LINE_CLOCKS UINT32_C(1365)
 #define PCFX_FRAME_LINES UINT32_C(263)
@@ -102,10 +99,6 @@ struct pcfx_machine {
     /* Built-in port latches, used only while io_context is NULL. */
     uint8_t king_select;
     uint8_t vdc_select[2];
-    /* KING memory addresses: halfword index in bits 0 to 17, signed 10-bit
-     * step in bits 18 to 27, page in bit 31. */
-    uint32_t king_memory_read;
-    uint32_t king_memory_write;
     /* Video encoder register select, returned by the status read. */
     uint8_t video_select;
     struct pcfx_video_raster video_raster;
@@ -119,8 +112,6 @@ struct pcfx_machine {
     uint64_t clock;
     bool stopped;
     struct pcfx_stop stop;
-    /* Blank at every cold reset. */
-    uint16_t king_memory[PCFX_KING_PAGES][PCFX_KING_PAGE_HALFWORDS];
     uint8_t ram[PCFX_RAM_SIZE];
 };
 
