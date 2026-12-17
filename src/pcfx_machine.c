@@ -232,6 +232,37 @@ static bool read_port(struct pcfx_machine *machine,
     return true;
 }
 
+/* A KING data write can be discarded only when it merely sets a value that
+ * the video, sound or RAINBOW side would use later. SCSI, DMA and sub-channel
+ * registers, KRAM data, unknown numbers and values that enable an interrupt or
+ * start playback or a transfer are refused. */
+static bool king_write_is_inert(unsigned select, bool high, uint32_t value)
+{
+    switch (select) {
+    case 0x0cU: case 0x0dU: /* KRAM read and write address */
+    case 0x0fU: case 0x10U: /* page and background mode */
+    case 0x12U: case 0x13U: case 0x14U: case 0x15U: case 0x16U:
+    case 0x20U: case 0x21U: case 0x22U: case 0x23U:
+    case 0x24U: case 0x25U: case 0x28U: case 0x29U:
+    case 0x2aU: case 0x2bU: case 0x2cU: case 0x2dU:
+    case 0x2eU: case 0x2fU: case 0x30U: case 0x31U:
+    case 0x32U: case 0x33U: case 0x34U: case 0x35U:
+    case 0x36U: case 0x37U: case 0x38U: case 0x39U:
+    case 0x3aU: case 0x3bU: case 0x3cU: case 0x3dU:
+    case 0x41U: case 0x42U: case 0x43U: case 0x44U:
+    case 0x58U: case 0x59U: case 0x5aU:
+    case 0x5cU: case 0x5dU: case 0x5eU: case 0x61U:
+        return true;
+    case 0x40U: /* RAINBOW transfer and raster interrupt enables */
+    case 0x50U: /* ADPCM channel start */
+        return high || (value & UINT32_C(3)) == 0U;
+    case 0x51U: case 0x52U: /* ADPCM interrupt enables */
+        return high || (value & UINT32_C(6)) == 0U;
+    default:
+        return false;
+    }
+}
+
 /* Ports served while no device callbacks are attached, following the pinned
  * reference. Each latch is named; anything else is refused. */
 static bool write_builtin_port(struct pcfx_machine *machine,
@@ -242,6 +273,10 @@ static bool write_builtin_port(struct pcfx_machine *machine,
     case PCFX_PORT_KING_SELECT:
         machine->king_select = (uint8_t)(value & UINT32_C(0x7f));
         return true;
+    case PCFX_PORT_KING_DATA:
+    case PCFX_PORT_KING_DATA + 2U:
+        return king_write_is_inert(machine->king_select,
+                                   address != PCFX_PORT_KING_DATA, value);
     default:
         return false;
     }

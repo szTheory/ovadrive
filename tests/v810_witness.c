@@ -846,7 +846,6 @@ static void test_king_select(void)
 
     passed = port_stops(0xf441U, 0x602U, 0x602U) &&
              port_stops(0xf041U, 0x601U, 0x601U) &&
-             port_stops(0xf441U, 0x604U, 0x604U) &&
              port_stops(0xe041U, 0x600U, 0x600U) &&
              port_stops(0xe441U, 0x600U, 0x600U);
     report_test("KING select neighbours and reads still stop", passed);
@@ -858,6 +857,95 @@ static void test_king_select(void)
     report_test("an attached port device takes precedence",
                 pcfx_machine_step(machine) == PCFX_STEP_OK &&
                     ports.count == 1U && machine->king_select == 0U);
+}
+
+/* Data writes are accepted only for registers that merely keep the value. */
+static void test_king_data(void)
+{
+    /* One bit per register number 0x00 to 0x7f. */
+    static const uint64_t latch_only[2] = {
+        /* 0C 0D 0F 10 12-16 20-25 28-3D */
+        UINT64_C(0x3fffff3f007db000),
+        /* 41-44 58-5A 5C-5E 61 */
+        UINT64_C(0x000000027700001e)
+    };
+    /* Registers 40 and 50-52 take only values that enable and start nothing:
+     * the listed bits of the low half must be clear. */
+    static const struct {
+        unsigned select;
+        uint32_t enabling;
+    } gated[] = {{0x40U, 3U}, {0x50U, 3U}, {0x51U, 6U}, {0x52U, 6U}};
+    bool passed = true;
+    bool refused = true;
+
+    for (unsigned select = 0U; select < 128U; ++select) {
+        bool latch = ((latch_only[select / 64U] >> (select % 64U)) & 1U) != 0U;
+        uint32_t enabling = 0U;
+        for (size_t index = 0U; index < 4U; ++index) {
+            if (gated[index].select == select) {
+                enabling = gated[index].enabling;
+            }
+        }
+        if (latch) {
+            begin(0U, 0U);
+            passed = passed &&
+                     port_step(0xf441U, 0x600U, select) == PCFX_STEP_OK &&
+                     port_step(0xf441U, 0x604U, 0xffffU) == PCFX_STEP_OK &&
+                     port_step(0xf441U, 0x606U, 0xffffU) == PCFX_STEP_OK &&
+                     port_step(0xf041U, 0x604U, 0xffU) == PCFX_STEP_OK &&
+                     port_step(0xfc41U, 0x604U, 0xffffffffU) == PCFX_STEP_OK &&
+                     machine->king_select == select;
+        } else if (enabling != 0U) {
+            begin(0U, 0U);
+            passed = passed &&
+                     port_step(0xf441U, 0x600U, select) == PCFX_STEP_OK &&
+                     port_step(0xf441U, 0x604U, 0xffffU & ~enabling) ==
+                         PCFX_STEP_OK &&
+                     port_step(0xfc41U, 0x604U, 0xffff0000U) == PCFX_STEP_OK;
+            for (uint32_t bit = 1U; bit < 8U; bit <<= 1) {
+                if ((enabling & bit) != 0U) {
+                    begin(0U, 0U);
+                    refused = refused &&
+                              port_step(0xf441U, 0x600U, select) ==
+                                  PCFX_STEP_OK &&
+                              port_step(0xf441U, 0x604U, bit) ==
+                                  PCFX_STEP_STOPPED &&
+                              machine->stop.cause == PCFX_FAULT_UNMAPPED_IO &&
+                              machine->stop.address == 0x604U;
+                }
+            }
+        } else {
+            begin(0U, 0U);
+            refused = refused &&
+                      port_step(0xf441U, 0x600U, select) == PCFX_STEP_OK &&
+                      port_step(0xf441U, 0x604U, 0U) == PCFX_STEP_STOPPED &&
+                      machine->stop.cause == PCFX_FAULT_UNMAPPED_IO &&
+                      machine->stop.address == 0x604U;
+        }
+    }
+    report_test("KING latch-only registers take data writes", passed);
+    report_test("every other KING register and enabling value stops",
+                refused);
+
+    /* Register 0x0C is latch-only, so only the port or direction differs. */
+    passed = true;
+    for (size_t index = 0U; index < 4U; ++index) {
+        static const struct {
+            uint16_t first;
+            uint32_t port;
+        } stops[] = {
+            {0xf041U, 0x605U}, {0xf441U, 0x608U},
+            {0xe441U, 0x604U}, {0xe041U, 0x604U}
+        };
+        begin(0U, 0U);
+        passed = passed &&
+                 port_step(0xf441U, 0x600U, 0x0cU) == PCFX_STEP_OK &&
+                 port_step(stops[index].first, stops[index].port, 0U) ==
+                     PCFX_STEP_STOPPED &&
+                 machine->stop.cause == PCFX_FAULT_UNMAPPED_IO &&
+                 machine->stop.address == stops[index].port;
+    }
+    report_test("KING data neighbours and reads still stop", passed);
 }
 
 static void test_jal_and_reti(void)
@@ -979,6 +1067,7 @@ int main(int argc, char **argv)
     test_access_stops();
     test_ignored_window();
     test_king_select();
+    test_king_data();
     test_jal_and_reti();
     test_halfword_sweep();
     if (!quiet) {
