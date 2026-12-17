@@ -23,6 +23,8 @@
 #define PCFX_PORT_VDC_A UINT32_C(0x0400)
 #define PCFX_PORT_VDC_B UINT32_C(0x0500)
 #define PCFX_PORT_BUS_RESET UINT32_C(0x0700)
+/* A word no device answers, which the stock boot reads. */
+#define PCFX_PORT_UNUSED_WORD UINT32_C(0x007ffff0)
 #define PCFX_PORT_BACKUP_CONTROL UINT32_C(0x0c80)
 #define PCFX_PORT_SOUND_SIZE UINT32_C(0x0040)
 #define PCFX_PORT_IRQ_PENDING UINT32_C(0x0e00)
@@ -861,6 +863,10 @@ static bool read_builtin_port(struct pcfx_machine *machine,
             *value |= PCFX_KING_ADPCM_STATUS;
         }
         return true;
+    case PCFX_PORT_UNUSED_WORD:
+    case PCFX_PORT_UNUSED_WORD + 2U:
+        *value = 0U;
+        return width == 2U;
     case PCFX_PORT_KING_DATA - 2U: /* drive lines; no sub-channel data */
         *value = drive_lines(&machine->drive);
         return true;

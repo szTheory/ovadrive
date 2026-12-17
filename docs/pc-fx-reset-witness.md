@@ -68,6 +68,7 @@ attached; with one attached, the callbacks alone decide.
 | --- | --- | --- |
 | `0x00200000` to `0x00ffffff` | data loads and stores, all widths | loads read all one bits; stores ignored |
 | `0xf8000000` to `0xffefffff` | data stores, all widths | ignored |
+| port `0x007FFFF0` | word reads | 0: nothing answers there in the pinned emulator; the stock boot reads it; writes and every other unmapped port stop |
 | port `0x700` | writes | external bus reset latch, discarded; reads stop |
 | `0xe0000000` to `0xe7ffffff` | data loads and stores, all widths | internal backup memory, 32 KiB of bytes at even addresses, repeating every `0x10000`; odd bytes read all ones and ignore stores |
 | `0xe8000000` to `0xe9ffffff` | data loads and stores, all widths | external backup memory, a second 32 KiB with the same repeat; an odd byte address reaches the byte below it |
@@ -479,10 +480,10 @@ conditions, without device behavior; the raw records stay private.
 **Status: pending.** The local stock boot now runs through the regions and
 ports listed above, with blank backup memory, into video setup, KING memory
 writes, vertical blank interrupts, idle pad scans and the video controller
-transfers, the RAINBOW transfer enable and ADPCM playback setup. It stops next
-at a word read of port `0x007FFFF0`, which Ovadrive does not model. No drive
-command has completed up to that stop, and no absent-media response has been
-observed. Use a separate run with media absent. Record the exact
+transfers, the RAINBOW transfer enable and ADPCM playback setup. It then sends
+the closed, empty drive a command that needs a disc, takes the check condition
+reply through to bus free and sends request sense. It stops next at a write of
+KING register `0x02`, before reading the sense data. Use a separate run with media absent. Record the exact
 initial CD/device state, including the drive's tray state and the controller's
 media-presence/status state. Before running, agree on a finite attempt ceiling
 and predeclare a revision-specific guest observation of the absent-media

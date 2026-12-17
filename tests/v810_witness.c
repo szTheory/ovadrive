@@ -3218,6 +3218,30 @@ static bool sound_start(uint32_t mode, uint32_t end, uint32_t middle,
            sound_register(0x50U, control);
 }
 
+static void test_unused_port(void)
+{
+    static const uint32_t refused[] = {0x007fffecU, 0x007ffff4U, 0x003ffff0U};
+    bool passed;
+
+    begin(0xec41U, 0U); /* IN.W 0[r1], r2 */
+    machine->gpr[1] = 0x007ffff0U;
+    machine->gpr[2] = 0x5a5a5a5aU;
+    passed = pcfx_machine_step(machine) == PCFX_STEP_OK &&
+             machine->gpr[2] == 0U;
+    for (size_t index = 0U; index < 3U; ++index) {
+        begin(0xec41U, 0U);
+        machine->gpr[1] = refused[index];
+        passed = passed && pcfx_machine_step(machine) == PCFX_STEP_STOPPED &&
+                 machine->stop.cause == PCFX_FAULT_UNMAPPED_IO;
+    }
+    begin(0xfc41U, 0U); /* OUT.W r2, 0[r1] */
+    machine->gpr[1] = 0x007ffff0U;
+    passed = passed && pcfx_machine_step(machine) == PCFX_STEP_STOPPED &&
+             machine->stop.cause == PCFX_FAULT_UNMAPPED_IO;
+    report_test("the one unused port word reads zero; its neighbours and "
+                "writes stop", passed);
+}
+
 static void test_adpcm(void)
 {
     static struct pcfx_machine other;
@@ -3862,6 +3886,7 @@ int main(int argc, char **argv)
     test_vdc_busy();
     test_raster_interrupt();
     test_adpcm();
+    test_unused_port();
     test_vertical_blank();
     test_idle_pad_ports();
     test_pad_scan();
