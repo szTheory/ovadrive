@@ -41,6 +41,11 @@ reset, the guest stops with `zero-divide`; a real V810 writes three words from
 address 0 before halting, which Ovadrive does not. The divide is charged its
 usual clocks and entry adds none; neither timing is established on hardware.
 
+The gate also runs 60 instruction cases borrowed from
+[sp00nznet/vbrecomp](https://github.com/sp00nznet/vbrecomp) under the MIT
+licence, with the notice and changes in `tests/vbrecomp_cases.h`. They come from
+a Virtual Boy project and are not hardware evidence.
+
 Not implemented, and stopped as unsupported:
 
 - `TRAP` is not implemented. The only deliveries are the zero-divide exception

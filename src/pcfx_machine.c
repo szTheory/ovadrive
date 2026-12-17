@@ -811,8 +811,6 @@ static uint64_t irq_next_wake(const struct pcfx_machine *machine)
     return wake;
 }
 
-/* NEC maskable interrupt entry. The current PC is the next instruction; the
- * arithmetic flags stay. Entry costs no time, as in the pinned reference. */
 /* Zero division (V810 code 0xff80). The restore PC is the divide's own address;
  * flags, level and the operands are unchanged. With EP already set the
  * exception is duplexed. Returns false when NP is set, where the processor
@@ -849,6 +847,8 @@ static bool enter_zero_divide(struct pcfx_machine *machine, uint32_t pc,
     return true;
 }
 
+/* NEC maskable interrupt entry. The current PC is the next instruction; the
+ * arithmetic flags stay. Entry costs no time, as in the pinned reference. */
 static void enter_interrupt(struct pcfx_machine *machine, unsigned level)
 {
     uint32_t code = UINT32_C(0xfe00) + (uint32_t)level * 16U;

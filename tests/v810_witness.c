@@ -4,6 +4,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include "vbrecomp_cases.h"
 
 /* Instruction controls built from literal halfwords. Expected values are
  * stated here and are never read back from the machine under test. */
@@ -443,6 +444,66 @@ static void test_divide_exception(void)
     put_halfword(UINT32_C(0xffffff80), 0U);
     put_halfword(UINT32_C(0xffffff82), 0U);
     put_halfword(UINT32_C(0xffffff84), 0U);
+}
+
+/* Cold reset, run a borrowed body from the ROM base to its end, compare. */
+static bool vbrecomp_passes(const struct vbrecomp_case *test)
+{
+    const uint32_t end = PCFX_ROM_BASE + 2U * test->halfwords;
+    unsigned steps = 0U;
+    bool passed = true;
+
+    for (unsigned index = 0U; index < test->halfwords; ++index) {
+        put_halfword(PCFX_ROM_BASE + 2U * index, test->code[index]);
+    }
+    /* The callee: ADD 5, r7 then JMP [r31]. */
+    put_halfword(PCFX_ROM_BASE + 0x40U, 0x44e5U);
+    put_halfword(PCFX_ROM_BASE + 0x42U, 0x181fU);
+    if (!pcfx_machine_reset(machine, rom, PCFX_ROM_SIZE)) {
+        abort();
+    }
+    machine->pc = PCFX_ROM_BASE;
+    set_flags(0U);
+    for (unsigned index = 0U; index < test->setup_count; ++index) {
+        machine->gpr[test->setup[index].reg] = test->setup[index].value;
+    }
+    while (passed && machine->pc != end && steps++ < 64U) {
+        passed = pcfx_machine_step(machine) == PCFX_STEP_OK;
+    }
+    passed = passed && machine->pc == end;
+    for (unsigned index = 0U; index < test->expect_count; ++index) {
+        passed = passed && machine->gpr[test->expect[index].reg] ==
+                               test->expect[index].value;
+    }
+    passed = passed &&
+             (test->flags < 0 || get_flags() == (unsigned)test->flags);
+    for (unsigned index = 0U; index < 0x22U; ++index) {
+        put_halfword(PCFX_ROM_BASE + 2U * index, 0U);
+    }
+    return passed;
+}
+
+static void test_vbrecomp_cases(void)
+{
+    struct vbrecomp_case wrong = vbrecomp_cases[0];
+
+    _Static_assert(sizeof(vbrecomp_cases) / sizeof(vbrecomp_cases[0]) ==
+                       VBRECOMP_CASE_COUNT,
+                   "the borrowed table is complete");
+    for (size_t index = 0U; index < VBRECOMP_CASE_COUNT; ++index) {
+        char name[96];
+
+        snprintf(name, sizeof(name), "vbrecomp %s",
+                 vbrecomp_cases[index].name);
+        report_test(name, vbrecomp_passes(&vbrecomp_cases[index]));
+    }
+    wrong.flags ^= (int)FLAG_Z;
+    report_test("a borrowed case with one flag flipped is rejected",
+                !vbrecomp_passes(&wrong));
+    wrong = vbrecomp_cases[0];
+    wrong.expect[0].value ^= 1U;
+    report_test("a borrowed case with one register changed is rejected",
+                !vbrecomp_passes(&wrong));
 }
 
 static void test_excluded_opcodes(void)
@@ -4074,6 +4135,7 @@ int main(int argc, char **argv)
     test_conditions();
     test_zero_divide();
     test_divide_exception();
+    test_vbrecomp_cases();
     test_excluded_opcodes();
     test_system_registers();
     test_loads();
