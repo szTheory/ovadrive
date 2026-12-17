@@ -31,3 +31,47 @@ if [ -n "$blocked" ]; then
     printf '%s\n' 'Public Git contains a reserved private path (.planning, .local or .gsd).' >&2
     exit 1
 fi
+
+# A frame, a recording or a raw capture is firmware-derived output. It belongs
+# under the ignored private tree, never in public Git. The only exception is one
+# exact authored fixture path; a directory or suffix prefix would let a capture
+# hide behind it. The history branch reads added paths only, so its cost stays
+# proportional to the commits that touched these suffixes rather than every blob.
+authored='tests/fixtures/authored-control.ppm'
+set -- \
+    ':(top,icase)*.png' ':(top,icase)*.jpg' ':(top,icase)*.jpeg' \
+    ':(top,icase)*.gif' ':(top,icase)*.webp' ':(top,icase)*.bmp' \
+    ':(top,icase)*.tif' ':(top,icase)*.tiff' ':(top,icase)*.ico' \
+    ':(top,icase)*.ppm' ':(top,icase)*.pgm' ':(top,icase)*.pnm' \
+    ':(top,icase)*.mkv' ':(top,icase)*.webm' ':(top,icase)*.mp4' \
+    ':(top,icase)*.avi' ':(top,icase)*.mov' ':(top,icase)*.m4v' \
+    ':(top,icase)*.raw' ':(top,icase)*.pcm' ':(top,icase)*.wav' \
+    ':(top,icase)*.flac'
+if [ "$mode" = --index ]; then
+    captures=$(git ls-files -- "$@" ":(top,exclude)$authored")
+else
+    captures=$(git log --full-history --diff-filter=A --name-only \
+        --pretty=format: "$revision" -- "$@" ":(top,exclude)$authored")
+fi
+
+if [ -n "$captures" ]; then
+    printf '%s\n' 'Public Git contains a capture image, video or raw file outside authored fixtures.' >&2
+    exit 1
+fi
+
+# Inline captures on the index only: the image data-URI prefix at any length,
+# or the base64 preamble followed by at least 128 base64 characters. A bare
+# long base64 run with no preamble and a hex digest pass by design, so authored
+# text and hashes are not false positives. History content and binary blobs are
+# not scanned. The literals are split so this script's own source never matches.
+if [ "$mode" = --index ]; then
+    uri='data:'
+    base64_preamble=';base''64,'
+    content_pattern="${uri}image/|${base64_preamble}[A-Za-z0-9+/=]{128,}"
+    inline=$(git grep --cached -I -l -E -e "$content_pattern" -- \
+        ":(top,exclude)$authored" || true)
+    if [ -n "$inline" ]; then
+        printf '%s\n' 'Public Git contains an inline data-URI image or a long base64 blob.' >&2
+        exit 1
+    fi
+fi
