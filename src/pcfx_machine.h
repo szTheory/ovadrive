@@ -99,10 +99,6 @@ struct pcfx_machine {
     /* Built-in port latches, used only while io_context is NULL. */
     uint8_t king_select;
     uint8_t vdc_select[2];
-    /* KING DMA address (18 bits) and size (even, 18 bits), kept for reads.
-     * No transfer is modeled. */
-    uint32_t king_dma_address;
-    uint32_t king_dma_size;
     /* Video encoder register select, returned by the status read. */
     uint8_t video_select;
     struct pcfx_video_raster video_raster;

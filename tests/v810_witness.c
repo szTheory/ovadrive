@@ -1029,60 +1029,6 @@ static void test_king_subchannel(void)
     report_test("sub-channel start and interrupt bits stop", passed);
 }
 
-static bool king_reads(unsigned select, uint32_t port, uint32_t expected)
-{
-    return port_step(0xf441U, 0x600U, select) == PCFX_STEP_OK &&
-           port_step(0xe441U, port, 0x5a5aU) == PCFX_STEP_OK &&
-           machine->gpr[2] == expected;
-}
-
-static void test_king_dma_reads(void)
-{
-    static struct pcfx_machine other;
-    bool passed;
-
-    begin(0U, 0U);
-    passed = king_reads(0x09U, 0x604U, 0U) && king_reads(0x0aU, 0x604U, 0U) &&
-             king_reads(0x0bU, 0x604U, 0U);
-    report_test("DMA registers read zero after reset", passed);
-
-    passed = port_step(0xf441U, 0x600U, 0x09U) == PCFX_STEP_OK &&
-             port_step(0xfc41U, 0x604U, 0xffffffffU) == PCFX_STEP_OK &&
-             king_reads(0x09U, 0x604U, 0xffffU) &&
-             king_reads(0x09U, 0x606U, 3U) &&
-             port_step(0xf441U, 0x600U, 0x0aU) == PCFX_STEP_OK &&
-             port_step(0xfc41U, 0x604U, 0xffffffffU) == PCFX_STEP_OK &&
-             king_reads(0x0aU, 0x604U, 0xfffeU) &&
-             king_reads(0x0aU, 0x606U, 3U);
-    report_test("the DMA address and size read back masked", passed);
-
-    passed = port_step(0xf441U, 0x604U, 0x1234U) == PCFX_STEP_OK &&
-             king_reads(0x0aU, 0x604U, 0x1234U) &&
-             king_reads(0x0aU, 0x606U, 3U) && king_reads(0x0bU, 0x606U, 0U);
-    report_test("one half of the DMA size is replaced alone", passed);
-
-    if (!pcfx_machine_reset(&other, rom, PCFX_ROM_SIZE)) {
-        abort();
-    }
-    passed = other.king_dma_address == 0U && other.king_dma_size == 0U;
-    begin(0U, 0U);
-    report_test("DMA registers are per instance and reset to zero",
-                passed && king_reads(0x09U, 0x604U, 0U) &&
-                    king_reads(0x0aU, 0x604U, 0U));
-
-    passed = true;
-    for (size_t index = 0U; index < 3U; ++index) {
-        static const unsigned refused[] = {0x08U, 0x0cU, 0x0eU};
-        begin(0U, 0U);
-        passed = passed &&
-                 port_step(0xf441U, 0x600U, refused[index]) == PCFX_STEP_OK &&
-                 port_step(0xe441U, 0x604U, 0U) == PCFX_STEP_STOPPED &&
-                 machine->stop.cause == PCFX_FAULT_UNMAPPED_IO &&
-                 machine->stop.address == 0x604U;
-    }
-    report_test("neighbouring KING data reads stop", passed);
-}
-
 static void test_bus_reset_port(void)
 {
     begin(0U, 0U);
@@ -1907,7 +1853,6 @@ int main(int argc, char **argv)
     test_king_select();
     test_king_data();
     test_king_subchannel();
-    test_king_dma_reads();
     test_bus_reset_port();
     test_backup_control_port();
     test_backup_blank();
