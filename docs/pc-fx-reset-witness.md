@@ -472,7 +472,7 @@ fixture, with a wrong-target control.
 
 ## Local firmware checkpoints
 
-The no-media checkpoint is **pending**. The source-only gate does not read firmware,
+The no-media checkpoint is **pending**; see [No-disc reset](#no-disc-reset). The source-only gate does not read firmware,
 mount media, launch a frontend, or claim that retail software boots. Local runs use
 the exact lawful input under the maintainer's approval recorded in AGENTS.md. Keep firmware identity, raw output, and captures in private local or
 external storage; do not put private paths, firmware bytes, or captures in the
@@ -491,14 +491,17 @@ conditions, without device behavior; the raw records stay private.
 
 ### No-disc reset
 
-**Status: reached on Ovadrive (2026-12-17).** With blank backup memory and a
+**Status: pending (2026-12-17).** An intermediate point is reached: with blank backup memory and a
 closed, empty drive, the stock boot sends a command that needs a disc, takes the
 check condition reply, asks for sense and reads all of it in transfer mode. It
 then stops at its next drive action, a write of KING register `0x01`. Two cold
 boots matched an expectation written beforehand. A build whose no-disc status is
 changed to good does not match: the boot repeats the disc command and never asks
-for sense. The expected program counter and attempt counts come from Ovadrive's
-own run, not from a reference comparison, and this is not hardware evidence.
+for sense. It does end at the same program counter and register write, after a
+different number of attempts, and that write is one Ovadrive refuses. So no
+follow-up state that depends on the reply has been shown yet. The expected
+program counter and attempt counts come from Ovadrive's own run, not from a
+reference comparison, and this is not hardware evidence.
 
 For a new qualification, use a separate run with media absent. Record the exact
 initial CD/device state, including the drive's tray state and the controller's
@@ -516,14 +519,14 @@ Record:
 | Ovadrive revision and reset/device map | private record; cold reset and the device map above |
 | Attempt ceiling, fixed before execution | 200,000,000 |
 | Absent-media event: guest PC and expected access/state | check condition and sense consumed, then KING register `0x01` write at `0xFFF05D82` |
-| Predicate reached | yes, twice; altered status does not match |
-| Outcome: reached, first stop, or exhausted | reached |
+| Predicate reached | intermediate only, twice; altered status repeats the command but ends at the same write |
+| Outcome: reached, first stop, or exhausted | first stop |
 | Guest PC, relevant guest address, attempts, device state | `0xFFF05D82`, port `0x604`, attempt 87,276,173 |
 | Private evidence record | ignored local evidence and private planning |
 
-The witness does not implement firmware-specific initialization, the CD
-controller, media responses, interrupt sources other than the timer, vertical
-blank, video controller transfers and pad scan,
+The witness does not implement firmware-specific initialization, any disc or
+drive command beyond the [empty CD drive](#empty-cd-drive), interrupt sources
+other than those listed under [timer and interrupts](#timer-and-interrupts),
 cycle-accurate timing, audio, or video output. Identify
 any behavior needed for either predicate that falls outside this scope before
 claiming the checkpoint result. The authored witness results are not evidence
