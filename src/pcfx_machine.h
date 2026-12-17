@@ -71,6 +71,27 @@ typedef bool (*pcfx_io_write16_fn)(void *context,
                                    uint32_t address,
                                    uint16_t value);
 
+/* One ADPCM channel: its registers, the KING memory address being played, the
+ * end and midpoint flags and the sample inside the current halfword. */
+struct pcfx_adpcm_channel {
+    uint32_t start; /* In units of 256 halfwords. */
+    uint32_t end;
+    uint32_t middle; /* In units of 64 halfwords. */
+    uint32_t play;
+    uint16_t mode;
+    uint8_t status;
+    uint8_t sample;
+};
+
+/* ADPCM playback. All zero is cold reset: both channels off, tick 0 next. */
+struct pcfx_adpcm {
+    uint64_t tick; /* The next half line tick. */
+    uint8_t control; /* Channel enables and the rate. */
+    uint8_t wait; /* Ticks before the next sample. */
+    bool pending; /* The interrupt request. */
+    struct pcfx_adpcm_channel channel[2];
+};
+
 /* Where the video encoder's raster is. All zero is cold reset: line 0 of an
  * even field, starting at clock 0, in picture mode 0. */
 struct pcfx_video_raster {
@@ -195,6 +216,7 @@ struct pcfx_machine {
     bool halted;
     /* Built-in port latches, used only while io_context is NULL. */
     uint8_t king_select;
+    struct pcfx_adpcm adpcm;
     uint8_t vdc_select[2];
     struct pcfx_vdc vdc[2];
     struct pcfx_pad_scan pad_scan[2];
