@@ -491,13 +491,16 @@ conditions, without device behavior; the raw records stay private.
 
 ### No-disc reset
 
-**Status: pending.** The local stock boot now runs through the regions and
-ports listed above, with blank backup memory, into video setup, KING memory
-writes, vertical blank interrupts, idle pad scans and the video controller
-transfers, the RAINBOW transfer enable and ADPCM playback setup. It then sends
-the closed, empty drive a command that needs a disc, takes the check condition
-reply through to bus free and sends request sense. It stops next at a write of
-KING register `0x02`, before reading the sense data. Use a separate run with media absent. Record the exact
+**Status: reached on Ovadrive (2026-12-17).** With blank backup memory and a
+closed, empty drive, the stock boot sends a command that needs a disc, takes the
+check condition reply, asks for sense and reads all of it in transfer mode. It
+then stops at its next drive action, a write of KING register `0x01`. Two cold
+boots matched an expectation written beforehand. A build whose no-disc status is
+changed to good does not match: the boot repeats the disc command and never asks
+for sense. The expected program counter and attempt counts come from Ovadrive's
+own run, not from a reference comparison, and this is not hardware evidence.
+
+For a new qualification, use a separate run with media absent. Record the exact
 initial CD/device state, including the drive's tray state and the controller's
 media-presence/status state. Before running, agree on a finite attempt ceiling
 and predeclare a revision-specific guest observation of the absent-media
@@ -508,15 +511,15 @@ Record:
 
 | Field | Value |
 | --- | --- |
-| Firmware revision and private digest record | Pending local input |
-| Media state and initial CD/device state | Pending explicit no-media setup |
-| Ovadrive revision and reset/device map | Pending run record |
-| Attempt ceiling, fixed before execution | Pending agreement |
-| Absent-media event: guest PC and expected access/state | Pending source-based predicate |
-| Predicate reached | Pending |
-| Outcome: reached, first stop, or exhausted | Pending |
-| Guest PC, relevant guest address, attempts, device state | Pending |
-| Private evidence record | Pending private destination |
+| Firmware revision and private digest record | version 1.00, digest pinned in the runner |
+| Media state and initial CD/device state | no disc, tray closed, bus free, drive registers 0, no sense |
+| Ovadrive revision and reset/device map | private record; cold reset and the device map above |
+| Attempt ceiling, fixed before execution | 200,000,000 |
+| Absent-media event: guest PC and expected access/state | check condition and sense consumed, then KING register `0x01` write at `0xFFF05D82` |
+| Predicate reached | yes, twice; altered status does not match |
+| Outcome: reached, first stop, or exhausted | reached |
+| Guest PC, relevant guest address, attempts, device state | `0xFFF05D82`, port `0x604`, attempt 87,276,173 |
+| Private evidence record | ignored local evidence and private planning |
 
 The witness does not implement firmware-specific initialization, the CD
 controller, media responses, interrupt sources other than the timer, vertical
