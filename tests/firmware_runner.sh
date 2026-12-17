@@ -6,6 +6,7 @@ authored=$2
 scratch=$3
 jump=$4
 sysreg=$5
+window=$6
 fixture="$scratch/authored image"
 wrong="$scratch/modified image"
 short="$scratch/short image"
@@ -13,6 +14,7 @@ oversized="$scratch/oversized image"
 pipe="$scratch/non-regular image"
 jump_fixture="$scratch/register jump image"
 sysreg_fixture="$scratch/system register image"
+window_fixture="$scratch/ignored window image"
 
 # Reset starts with MOVEA 0, r0, r3 and JR -0xf4. The handler executes
 # MOVEA 0x1234, r0, r1 and ST.W r1, 0x40[r0].
@@ -48,6 +50,15 @@ printf '\140\240\000\000\377\253\014\377' |
     dd of="$sysreg_fixture" bs=1 seek=1048560 conv=notrunc 2>/dev/null
 printf '\040\240\065\022\040\160\100\164\100\334\100\000' |
     dd of="$sysreg_fixture" bs=1 seek=1048320 conv=notrunc 2>/dev/null
+
+# Reset is the same MOVEA and JR pair again. The handler builds 0xf8000000 in
+# r2 (MOVHI), writes 0x1234 with ST.H to 6[r2], which the reference ignores,
+# and then with ST.W to 0x40.
+dd if=/dev/zero of="$window_fixture" bs=1048576 count=1 2>/dev/null
+printf '\140\240\000\000\377\253\014\377' |
+    dd of="$window_fixture" bs=1 seek=1048560 conv=notrunc 2>/dev/null
+printf '\100\274\000\370\040\240\064\022\042\324\006\000\040\334\100\000' |
+    dd of="$window_fixture" bs=1 seek=1048320 conv=notrunc 2>/dev/null
 
 check() {
     want_status=$1
@@ -112,5 +123,10 @@ check 0 'outcome=reached pc=0xffffff0c stepped-pc=0xffffff08 ram-address=0x00000
     "$sysreg" --run "$sysreg_fixture" 6 5000 0xffffff0c 0x40 0x1234
 check 2 'outcome=wrong-result pc=0xffffff0c stepped-pc=0xffffff08 ram-address=0x00000040 word=0x00001234 attempts=6' \
     "$sysreg" --run "$sysreg_fixture" 6 5000 0xffffff0c 0x40 0x1235
+
+check 0 'outcome=reached pc=0xffffff10 stepped-pc=0xffffff0c ram-address=0x00000040 word=0x00001234 attempts=6' \
+    "$window" --run "$window_fixture" 6 5000 0xffffff10 0x40 0x1234
+check 2 'outcome=wrong-result pc=0xffffff10 stepped-pc=0xffffff0c ram-address=0x00000040 word=0x00001234 attempts=6' \
+    "$window" --run "$window_fixture" 6 5000 0xffffff10 0x40 0x1235
 
 printf '%s\n' '# firmware admission and bounded cold-reset replay passed'

@@ -51,6 +51,7 @@ fi
 fixture_identity='-DOVADRIVE_TEST_FIRMWARE_SHA256="5e81aef53485ab4bf82a66b4946445e57e00a86a77ca5c5024ac26d38b4b0110"'
 jump_identity='-DOVADRIVE_TEST_FIRMWARE_SHA256="b633c60413eff5b331bd15aaaea8a6290122154ff78241935ecafb51888099fe"'
 sysreg_identity='-DOVADRIVE_TEST_FIRMWARE_SHA256="a6f2ba627cf12473fab9c62e821ac3c715d91cadc26f928c3683603017cf996d"'
+window_identity='-DOVADRIVE_TEST_FIRMWARE_SHA256="4ba07e288b7e0abb704b0aba43ff9c839dea7dfa27be614af81ab8ac5e3491cf"'
 "$cc_command" -std=c11 -Wall -Wextra -Wpedantic -Werror \
     -Isrc src/pcfx_machine.c tools/firmware-runner.c -o "$scratch/firmware-runner"
 "$cc_command" -std=c11 -Wall -Wextra -Wpedantic -Werror "$fixture_identity" \
@@ -59,9 +60,12 @@ sysreg_identity='-DOVADRIVE_TEST_FIRMWARE_SHA256="a6f2ba627cf12473fab9c62e821ac3
     -Isrc src/pcfx_machine.c tools/firmware-runner.c -o "$scratch/jump-runner"
 "$cc_command" -std=c11 -Wall -Wextra -Wpedantic -Werror "$sysreg_identity" \
     -Isrc src/pcfx_machine.c tools/firmware-runner.c -o "$scratch/sysreg-runner"
+"$cc_command" -std=c11 -Wall -Wextra -Wpedantic -Werror "$window_identity" \
+    -Isrc src/pcfx_machine.c tools/firmware-runner.c -o "$scratch/window-runner"
 mkdir "$scratch/firmware-controls" "$scratch/firmware-controls-sanitized"
 sh tests/firmware_runner.sh "$scratch/firmware-runner" "$scratch/authored-runner" \
-    "$scratch/firmware-controls" "$scratch/jump-runner" "$scratch/sysreg-runner"
+    "$scratch/firmware-controls" "$scratch/jump-runner" "$scratch/sysreg-runner" \
+    "$scratch/window-runner"
 
 if ! "$clang_command" --analyze -std=c11 -Wall -Wextra -Wpedantic -Werror \
     -Xanalyzer -analyzer-output=plist -Isrc src/pcfx_machine.c \
@@ -173,8 +177,13 @@ fi
     -fsanitize=address,undefined -fno-sanitize-recover=all \
     -fno-omit-frame-pointer -Isrc src/pcfx_machine.c tools/firmware-runner.c \
     -o "$scratch/sysreg-runner-sanitized"
+"$clang_command" -std=c11 -Wall -Wextra -Wpedantic -Werror "$window_identity" \
+    -fsanitize=address,undefined -fno-sanitize-recover=all \
+    -fno-omit-frame-pointer -Isrc src/pcfx_machine.c tools/firmware-runner.c \
+    -o "$scratch/window-runner-sanitized"
 ASAN_OPTIONS=detect_leaks=0:halt_on_error=1 UBSAN_OPTIONS=halt_on_error=1 \
     sh tests/firmware_runner.sh "$scratch/firmware-runner" \
     "$scratch/authored-runner-sanitized" "$scratch/firmware-controls-sanitized" \
-    "$scratch/jump-runner-sanitized" "$scratch/sysreg-runner-sanitized"
+    "$scratch/jump-runner-sanitized" "$scratch/sysreg-runner-sanitized" \
+    "$scratch/window-runner-sanitized"
 printf '%s\n' '# clang-static-analysis=passed asan-ubsan=passed'

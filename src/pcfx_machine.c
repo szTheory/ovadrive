@@ -4,6 +4,9 @@
 #include <string.h>
 
 #define PCFX_RAM_BASE UINT32_C(0x00000000)
+/* The pinned reference ignores data stores in this window. */
+#define PCFX_IGNORED_BASE UINT32_C(0xf8000000)
+#define PCFX_IGNORED_SIZE UINT32_C(0x07f00000)
 #define PCFX_DIAG_ROM_ENTRY UINT32_C(0xfffffff0)
 #define PCFX_DIAG_ROM_CODE UINT32_C(0xfff01000)
 #define PCFX_DIAG_MARKER_ADDRESS UINT32_C(0x00008000)
@@ -791,7 +794,8 @@ enum pcfx_step_result pcfx_machine_step(struct pcfx_machine *machine)
         uint32_t address = (read_register(machine, reg1) +
                             sign_extend_16(second)) &
                            ~(width - 1U);
-        if (!write_ram(machine, address, width,
+        if (!span_fits(address, width, PCFX_IGNORED_BASE, PCFX_IGNORED_SIZE) &&
+            !write_ram(machine, address, width,
                        read_register(machine, reg2))) {
             return stop_at(machine, PCFX_FAULT_UNMAPPED_STORE,
                            instruction_pc, true, address);

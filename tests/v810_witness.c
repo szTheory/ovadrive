@@ -671,6 +671,58 @@ static bool stops_at_address(enum pcfx_fault_cause cause,
            machine->stop.address == address;
 }
 
+/* 0xf8000000 to 0xffefffff takes data stores and keeps nothing. */
+static void test_ignored_window(void)
+{
+    static const struct {
+        uint16_t first;
+        uint32_t address;
+    } ignored[] = {
+        {0xd041U, 0xf8000000U}, {0xd441U, 0xf8000000U},
+        {0xdc41U, 0xf8000000U}, {0xd041U, 0xffefffffU},
+        {0xd441U, 0xffeffffeU}, {0xdc41U, 0xffeffffcU}
+    };
+    static const struct {
+        uint16_t first;
+        uint16_t opcode;
+        uint32_t address;
+    } stopped[] = {
+        {0xd041U, 0x34U, 0xf7ffffffU}, {0xd441U, 0x35U, 0xf7fffffeU},
+        {0xdc41U, 0x37U, 0xf7fffffcU}, {0xd041U, 0x34U, 0xfff00000U},
+        {0xd441U, 0x35U, 0xfff00000U}, {0xdc41U, 0x37U, 0xfff00000U}
+    };
+    bool passed = true;
+
+    for (size_t index = 0U; index < 6U; ++index) {
+        uint32_t registers[32];
+        begin(ignored[index].first, 0U);
+        fill_ram_pattern();
+        machine->gpr[1] = ignored[index].address;
+        machine->gpr[2] = 0x12345678U;
+        set_flags(FLAGS_ALL);
+        memcpy(registers, machine->gpr, sizeof(registers));
+        passed = passed && pcfx_machine_step(machine) == PCFX_STEP_OK &&
+                 machine->pc == PCFX_RESET_PC + 4U &&
+                 get_flags() == FLAGS_ALL &&
+                 memcmp(registers, machine->gpr, sizeof(registers)) == 0 &&
+                 ram_word(0U) == 0U && ram_word(0x100U) == 0x9234ff80U;
+    }
+    report_test("stores of each width to the ignored window keep nothing",
+                passed);
+
+    passed = true;
+    for (size_t index = 0U; index < 6U; ++index) {
+        begin(stopped[index].first, 0U);
+        machine->gpr[1] = stopped[index].address;
+        machine->gpr[2] = 0x12345678U;
+        passed = passed && stops_at_address(PCFX_FAULT_UNMAPPED_STORE,
+                                            stopped[index].opcode,
+                                            stopped[index].address);
+    }
+    report_test("stores below the ignored window and to ROM still stop",
+                passed);
+}
+
 static void test_access_stops(void)
 {
     static const uint16_t port_words[6] = {
@@ -871,6 +923,7 @@ int main(int argc, char **argv)
     test_stores();
     test_ports();
     test_access_stops();
+    test_ignored_window();
     test_jal_and_reti();
     test_halfword_sweep();
     if (!quiet) {

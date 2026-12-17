@@ -45,7 +45,9 @@ Not implemented, and stopped as unsupported:
 
 A guest stop records the first cause and changes no PC, register, flag or RAM:
 `unaligned-fetch`, `unmapped-fetch`, `unsupported-opcode`, `unmapped-load`,
-`unmapped-store` (including any write to ROM), `unmapped-io` (no port callback,
+`unmapped-store` (including any write to ROM; the ignored window listed under
+[reference-behavior regions and ports](#reference-behavior-regions-and-ports)
+takes data stores), `unmapped-io` (no port callback,
 or one that refuses) and `zero-divide`. Causes raised after the instruction
 was fetched also record its opcode number. One effect can remain: if a device
 refuses the second half of `OUT.W`, the first halfword write stays in the
@@ -53,11 +55,20 @@ device.
 
 This behavior was checked against a pinned emulator, not against hardware.
 
+## Reference-behavior regions and ports
+
+Each row follows one pinned emulator, not hardware. Anything not listed still
+stops the guest.
+
+| Region or port | Access | Modeled behavior |
+| --- | --- | --- |
+| `0xf8000000` to `0xffefffff` | data stores, all widths | ignored |
+
 ## Witness scope
 
-The machine implements two bus windows: 2 MiB RAM at `0x00000000` through
-`0x001fffff`, and a borrowed, immutable 1 MiB ROM span at `0xfff00000` through
-`0xffffffff`. ROM admission requires a non-null pointer and exactly 1 MiB;
+The machine backs two bus windows with memory: 2 MiB RAM at `0x00000000`
+through `0x001fffff`, and a borrowed, immutable 1 MiB ROM span at `0xfff00000`
+through `0xffffffff`. Further regions are listed below. ROM admission requires a non-null pointer and exactly 1 MiB;
 rejected admission leaves an active instance intact. Reset clears RAM, sets
 the PC to `0xfffffff0`, initializes all general registers to zero, and keeps
 r0 hardwired to zero. System registers take their documented reset values and
