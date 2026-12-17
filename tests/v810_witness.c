@@ -1851,7 +1851,9 @@ static void test_vdc_data(void)
             /* 00 02 05-11: address, VRAM data, control, scroll, timing and
              * DMA address. */
             bool latch = select == 0U || select == 2U || (select >= 5U && select <= 0x11U);
-            uint32_t enabling = select == 0x0fU ? 0x13U : 0U;
+            uint32_t enabling = select == 0x05U ? 0x0fU
+                                : select == 0x0fU ? 0x13U
+                                                  : 0U;
             begin(0U, 0U);
             passed = stores(0xf441U, select_port, select) && passed;
             if (latch) {
@@ -1906,7 +1908,7 @@ static void test_vdc_data(void)
 static void test_vdc_status(void)
 {
     static const uint16_t reads[2] = {0xe041U, 0xe441U};
-    static const uint16_t enables[2][2] = {{0x0fU, 0x01U}, {0x0fU, 0x02U}};
+    static const uint16_t enables[2][2] = {{0x05U, 0x08U}, {0x0fU, 0x01U}};
     bool passed = true;
     bool refused = true;
 
