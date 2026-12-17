@@ -479,10 +479,10 @@ conditions, without device behavior; the raw records stay private.
 **Status: pending.** The local stock boot now runs through the regions and
 ports listed above, with blank backup memory, into video setup, KING memory
 writes, vertical blank interrupts, idle pad scans and the video controller
-transfers and the RAINBOW transfer enable. It no longer stops: it reaches the
-runner's limit of 10,000,000 attempts in a loop that waits for an interrupt
-handler it has already run many times. No drive command has completed within
-that limit, and no absent-media response has been observed. Use a separate run with media absent. Record the exact
+transfers, the RAINBOW transfer enable and ADPCM playback setup. It stops next
+at a word read of port `0x007FFFF0`, which Ovadrive does not model. No drive
+command has completed up to that stop, and no absent-media response has been
+observed. Use a separate run with media absent. Record the exact
 initial CD/device state, including the drive's tray state and the controller's
 media-presence/status state. Before running, agree on a finite attempt ceiling
 and predeclare a revision-specific guest observation of the absent-media
