@@ -290,16 +290,39 @@ static uint32_t access_width(unsigned opcode)
     return size == 0U ? 1U : size == 1U ? 2U : 4U;
 }
 
-uint16_t pcfx_video_status(uint64_t clock, uint16_t video_mode)
+/* Steps the raster line by line to the clock under the current mode. Mode bit
+ * 0 sets the frame length at each step; bit 1 is sampled when the line wraps,
+ * and the field alternates only between two interlaced frames. */
+static void advance_video(struct pcfx_video_raster *raster, uint64_t clock)
 {
-    uint64_t frame_lines =
-        PCFX_FRAME_LINES - (uint32_t)(video_mode & UINT16_C(1));
-    uint64_t frame_clocks = frame_lines * PCFX_LINE_CLOCKS;
-    uint64_t line = (clock % frame_clocks) / PCFX_LINE_CLOCKS;
-    uint64_t tick = clock % PCFX_LINE_CLOCKS;
-    uint16_t status = (uint16_t)(line << 5);
-    if ((video_mode & UINT16_C(2)) != 0U &&
-        ((clock / frame_clocks) & 1U) != 0U) {
+    while (clock >= raster->line_start + PCFX_LINE_CLOCKS) {
+        uint32_t frame_lines =
+            PCFX_FRAME_LINES - (uint32_t)(raster->mode & 1U);
+        raster->line_start += PCFX_LINE_CLOCKS;
+        raster->line = (uint16_t)((raster->line + 1U) % frame_lines);
+        if (raster->line == 0U) {
+            bool was_interlaced = raster->interlaced;
+            raster->interlaced = (raster->mode & 2U) != 0U;
+            if (!raster->interlaced) {
+                raster->field_is_odd = false;
+            } else if (was_interlaced) {
+                raster->field_is_odd = !raster->field_is_odd;
+            }
+        }
+    }
+}
+
+uint16_t pcfx_video_status(struct pcfx_video_raster *raster, uint64_t clock)
+{
+    uint32_t line;
+    uint64_t tick;
+    uint16_t status;
+
+    advance_video(raster, clock);
+    line = raster->line;
+    tick = clock - raster->line_start;
+    status = (uint16_t)(line << 5);
+    if (raster->field_is_odd) {
         status |= UINT16_C(0x4000);
     }
     if (line >= PCFX_ACTIVE_FIRST_LINE && line <= PCFX_ACTIVE_LAST_LINE &&
@@ -311,10 +334,10 @@ uint16_t pcfx_video_status(uint64_t clock, uint16_t video_mode)
 
 /* Ports read while no device callbacks are attached. Video controller status
  * bits need an interrupt enable, a transfer or a VRAM access, and all of those
- * stop the guest, so the status is zero. No write to the video mode is
- * modeled, so the encoder status uses mode 0; its low bits are the selected
- * encoder register. */
-static bool read_builtin_port(const struct pcfx_machine *machine,
+ * stop the guest, so the status is zero. The encoder status carries the
+ * selected register in its low bits; forming it moves the raster up to the
+ * current clock. */
+static bool read_builtin_port(struct pcfx_machine *machine,
                               uint32_t address,
                               uint32_t width,
                               uint32_t *value)
@@ -324,7 +347,8 @@ static bool read_builtin_port(const struct pcfx_machine *machine,
         if (width != 2U) {
             return false;
         }
-        *value = (uint32_t)pcfx_video_status(machine->clock, 0U) |
+        *value = (uint32_t)pcfx_video_status(&machine->video_raster,
+                                             machine->clock) |
                  machine->video_select;
         return true;
     case PCFX_PORT_VDC_A:
@@ -416,6 +440,20 @@ static bool vdc_write_is_inert(unsigned select, uint32_t value)
     }
 }
 
+/* Encoder register data. Only the picture mode changes anything the guest can
+ * observe, from the next line on; the palette, priority, chroma key and blend
+ * registers are only kept for the display. Undefined numbers are refused. */
+static bool write_video_register(struct pcfx_machine *machine, uint32_t value)
+{
+    unsigned select = machine->video_select;
+    if (select == 0U) {
+        advance_video(&machine->video_raster, machine->clock);
+        machine->video_raster.mode = (uint8_t)(value & UINT32_C(0x3));
+        return true;
+    }
+    return select != 0x03U && select <= 0x15U;
+}
+
 /* Ports served while no device callbacks are attached, following the pinned
  * reference. Each latch is named; anything else is refused. */
 static bool write_builtin_port(struct pcfx_machine *machine,
@@ -431,6 +469,8 @@ static bool write_builtin_port(struct pcfx_machine *machine,
     case PCFX_PORT_VCE_SELECT:
         machine->video_select = (uint8_t)(value & UINT32_C(0x1f));
         return true;
+    case PCFX_PORT_VCE_DATA:
+        return write_video_register(machine, value);
     case PCFX_PORT_BUS_RESET: /* Latch with no modeled reader. */
         return true;
     case PCFX_PORT_BACKUP_CONTROL:

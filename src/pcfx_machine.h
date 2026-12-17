@@ -59,6 +59,16 @@ typedef bool (*pcfx_io_write16_fn)(void *context,
                                    uint32_t address,
                                    uint16_t value);
 
+/* Where the video encoder's raster is. All zero is cold reset: line 0 of an
+ * even field, starting at clock 0, in picture mode 0. */
+struct pcfx_video_raster {
+    uint64_t line_start; /* Master clock ticks. */
+    uint16_t line;
+    uint8_t mode; /* Picture mode bits 0 (262 lines) and 1 (interlace). */
+    bool interlaced; /* Mode bit 1 as sampled at the last frame start. */
+    bool field_is_odd;
+};
+
 struct pcfx_stop {
     enum pcfx_fault_cause cause;
     uint32_t pc;
@@ -91,6 +101,7 @@ struct pcfx_machine {
     uint8_t vdc_select[2];
     /* Video encoder register select, returned by the status read. */
     uint8_t video_select;
+    struct pcfx_video_raster video_raster;
     /* Backup memory write enables: bit 0 internal, bit 1 external. */
     uint8_t backup_control;
     /* Blank at every cold reset; nothing is persisted. */
@@ -211,10 +222,11 @@ enum pcfx_step_result pcfx_machine_step(struct pcfx_machine *machine);
 /* The index is masked to five bits. A null machine reads zero. */
 uint32_t pcfx_machine_read_system_register(const struct pcfx_machine *machine,
                                            unsigned index);
-/* The video encoder status word at a clock value: the line number in bits 5
- * to 13, the odd field of an interlaced mode in bit 14 and the active display
- * in bit 15. Mode bit 0 drops one line; bit 1 selects interlace. */
-uint16_t pcfx_video_status(uint64_t clock, uint16_t video_mode);
+/* Advances the raster to a clock value, which must not be earlier than the
+ * last one given, and returns the video encoder status there: the line number
+ * in bits 5 to 13, the odd field in bit 14 and the active display in bit 15.
+ * Bits 0 to 4 are zero. */
+uint16_t pcfx_video_status(struct pcfx_video_raster *raster, uint64_t clock);
 bool pcfx_machine_read_ram_word(const struct pcfx_machine *machine,
                                 uint32_t address,
                                 uint32_t *value);

@@ -71,7 +71,8 @@ attached; with one attached, the callbacks alone decide.
 | `0xea000000` to `0xefffffff` | data loads, all widths | read all one bits; stores stop |
 | port `0xC80` | writes | backup memory write enables: bit 0 internal, bit 1 external; 0 at reset; reads of the port stop |
 | even ports `0x200` to `0x216` | writes | RAINBOW decoder settings, discarded; reads stop |
-| port `0x300` | writes, halfword reads | write: the selected encoder register, low 5 bits kept, 0 at reset; read: video encoder status from the [machine clock](#machine-clock-and-video-status), video mode 0, with the selected encoder register in bits 0 to 4; byte reads stop |
+| port `0x300` | writes, halfword reads | write: the selected encoder register, low 5 bits kept, 0 at reset; read: video encoder status from the [machine clock](#machine-clock-and-video-status), with the selected encoder register in bits 0 to 4; byte reads stop |
+| port `0x304` | writes | video encoder data for the selected register: `0x00` sets picture mode bits 0 and 1; `0x01`, `0x02` and `0x04` to `0x15` are display settings, discarded; every other register and all reads stop |
 | ports `0x400`, `0x500` | writes, byte and halfword reads | write: register select of the two video display controllers, low 5 bits kept, 0 at reset; read: status 0, since every event enable, transfer and VRAM access stops |
 | ports `0x404`, `0x504` | writes | video display controller data: discarded for registers that only keep a value (`0x00`, VRAM data `0x02`, `0x06` to `0x0E`, `0x10`, `0x11`), for `0x05` with the interrupt enables clear and for `0x0F` with interrupt enables and repeat clear; every other register and all reads stop |
 | port `0x600` | writes | KING register select, low 7 bits kept; 0 at reset |
@@ -128,10 +129,17 @@ The video encoder status follows one pinned emulator, not hardware:
 | Active span | ticks 293 to 1316 of a line, on lines 22 to 261 |
 | Bits 0 to 4 | selected encoder register, as last written to port `0x300` |
 | Bits 5 to 13 | line number |
-| Bit 14 | 1 on odd frames when video mode bit 1 (interlace) is set, else 0 |
+| Bit 14 | 1 on the odd field of interlaced output, else 0 |
 | Bit 15 | 1 in the active span |
 
-No video mode write is modeled, so the machine always uses mode 0. Ovadrive
+The picture mode is 0 at reset and is written through port `0x304` with encoder
+register `0x00`. The machine keeps the current line, the tick at which it began
+and the field, and steps them forward line by line under the old mode before a
+mode write takes effect, so a write never moves the line or tick. The frame
+length applies at each line step; a write that shortens the frame while line 262
+is current is followed by line 1. Interlace is sampled when the line wraps to 0,
+and the field changes only between two interlaced frames, so the first
+interlaced frame is even. Ovadrive
 puts clock 0 at the start of line 0 of an even field. The emulator's start
 offset is not copied, and the hardware phase at reset is unknown.
 

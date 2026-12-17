@@ -1608,7 +1608,7 @@ static void test_video_status(void)
         {356558U, 0U, 0xa0a0U},  {357923U, 0U, 0x20c0U},
         {358994U, 0U, 0x20c0U},  {358995U, 0U, 0x0000U},
         {357630U, 1U, 0x0000U},  {0U, 2U, 0x0000U},
-        {358995U, 2U, 0x4000U},  {717990U, 2U, 0x0000U}
+        {358995U, 2U, 0x0000U},  {717990U, 2U, 0x4000U}
     };
     for (size_t index = 0U; index < sizeof(words) / sizeof(words[0]);
          ++index) {
@@ -1616,8 +1616,11 @@ static void test_video_status(void)
         (void)snprintf(name, sizeof(name), "video status at clock %lu mode %u",
                        (unsigned long)words[index].clock,
                        (unsigned)words[index].mode);
-        report_test(name, pcfx_video_status(words[index].clock,
-                                            words[index].mode) ==
+        /* The mode is in place from reset. */
+        struct pcfx_video_raster raster;
+        memset(&raster, 0, sizeof(raster));
+        raster.mode = (uint8_t)words[index].mode;
+        report_test(name, pcfx_video_status(&raster, words[index].clock) ==
                               words[index].word);
     }
 }
@@ -1631,8 +1634,8 @@ static void test_video_status_port(void)
     } stops[] = {
         {0xe041U, 0x300U, 0x300U}, {0xe441U, 0x302U, 0x302U},
         {0xe441U, 0x304U, 0x304U}, {0xf041U, 0x301U, 0x301U},
-        {0xf441U, 0x302U, 0x302U},
-        {0xf441U, 0x304U, 0x304U}, {0xec41U, 0x300U, 0x302U}
+        {0xf441U, 0x302U, 0x302U}, {0xf041U, 0x305U, 0x305U},
+        {0xf441U, 0x306U, 0x306U}, {0xec41U, 0x300U, 0x302U}
     };
     static const uint64_t clocks[2] = {30323U, 357923U};
     bool passed;
@@ -1710,6 +1713,86 @@ static void test_video_select(void)
     report_test("reset selects encoder register zero", passed);
 }
 
+/* The status word an IN.H of port 0x300 returns at a clock value. */
+static bool status_at(uint64_t clock, uint16_t word)
+{
+    machine->clock = clock;
+    return port_step(0xe441U, 0x300U, 0U) == PCFX_STEP_OK &&
+           machine->gpr[2] == word;
+}
+
+/* OUT.H of a picture mode, register 0 selected at reset, at a clock value. */
+static bool mode_at(uint64_t clock, uint16_t mode)
+{
+    machine->clock = clock;
+    return port_step(0xf441U, 0x304U, mode) == PCFX_STEP_OK;
+}
+
+static void test_video_mode_write(void)
+{
+    bool passed;
+
+    begin(0U, 0U);
+    passed = mode_at(30323U, 0xfffdU) && status_at(30323U, 0x82c0U);
+    report_test("a mode write leaves the line and tick in place", passed);
+
+    begin(0U, 0U);
+    passed = mode_at(357630U, 1U) && status_at(357630U, 0x20c0U) &&
+             status_at(358995U, 0x0020U);
+    report_test("a 262 line mode applies at the next line", passed);
+
+    begin(0U, 0U);
+    passed = mode_at(0U, 2U) && status_at(358995U, 0x0000U) &&
+             status_at(717990U, 0x4000U) && mode_at(717991U, 0U) &&
+             status_at(717992U, 0x4000U) && status_at(1076985U, 0x0000U);
+    report_test("the odd field follows two interlaced frame starts", passed);
+
+    begin(0U, 0U);
+    passed = mode_at(0U, 2U) && status_at(717990U, 0x4000U);
+    begin(0U, 0U);
+    passed = passed && status_at(358995U, 0x0000U) &&
+             status_at(717990U, 0x0000U);
+    report_test("reset returns the picture mode to zero", passed);
+}
+
+static void test_video_data_registers(void)
+{
+    static const uint16_t refused[] = {0x03U, 0x16U, 0x1fU};
+    bool passed = true;
+
+    for (uint32_t select = 0x01U; select <= 0x15U; ++select) {
+        if (select == 0x03U) {
+            continue;
+        }
+        begin(0U, 0U);
+        passed = passed &&
+                 port_step(0xf441U, 0x300U, select) == PCFX_STEP_OK &&
+                 port_step(0xf441U, 0x304U, 0xffffU) == PCFX_STEP_OK &&
+                 port_step(0xf041U, 0x304U, 0xffU) == PCFX_STEP_OK &&
+                 status_at(357630U, (uint16_t)(0x20c0U | select));
+    }
+    report_test("other encoder registers change no status", passed);
+
+    passed = true;
+    for (size_t index = 0U; index < sizeof(refused) / sizeof(refused[0]);
+         ++index) {
+        begin(0U, 0U);
+        passed = passed &&
+                 port_step(0xf441U, 0x300U, refused[index]) == PCFX_STEP_OK &&
+                 port_step(0xf441U, 0x304U, 3U) == PCFX_STEP_STOPPED &&
+                 machine->stop.cause == PCFX_FAULT_UNMAPPED_IO &&
+                 machine->stop.address == 0x304U;
+    }
+    report_test("undefined encoder registers stop", passed);
+
+    begin(0xf441U, 0U);
+    attach_ports(0U);
+    machine->gpr[1] = 0x304U;
+    report_test("an attached port device owns the encoder data write",
+                pcfx_machine_step(machine) == PCFX_STEP_OK &&
+                    ports.count == 1U);
+}
+
 int main(int argc, char **argv)
 {
     if (argc == 2 && strcmp(argv[1], "--quiet") == 0) {
@@ -1760,6 +1843,8 @@ int main(int argc, char **argv)
     test_video_status();
     test_video_status_port();
     test_video_select();
+    test_video_mode_write();
+    test_video_data_registers();
     if (!quiet) {
         printf("1..%u\n", test_number);
     }
