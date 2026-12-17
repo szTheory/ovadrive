@@ -20,6 +20,10 @@
 #define PCFX_ACTIVE_FIRST_LINE UINT32_C(22)
 #define PCFX_ACTIVE_LAST_LINE UINT32_C(261)
 
+/* Longest drive command block, and the length of its sense reply. */
+#define PCFX_DRIVE_COMMAND_SIZE 12U
+#define PCFX_DRIVE_SENSE_SIZE 18U
+
 #define PCFX_DIAG_TRACK_SIZE 4096U
 #define PCFX_DIAG_SECTOR_SIZE 2048U
 #define PCFX_DIAG_FIRST_DATA_DELAY 32U
@@ -78,6 +82,31 @@ struct pcfx_stop {
 };
 
 /* Internal per-instance state. ROM bytes are borrowed and immutable. */
+enum pcfx_drive_phase {
+    PCFX_DRIVE_BUS_FREE = 0,
+    PCFX_DRIVE_COMMAND,
+    PCFX_DRIVE_DATA_IN,
+    PCFX_DRIVE_STATUS,
+    PCFX_DRIVE_MESSAGE_IN
+};
+
+/* The CD drive: tray closed, no disc. All zero after a cold reset. */
+struct pcfx_drive {
+    enum pcfx_drive_phase phase;
+    /* Lines the console drives: SEL 0x04, ACK 0x10, RST 0x80. */
+    uint8_t control;
+    /* The data lines, driven by whichever side wrote them last. */
+    uint8_t data;
+    bool req;
+    uint8_t command[PCFX_DRIVE_COMMAND_SIZE];
+    uint8_t command_length;
+    uint8_t reply[PCFX_DRIVE_SENSE_SIZE];
+    uint8_t reply_position;
+    /* Pending sense, returned and cleared by request sense. */
+    uint8_t sense_key;
+    uint8_t sense_code;
+};
+
 struct pcfx_machine {
     const uint8_t *rom;
     size_t rom_size;
@@ -99,6 +128,8 @@ struct pcfx_machine {
     /* Built-in port latches, used only while io_context is NULL. */
     uint8_t king_select;
     uint8_t vdc_select[2];
+    /* Served by the built-in KING ports. */
+    struct pcfx_drive drive;
     /* Video encoder register select, returned by the status read. */
     uint8_t video_select;
     struct pcfx_video_raster video_raster;

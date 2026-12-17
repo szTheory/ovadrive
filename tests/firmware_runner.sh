@@ -10,6 +10,7 @@ window=$6
 backup=$7
 raster=$8
 select=$9
+drive=${10}
 fixture="$scratch/authored image"
 wrong="$scratch/modified image"
 short="$scratch/short image"
@@ -21,6 +22,7 @@ window_fixture="$scratch/ignored window image"
 backup_fixture="$scratch/blank backup memory image"
 raster_fixture="$scratch/raster poll image"
 select_fixture="$scratch/encoder select image"
+drive_fixture="$scratch/empty drive image"
 
 # Reset starts with MOVEA 0, r0, r3 and JR -0xf4. The handler executes
 # MOVEA 0x1234, r0, r1 and ST.W r1, 0x40[r0].
@@ -93,6 +95,16 @@ printf '\140\240\000\000\377\253\014\377' |
     dd of="$select_fixture" bs=1 seek=1048560 conv=notrunc 2>/dev/null
 printf '\040\240\005\000\040\364\000\003\140\344\000\003\143\264\037\000\140\334\100\000' |
     dd of="$select_fixture" bs=1 seek=1048320 conv=notrunc 2>/dev/null
+
+# Reset is the same MOVEA and JR pair again. The handler selects the drive
+# (register 1 SEL set, then clear), leaves the data lines zero, sends a six byte
+# test unit ready block with ACK pulses (register 1), reads the data lines of
+# register 0 with IN.H and stores the status at 0x40.
+dd if=/dev/zero of="$drive_fixture" bs=1048576 count=1 2>/dev/null
+printf '\140\240\000\000\377\253\014\377' |
+    dd of="$drive_fixture" bs=1 seek=1048560 conv=notrunc 2>/dev/null
+printf '\100\240\001\000\140\240\004\000\200\240\020\000\100\364\000\006\140\364\004\006\000\364\004\006\000\364\000\006\000\364\004\006\100\364\000\006\200\364\004\006\000\364\004\006\200\364\004\006\000\364\004\006\200\364\004\006\000\364\004\006\200\364\004\006\000\364\004\006\200\364\004\006\000\364\004\006\200\364\004\006\000\364\004\006\000\364\000\006\240\344\004\006\240\334\100\000' |
+    dd of="$drive_fixture" bs=1 seek=1048320 conv=notrunc 2>/dev/null
 
 check() {
     want_status=$1
@@ -183,5 +195,10 @@ check 0 'outcome=reached pc=0xffffff14 stepped-pc=0xffffff10 ram-address=0x00000
     "$select" --run "$select_fixture" 7 5000 0xffffff14 0x40 5
 check 2 'outcome=wrong-result pc=0xffffff14 stepped-pc=0xffffff10 ram-address=0x00000040 word=0x00000005 attempts=7' \
     "$select" --run "$select_fixture" 7 5000 0xffffff14 0x40 0
+
+check 0 'outcome=reached pc=0xffffff60 stepped-pc=0xffffff5c ram-address=0x00000040 word=0x00000002 attempts=26' \
+    "$drive" --run "$drive_fixture" 26 5000 0xffffff60 0x40 2
+check 2 'outcome=wrong-result pc=0xffffff60 stepped-pc=0xffffff5c ram-address=0x00000040 word=0x00000002 attempts=26' \
+    "$drive" --run "$drive_fixture" 26 5000 0xffffff60 0x40 0
 
 printf '%s\n' '# firmware admission and bounded cold-reset replay passed'
