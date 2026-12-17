@@ -786,7 +786,7 @@ static void test_access_stops(void)
         0x38U, 0x39U, 0x3bU, 0x3cU, 0x3dU, 0x3fU
     };
     static const uint32_t port_addresses[6] = {
-        0x207U, 0x206U, 0x204U, 0x207U, 0x206U, 0x204U
+        0x807U, 0x806U, 0x804U, 0x807U, 0x806U, 0x804U
     };
     bool missing = true;
     bool refused = true;
@@ -816,13 +816,13 @@ static void test_access_stops(void)
 
     for (size_t index = 0U; index < 6U; ++index) {
         begin(port_words[index], 3U);
-        machine->gpr[1] = 0x204U;
+        machine->gpr[1] = 0x804U;
         missing = missing && stops_at_address(PCFX_FAULT_UNMAPPED_IO,
                                               port_opcodes[index],
                                               port_addresses[index]);
         begin(port_words[index], 3U);
         attach_ports(1U);
-        machine->gpr[1] = 0x204U;
+        machine->gpr[1] = 0x804U;
         refused = refused && stops_at_address(PCFX_FAULT_UNMAPPED_IO,
                                               port_opcodes[index],
                                               port_addresses[index]) &&
@@ -833,16 +833,16 @@ static void test_access_stops(void)
 
     begin(0xec41U, 0U);
     attach_ports(2U);
-    machine->gpr[1] = 0x204U;
+    machine->gpr[1] = 0x804U;
     machine->gpr[2] = 7U;
     report_test("a refused second half leaves the IN.W destination",
-                stops_at_address(PCFX_FAULT_UNMAPPED_IO, 0x3bU, 0x206U));
+                stops_at_address(PCFX_FAULT_UNMAPPED_IO, 0x3bU, 0x806U));
     begin(0xfc41U, 0U);
     attach_ports(2U);
-    machine->gpr[1] = 0x204U;
+    machine->gpr[1] = 0x804U;
     machine->gpr[2] = 0x12345678U;
     report_test("a refused second half keeps the first OUT.W write",
-                stops_at_address(PCFX_FAULT_UNMAPPED_IO, 0x3fU, 0x206U) &&
+                stops_at_address(PCFX_FAULT_UNMAPPED_IO, 0x3fU, 0x806U) &&
                     ports.count == 2U && ports.value[0] == 0x5678U);
 
     begin(0xe441U, 0U);
@@ -1280,7 +1280,7 @@ static void test_vdc_data(void)
                                 : select == 0x0fU ? 0x13U
                                                   : 0U;
             begin(0U, 0U);
-            passed = passed && stores(0xf441U, select_port, select);
+            passed = stores(0xf441U, select_port, select) && passed;
             if (latch) {
                 passed = passed &&
                          stores(0xf441U, data_port, 0xffffU & ~enabling) &&
@@ -1368,6 +1368,32 @@ static void test_vdc_status(void)
     machine->gpr[1] = 0x400U;
     report_test("an attached port device owns the video status read",
                 stops_at_address(PCFX_FAULT_UNMAPPED_IO, 0x39U, 0x400U) &&
+                    ports.count == 1U);
+}
+
+/* The RAINBOW registers only keep values for the decoder. */
+static void test_rainbow_ports(void)
+{
+    bool passed = true;
+
+    for (uint32_t port = 0x200U; port <= 0x216U; port += 2U) {
+        begin(0U, 0U);
+        passed = passed && stores(0xf441U, port, 0xffffU) &&
+                 stores(0xf041U, port, 0xffU);
+    }
+    report_test("the decoder register ports take writes", passed);
+    report_test("decoder neighbours, mirrors and reads still stop",
+                port_stops(0xf041U, 0x201U, 0x201U) &&
+                    port_stops(0xf441U, 0x1feU, 0x1feU) &&
+                    port_stops(0xf441U, 0x218U, 0x218U) &&
+                    port_stops(0xf441U, 0x220U, 0x220U) &&
+                    port_stops(0xe441U, 0x204U, 0x204U) &&
+                    port_stops(0xe041U, 0x200U, 0x200U));
+    begin(0xf441U, 0U);
+    attach_ports(1U);
+    machine->gpr[1] = 0x204U;
+    report_test("an attached port device owns the decoder ports",
+                stops_at_address(PCFX_FAULT_UNMAPPED_IO, 0x3dU, 0x204U) &&
                     ports.count == 1U);
 }
 
@@ -1502,6 +1528,7 @@ int main(int argc, char **argv)
     test_vdc_select();
     test_vdc_data();
     test_vdc_status();
+    test_rainbow_ports();
     test_jal_and_reti();
     test_halfword_sweep();
     if (!quiet) {

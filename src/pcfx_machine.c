@@ -20,6 +20,8 @@
 #define PCFX_DIAG_ROM_CODE UINT32_C(0xfff01000)
 #define PCFX_DIAG_MARKER_ADDRESS UINT32_C(0x00008000)
 #define PCFX_DIAG_MARKER UINT32_C(0x50465821)
+#define PCFX_PORT_RAINBOW UINT32_C(0x0200)
+#define PCFX_PORT_RAINBOW_SIZE UINT32_C(0x0018)
 #define PCFX_PORT_VDC_A UINT32_C(0x0400)
 #define PCFX_PORT_VDC_B UINT32_C(0x0500)
 #define PCFX_PORT_KING_SELECT UINT32_C(0x0600)
@@ -389,6 +391,11 @@ static bool write_builtin_port(struct pcfx_machine *machine,
                                uint32_t address,
                                uint32_t value)
 {
+    /* Decoder settings; the decoder needs a transfer that stays refused. */
+    if (span_fits(address, 2U, PCFX_PORT_RAINBOW, PCFX_PORT_RAINBOW_SIZE) &&
+        (address & 1U) == 0U) {
+        return true;
+    }
     switch (address) {
     case PCFX_PORT_BUS_RESET: /* Latch with no modeled reader. */
         return true;
