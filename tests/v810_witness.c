@@ -1029,6 +1029,52 @@ static void test_king_subchannel(void)
     report_test("sub-channel start and interrupt bits stop", passed);
 }
 
+/* No write reaches the drive's registers, so its reads are those of an idle
+ * bus: nothing driven, phase 0 matched and no interrupt pending. */
+static void test_idle_drive_reads(void)
+{
+    static const struct {
+        unsigned select;
+        uint32_t value;
+    } reads[] = {{0x00U, 0U}, {0x04U, 0U}, {0x05U, 0x08U}, {0x07U, 0xffU}};
+    bool passed = true;
+
+    for (size_t index = 0U; index < 4U; ++index) {
+        static const uint16_t widths[] = {0xe441U, 0xe041U};
+        for (size_t width = 0U; width < 2U; ++width) {
+            begin(0U, 0U);
+            passed = passed &&
+                     port_step(0xf441U, 0x600U, reads[index].select) ==
+                         PCFX_STEP_OK &&
+                     port_step(widths[width], 0x604U, 0x5a5aU) ==
+                         PCFX_STEP_OK;
+            passed = passed && machine->gpr[2] == reads[index].value;
+        }
+    }
+    report_test("an idle drive reads through registers 00, 04, 05 and 07",
+                passed);
+
+    passed = true;
+    for (unsigned select = 0U; select < 128U; ++select) {
+        if (select == 0x00U || select == 0x04U || select == 0x05U ||
+            select == 0x07U) {
+            continue;
+        }
+        begin(0U, 0U);
+        passed = passed &&
+                 port_step(0xf441U, 0x600U, select) == PCFX_STEP_OK &&
+                 port_step(0xe441U, 0x604U, 0U) == PCFX_STEP_STOPPED &&
+                 machine->stop.cause == PCFX_FAULT_UNMAPPED_IO &&
+                 machine->stop.address == 0x604U;
+    }
+    begin(0U, 0U);
+    passed = passed &&
+             port_step(0xf441U, 0x600U, 0x05U) == PCFX_STEP_OK &&
+             port_step(0xe441U, 0x606U, 0U) == PCFX_STEP_STOPPED &&
+             machine->stop.address == 0x606U;
+    report_test("other KING data reads stop", passed);
+}
+
 static void test_bus_reset_port(void)
 {
     begin(0U, 0U);
@@ -1853,6 +1899,7 @@ int main(int argc, char **argv)
     test_king_select();
     test_king_data();
     test_king_subchannel();
+    test_idle_drive_reads();
     test_bus_reset_port();
     test_backup_control_port();
     test_backup_blank();
