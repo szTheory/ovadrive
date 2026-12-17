@@ -355,6 +355,23 @@ static uint32_t *king_kept_register(struct pcfx_machine *machine,
     }
 }
 
+/* KING data reads with nothing to report: the drive registers no modeled
+ * write touches, the sound status with no sound running, and numbers with no
+ * readable register. Every number that answers from data or state is refused. */
+static bool king_read_is_zero(unsigned select)
+{
+    switch (select) {
+    case 0x00U: case 0x04U: case 0x05U: case 0x07U: /* drive */
+    case 0x08U: /* sub-channel data */
+    case 0x09U: case 0x0aU: case 0x0bU: /* DMA */
+    case 0x0cU: case 0x0dU: case 0x0eU: case 0x0fU: /* KRAM */
+    case 0x10U: case 0x15U: /* background settings */
+        return false;
+    default:
+        return true;
+    }
+}
+
 /* A KING data read of a kept register. The page setting and microprogram
  * control read their low half from either port. */
 static bool read_king_register(struct pcfx_machine *machine,
@@ -364,7 +381,8 @@ static bool read_king_register(struct pcfx_machine *machine,
     uint32_t mask;
     const uint32_t *kept = king_kept_register(machine, &mask);
     if (kept == NULL) {
-        return false;
+        *value = 0U;
+        return king_read_is_zero(machine->king_select);
     }
     if (machine->king_select == 0x0fU || machine->king_select == 0x15U) {
         high = false;

@@ -983,7 +983,7 @@ static void test_king_data(void)
     report_test("every other KING register and enabling value stops",
                 refused);
 
-    /* Register 0x12 is latch-only, so only the port or direction differs. */
+    /* Register 0x0E takes only halfword and word accesses at these ports. */
     passed = true;
     for (size_t index = 0U; index < 4U; ++index) {
         static const struct {
@@ -995,7 +995,7 @@ static void test_king_data(void)
         };
         begin(0U, 0U);
         passed = passed &&
-                 port_step(0xf441U, 0x600U, 0x12U) == PCFX_STEP_OK &&
+                 port_step(0xf441U, 0x600U, 0x0eU) == PCFX_STEP_OK &&
                  port_step(stops[index].first, stops[index].port, 0U) ==
                      PCFX_STEP_STOPPED &&
                  machine->stop.cause == PCFX_FAULT_UNMAPPED_IO &&
@@ -1165,7 +1165,7 @@ static void test_king_read_back(void)
 
     passed = true;
     for (size_t index = 0U; index < 4U; ++index) {
-        static const unsigned refused[] = {0x09U, 0x0bU, 0x0eU, 0x16U};
+        static const unsigned refused[] = {0x09U, 0x0aU, 0x0bU, 0x0eU};
         begin(0U, 0U);
         passed = passed &&
                  port_step(0xf441U, 0x600U, refused[index]) == PCFX_STEP_OK &&
@@ -1174,6 +1174,58 @@ static void test_king_read_back(void)
                  machine->stop.address == 0x604U;
     }
     report_test("neighbouring KING data reads stop", passed);
+}
+
+/* Numbers with nothing to report answer zero; those that would answer from
+ * data or state still stop. */
+static void test_king_zero_reads(void)
+{
+    static const unsigned stateful[] = {
+        0x00U, 0x04U, 0x05U, 0x07U, 0x09U, 0x0aU, 0x0bU, 0x0eU
+    };
+    /* Read by their own models. */
+    static const unsigned kept[] = {
+        0x08U, 0x0cU, 0x0dU, 0x0fU, 0x10U, 0x15U
+    };
+    bool zero = true;
+    bool stopped = true;
+
+    for (unsigned select = 0U; select < 128U; ++select) {
+        bool refused = false;
+        for (size_t index = 0U; index < 8U; ++index) {
+            refused = refused || stateful[index] == select;
+        }
+        bool modeled = false;
+        for (size_t index = 0U; index < 6U; ++index) {
+            modeled = modeled || kept[index] == select;
+        }
+        if (modeled) {
+            continue;
+        }
+        begin(0U, 0U);
+        if (refused) {
+            stopped = stopped &&
+                      port_step(0xf441U, 0x600U, select) == PCFX_STEP_OK &&
+                      port_step(0xe441U, 0x604U, 0U) == PCFX_STEP_STOPPED &&
+                      machine->stop.cause == PCFX_FAULT_UNMAPPED_IO &&
+                      machine->stop.address == 0x604U;
+        } else {
+            zero = zero &&
+                   port_step(0xf441U, 0x600U, select) == PCFX_STEP_OK &&
+                   port_step(0xe441U, 0x604U, 0x5a5aU) == PCFX_STEP_OK &&
+                   machine->gpr[2] == 0U &&
+                   port_step(0xe441U, 0x606U, 0x5a5aU) == PCFX_STEP_OK &&
+                   machine->gpr[2] == 0U;
+        }
+    }
+    report_test("KING registers with nothing to report read zero", zero);
+    report_test("KING registers holding data or state stop", stopped);
+
+    begin(0U, 0U);
+    report_test("KING data byte reads stop",
+                port_step(0xf441U, 0x600U, 0x11U) == PCFX_STEP_OK &&
+                    port_step(0xe041U, 0x604U, 0U) == PCFX_STEP_STOPPED &&
+                    machine->stop.address == 0x604U);
 }
 
 static void test_bus_reset_port(void)
@@ -2003,6 +2055,7 @@ int main(int argc, char **argv)
     test_king_subchannel_read();
     test_king_status();
     test_king_read_back();
+    test_king_zero_reads();
     test_bus_reset_port();
     test_backup_control_port();
     test_backup_blank();
