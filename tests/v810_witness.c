@@ -1501,6 +1501,30 @@ static void test_drive_receive(void)
     report_test("a request outside the expected phase interrupts", passed);
 }
 
+static void test_drive_refusal_report(void)
+{
+    bool passed;
+
+    begin(0U, 0U);
+    passed = drive_refuses(0x01U, 0x02U) && machine->stop.has_drive_refusal &&
+             machine->stop.drive_atn && machine->stop.drive_command == 0U;
+    report_test("a refused ATN write reports ATN", passed);
+
+    begin(0U, 0U);
+    passed = drive_select() && drive_send(0x12U, 0x68U);
+    for (unsigned byte = 1U; byte < 5U; ++byte) {
+        passed = passed && drive_send(0U, 0x68U);
+    }
+    passed = passed && drive_write(0x00U, 0U) && drive_write(0x01U, 0x10U) &&
+             drive_refuses(0x01U, 0U) && machine->stop.has_drive_refusal &&
+             !machine->stop.drive_atn && machine->stop.drive_command == 0x12U;
+    report_test("an unmodeled drive command reports its command byte", passed);
+
+    begin(0U, 0U);
+    passed = drive_refuses(0x04U, 0x02U) && !machine->stop.has_drive_refusal;
+    report_test("other refused KING writes report no drive command", passed);
+}
+
 static void test_drive(void)
 {
     static const struct {
@@ -1540,6 +1564,11 @@ static void test_drive(void)
 
     passed = drive_sense(0U, 0U);
     report_test("request sense clears the pending sense", passed);
+
+    begin(0U, 0U);
+    passed = drive_command(0x1eU, 6U, 0x6cU) && drive_finish(0x02U) &&
+             drive_sense(0x05U, 0x27U) && drive_sense(0U, 0U);
+    report_test("prevent or allow removal is an illegal request", passed);
 
     begin(0U, 0U);
     passed = drive_select() &&
@@ -3947,6 +3976,7 @@ int main(int argc, char **argv)
     test_king_select();
     test_king_data();
     test_drive();
+    test_drive_refusal_report();
     test_drive_receive();
     test_king_subchannel();
     test_king_subchannel_read();

@@ -132,7 +132,9 @@ disc (`0x00`, `0x08`, `0x0B`, `0x1B`, `0x25`, `0x28`, `0x2B`, `0x34`, `0x42`
 to `0x45`, `0x47` to `0x49`, `0x4B`, `0xA5`, `0xA8`, `0xA9`, `0xD2` and `0xD8`
 to `0xDE`) returns check condition (`0x02`) with sense not ready, no disc (key
 `0x2`, code `0x0B`). Request sense (`0x03`) returns 18 bytes and clears the
-sense. Every other command stops the guest at the write that completes it.
+sense. Prevent or allow removal (`0x1E`) returns check condition with sense
+illegal request (key `0x5`, code `0x27`), as the pinned emulator does. Every
+other command stops the guest at the write that completes it.
 Status and message are each acknowledged before the bus is free.
 
 ### Transfer mode
@@ -456,7 +458,7 @@ The runner emits a single path-free terminal record. Exit status 0 means
 qualified or reached, 1 means admission refused, 2 means an observed PC
 or RAM word differs from the expectation, 3 means the guest stopped,
 4 means a budget expired, and 5 means a host error or invalid invocation.
-A first guest stop includes its cause, PC, relevant address and, after a successful fetch, the opcode number. The monotonic runtime
+A first guest stop includes its cause, PC, relevant address and, after a successful fetch, the opcode number. A refused KING data access also names the selected register, and a refused drive register write the last command byte and whether ATN was raised. The monotonic runtime
 budget includes reset and is checked before each step. A separate
 130-second process watchdog also covers admission and output. It exits with
 status 4 if the invocation stalls, which can leave no terminal record.
@@ -472,7 +474,7 @@ fixture, with a wrong-target control.
 
 ## Local firmware checkpoints
 
-The no-media checkpoint is **pending**; see [No-disc reset](#no-disc-reset). The source-only gate does not read firmware,
+The no-media checkpoint is under [No-disc reset](#no-disc-reset). The source-only gate does not read firmware,
 mount media, launch a frontend, or claim that retail software boots. Local runs use
 the exact lawful input under the maintainer's approval recorded in AGENTS.md. Keep firmware identity, raw output, and captures in private local or
 external storage; do not put private paths, firmware bytes, or captures in the
@@ -491,17 +493,19 @@ conditions, without device behavior; the raw records stay private.
 
 ### No-disc reset
 
-**Status: pending (2026-12-17).** An intermediate point is reached: with blank backup memory and a
-closed, empty drive, the stock boot sends a command that needs a disc, takes the
-check condition reply, asks for sense and reads all of it in transfer mode. It
-then stops at its next drive action, a write of KING register `0x01`. Two cold
-boots matched an expectation written beforehand. A build whose no-disc status is
-changed to good does not match: the boot repeats the disc command and never asks
-for sense. It does end at the same program counter and register write, after a
-different number of attempts, and that write is one Ovadrive refuses. So no
-follow-up state that depends on the reply has been shown yet. The expected
-program counter and attempt counts come from Ovadrive's own run, not from a
-reference comparison, and this is not hardware evidence.
+**Status: reached on Ovadrive (2026-12-17).** With blank backup memory and a
+closed, empty drive, the stock boot reads the no-disc reply and its sense, sends
+prevent/allow removal, reads that refusal and its sense, then keeps repeating a
+command and sense exchange without a stop until the limit of 200,000,000
+attempts. Two cold boots matched an expectation written beforehand. A build
+whose no-disc status is changed to good never asks for sense and ends on another
+drive command.
+
+Limits of the claim: the program counter at the limit is only where the run is
+cut; the command sent in the repeating cycle is not identified; a retry limit
+past the attempt budget is not excluded; only dependence on the status byte is
+shown, not on the sense key or code. The expectation comes from Ovadrive's own
+run, not from a reference comparison, and this is not hardware evidence.
 
 For a new qualification, use a separate run with media absent. Record the exact
 initial CD/device state, including the drive's tray state and the controller's
@@ -518,10 +522,10 @@ Record:
 | Media state and initial CD/device state | no disc, tray closed, bus free, drive registers 0, no sense |
 | Ovadrive revision and reset/device map | private record; cold reset and the device map above |
 | Attempt ceiling, fixed before execution | 200,000,000 |
-| Absent-media event: guest PC and expected access/state | check condition and sense consumed, then KING register `0x01` write at `0xFFF05D82` |
-| Predicate reached | intermediate only, twice; altered status repeats the command but ends at the same write |
-| Outcome: reached, first stop, or exhausted | first stop |
-| Guest PC, relevant guest address, attempts, device state | `0xFFF05D82`, port `0x604`, attempt 87,276,173 |
+| Absent-media event: guest PC and expected access/state | repeating command and sense exchange |
+| Predicate reached | yes, twice; altered status does not reach it |
+| Outcome: reached, first stop, or exhausted | reached, then exhausted as predeclared |
+| Guest PC, relevant guest address, attempts, device state | cut at `0xFFF03AA8`, attempt 200,000,000, drive serving the cycle |
 | Private evidence record | ignored local evidence and private planning |
 
 The witness does not implement firmware-specific initialization, any disc or
@@ -530,4 +534,4 @@ other than those listed under [timer and interrupts](#timer-and-interrupts),
 cycle-accurate timing, audio, or video output. Identify
 any behavior needed for either predicate that falls outside this scope before
 claiming the checkpoint result. The authored witness results are not evidence
-for either pending firmware checkpoint.
+for either firmware checkpoint.

@@ -112,6 +112,11 @@ struct pcfx_stop {
      * data port refused. No other guest value is recorded. */
     bool has_king_register;
     uint8_t king_register;
+    /* For a refused drive register write only: the command byte of the last
+     * command block, and whether the write raised ATN. */
+    bool has_drive_refusal;
+    uint8_t drive_command;
+    bool drive_atn;
 };
 
 enum pcfx_drive_phase {

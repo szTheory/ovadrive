@@ -390,6 +390,11 @@ static bool drive_dispatch(struct pcfx_drive *drive)
         drive->sense_code = 0x0bU; /* no disc */
         drive_report_status(drive, PCFX_DRIVE_NO_MEDIUM_STATUS);
         return true;
+    case 0x1eU: /* prevent or allow removal: refused by the drive itself */
+        drive->sense_key = 0x05U;  /* illegal request */
+        drive->sense_code = 0x27U;
+        drive_report_status(drive, PCFX_DRIVE_NO_MEDIUM_STATUS);
+        return true;
     case 0x03U: /* request sense */
         memset(drive->reply, 0, sizeof(drive->reply));
         drive->reply[0] = 0x70U;
@@ -1127,8 +1132,15 @@ static bool write_builtin_port(struct pcfx_machine *machine,
     case PCFX_PORT_KING_DATA:
     case PCFX_PORT_KING_DATA + 2U:
         if (machine->king_select <= 0x03U || machine->king_select == 0x07U) {
-            return write_drive_register(&machine->drive, machine->king_select,
-                                        address != PCFX_PORT_KING_DATA, value);
+            if (write_drive_register(&machine->drive, machine->king_select,
+                                     address != PCFX_PORT_KING_DATA, value)) {
+                return true;
+            }
+            machine->stop.has_drive_refusal = true;
+            machine->stop.drive_command = machine->drive.command[0];
+            machine->stop.drive_atn =
+                machine->king_select == 1U && (value & PCFX_DRIVE_ATN) != 0U;
+            return false;
         }
         if (machine->king_select == 0x0eU) { /* KING memory data */
             *king_halfword(machine, machine->king_write_address) =

@@ -12,8 +12,9 @@
   needs it, within the bounded attempt and time limits of the runner
   (200,000,000 attempts and 120 seconds per run since 2026-12-17). Report
   only addresses, opcode numbers and outcomes. A stop on a refused KING
-  data-port access may also report the selected KING register number, and no
-  other guest value. Do not dump, disassemble or copy firmware bytes. Keep the
+  data-port access may also report the selected KING register number. A stop on
+  a refused CD drive write may also report the drive command number and the ATN
+  signal bit (approved 2026-12-17). Report no other guest value. Do not dump, disassemble or copy firmware bytes. Keep the
   bytes and raw logs in `.local/`; never
   commit, push or package them. Retail media and Deck work are not covered.
 - Use the [maintainer workflow](docs/maintainer-workflow.md). If an authorized

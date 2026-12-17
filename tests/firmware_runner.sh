@@ -14,6 +14,7 @@ king=${10}
 other_stop=${11}
 drive=${12}
 irq=${13}
+atn=${14}
 fixture="$scratch/authored image"
 wrong="$scratch/modified image"
 short="$scratch/short image"
@@ -29,6 +30,7 @@ king_fixture="$scratch/refused KING write image"
 other_stop_fixture="$scratch/other refused port image"
 drive_fixture="$scratch/empty drive image"
 irq_fixture="$scratch/timer interrupt image"
+atn_fixture="$scratch/refused drive write image"
 
 # Reset starts with MOVEA 0, r0, r3 and JR -0xf4. The handler executes
 # MOVEA 0x1234, r0, r1 and ST.W r1, 0x40[r0].
@@ -110,6 +112,14 @@ printf '\140\240\000\000\377\253\014\377' |
     dd of="$king_fixture" bs=1 seek=1048560 conv=notrunc 2>/dev/null
 printf '\040\240\013\000\040\364\000\006\100\240\002\000\100\364\004\006' |
     dd of="$king_fixture" bs=1 seek=1048320 conv=notrunc 2>/dev/null
+
+# The same, but register 1 of the drive: writing 2 raises ATN, which is refused
+# and reports the drive command byte and ATN.
+dd if=/dev/zero of="$atn_fixture" bs=1048576 count=1 2>/dev/null
+printf '\140\240\000\000\377\253\014\377' |
+    dd of="$atn_fixture" bs=1 seek=1048560 conv=notrunc 2>/dev/null
+printf '\040\240\001\000\040\364\000\006\100\240\002\000\100\364\004\006' |
+    dd of="$atn_fixture" bs=1 seek=1048320 conv=notrunc 2>/dev/null
 
 # The same selection, then IN.H from port 0xE02, which is not modeled and is
 # not the KING.
@@ -237,6 +247,8 @@ check 2 'outcome=wrong-result pc=0xffffff14 stepped-pc=0xffffff10 ram-address=0x
 
 check 3 'outcome=guest-stop fault=unmapped-io pc=0xffffff0c address=0x00000604 opcode=0x3d register=0x0b attempts=6' \
     "$king" --run "$king_fixture" 16 5000 0xffffff20 0x40 0
+check 3 'outcome=guest-stop fault=unmapped-io pc=0xffffff0c address=0x00000604 opcode=0x3d register=0x01 drive-command=0x00 atn=1 attempts=6' \
+    "$atn" --run "$atn_fixture" 16 5000 0xffffff20 0x40 0
 check 3 'outcome=guest-stop fault=unmapped-io pc=0xffffff08 address=0x00000e02 opcode=0x39 attempts=5' \
     "$other_stop" --run "$other_stop_fixture" 16 5000 0xffffff20 0x40 0
 
