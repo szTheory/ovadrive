@@ -913,8 +913,8 @@ static bool vdc_write_is_inert(unsigned select, uint32_t value)
     case 0x0eU: /* memory width and display timing */
     case 0x10U: case 0x11U: /* DMA source and destination */
         return true;
-    case 0x05U: /* control: interrupt enables */
-        return (value & UINT32_C(0x0f)) == 0U;
+    case 0x05U: /* control, enables accepted: probe */
+        return true;
     case 0x0fU: /* DMA control: interrupt enables and repeat */
         return (value & UINT32_C(0x13)) == 0U;
     default:
