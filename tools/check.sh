@@ -15,6 +15,34 @@ trap 'cleanup; exit 129' HUP
 trap 'cleanup; exit 130' INT
 trap 'cleanup; exit 143' TERM
 
+# Planted failures: the index check must reject a private path, and pass without.
+public_check=$PWD/tools/check-public-tree.sh
+(
+    # A hook's GIT_DIR or GIT_INDEX_FILE must not leak into the scratch repos.
+    # shellcheck disable=SC2046
+    unset $(git rev-parse --local-env-vars)
+    for private in '' .planning .local; do
+        planted=$scratch/public-tree-control${private}
+        git init -q "$planted"
+        mkdir -p "$planted/${private:-ordinary}"
+        : >"$planted/${private:-ordinary}/x"
+        git -C "$planted" add -f "${private:-ordinary}/x"
+        status=0
+        (cd "$planted" && "$public_check" --index) >"$scratch/planted.log" 2>&1 ||
+            status=$?
+        if [ -z "$private" ]; then
+            if [ "$status" -ne 0 ]; then
+                cat "$scratch/planted.log" >&2
+                exit 1
+            fi
+        elif [ "$status" -eq 0 ] ||
+            ! grep -Fq 'reserved private path' "$scratch/planted.log"; then
+            printf 'The public tree check did not reject %s/x.\n' "$private" >&2
+            exit 1
+        fi
+    done
+)
+
 cc_command=${CC:-cc}
 clang_command=${CLANG:-clang}
 if ! command -v "$cc_command" >/dev/null 2>&1; then
