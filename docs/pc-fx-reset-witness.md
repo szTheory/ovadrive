@@ -64,6 +64,7 @@ attached; with one attached, the callbacks alone decide.
 | Region or port | Access | Modeled behavior |
 | --- | --- | --- |
 | `0xf8000000` to `0xffefffff` | data stores, all widths | ignored |
+| port `0x700` | writes | external bus reset latch, discarded; reads stop |
 | port `0x600` | writes | KING register select, low 7 bits kept; 0 at reset |
 | ports `0x604`, `0x606` | writes | KING data, low and high half: discarded for registers that only keep a value (`0x0C`, `0x0D`, `0x0F`, `0x10`, `0x12` to `0x16`, `0x20` to `0x25`, `0x28` to `0x3D`, `0x41` to `0x44`, `0x58` to `0x5A`, `0x5C` to `0x5E`, `0x61`), and for `0x40` and `0x50` to `0x52` when the low half enables and starts nothing; every other register and all reads stop |
 

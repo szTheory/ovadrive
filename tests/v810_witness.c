@@ -948,6 +948,19 @@ static void test_king_data(void)
     report_test("KING data neighbours and reads still stop", passed);
 }
 
+static void test_bus_reset_port(void)
+{
+    begin(0U, 0U);
+    report_test("the external bus reset port takes writes",
+                port_step(0xf441U, 0x700U, 0xffffU) == PCFX_STEP_OK &&
+                    port_step(0xf041U, 0x700U, 1U) == PCFX_STEP_OK);
+    report_test("bus reset neighbours and reads still stop",
+                port_stops(0xf041U, 0x701U, 0x701U) &&
+                    port_stops(0xf441U, 0x702U, 0x702U) &&
+                    port_stops(0xe441U, 0x700U, 0x700U) &&
+                    port_stops(0xe041U, 0x700U, 0x700U));
+}
+
 static void test_jal_and_reti(void)
 {
     bool passed;
@@ -1068,6 +1081,7 @@ int main(int argc, char **argv)
     test_ignored_window();
     test_king_select();
     test_king_data();
+    test_bus_reset_port();
     test_jal_and_reti();
     test_halfword_sweep();
     if (!quiet) {
