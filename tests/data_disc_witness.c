@@ -519,5 +519,7 @@ int main(int argc, char **argv)
     if (!quiet || failures != 0U) {
         printf("1..%u\n", test_number);
     }
-    return failures == 0U ? EXIT_SUCCESS : EXIT_FAILURE;
+    /* A run that checked nothing has not passed. */
+    return failures == 0U && test_number != 0U ? EXIT_SUCCESS
+                                             : EXIT_FAILURE;
 }
