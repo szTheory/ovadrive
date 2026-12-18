@@ -299,9 +299,10 @@ check_in "$root" 4 'outcome=budget-exhausted limit=attempts attempts=200000' \
 }
 
 # Without any VCE layer write the wait flag never latches, so a full attempt
-# budget ends the run with no file (the anchor frame stays black).
+# budget ends the run with no file (the anchor frame stays black). The accepted
+# maximum runtime keeps the attempt budget the deterministic limit on any host.
 check_in "$root" 4 'outcome=budget-exhausted limit=attempts attempts=200000' \
-    "$loop_tool" --run-vce "$loop_image" 200000 5000 .local/vce-none.ppm
+    "$loop_tool" --run-vce "$loop_image" 200000 120000 .local/vce-none.ppm
 [ ! -e "$root/.local/vce-none.ppm" ] || {
     printf '%s\n' 'The no-enable --run-vce capture created its output file.' >&2
     exit 1
