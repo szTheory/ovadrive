@@ -807,7 +807,10 @@ check_in "$root" 0 "$captured_bg0_masked" "$bg0_tool" \
 # crosses one wrap, so the unchanged --run-vce captures the uniform backdrop:
 # nonblack=0, byte-identical to the independently built all-zero PPM and
 # required to differ from the tile. A regression back to the tile, or a
-# same-frame swap that never crosses a wrap, fails here.
+# same-frame swap that never crosses a wrap, fails here. Scope: it proves
+# latch/timing only; with KING memory reset-zero an eligibility-gate bypass
+# would still compose this same backdrop, so that bypass is covered by the
+# witness gate controls instead.
 captured_swapped='frame=captured counter=1 width=512 height=480 pixels=245760 nonblack=0
 outcome=captured format=ppm bytes=737295 attempts=179508'
 check_in "$root" 0 "$captured_swapped" "$swapped_tool" \
