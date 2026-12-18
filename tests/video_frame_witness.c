@@ -84,6 +84,88 @@ static bool emit_jr_self(uint8_t *rom, uint32_t address)
     return emit_instruction(rom, address, UINT16_C(0xa800), UINT16_C(0x0000));
 }
 
+/* NEC V810 formats: opcode[15:10], reg2[9:5], reg1[4:0], imm16 second. */
+static uint16_t imm_opcode(uint16_t opcode, unsigned reg1, unsigned reg2)
+{
+    return (uint16_t)((uint16_t)(opcode << 10) |
+                      (uint16_t)((reg2 & 31U) << 5) |
+                      (uint16_t)(reg1 & 31U));
+}
+
+/* MOVEA imm16, r0, reg. */
+static bool emit_movea(uint8_t *rom, uint32_t address, unsigned reg,
+                       uint16_t immediate)
+{
+    return emit_instruction(rom, address, imm_opcode(UINT16_C(0x28), 0U, reg),
+                            immediate);
+}
+
+/* OUT.H reg, port[r0]. */
+static bool emit_out_h(uint8_t *rom, uint32_t address, unsigned reg,
+                       uint32_t port)
+{
+    return emit_instruction(rom, address,
+                            imm_opcode(UINT16_C(0x3d), 0U, reg),
+                            (uint16_t)port);
+}
+
+/* MOVEA imm16, r0, r1 then OUT.H r1, port; advances *at by 8. */
+static bool emit_write(uint8_t *rom,
+                       uint32_t *at,
+                       uint32_t port,
+                       uint16_t value)
+{
+    if (!emit_movea(rom, *at, 1U, value) ||
+        !emit_out_h(rom, *at + 4U, 1U, port)) {
+        return false;
+    }
+    *at += 8U;
+    return true;
+}
+
+/* One authored write-only program, used to prove the seam stays invisible to
+ * the guest. It touches VDC control and data, VCE picture mode and KING data
+ * memory, then loops. */
+static bool build_guest_program(uint8_t *rom)
+{
+    static const struct {
+        uint32_t port;
+        uint16_t value;
+    } writes[] = {
+        {UINT32_C(0x0400), UINT16_C(0x0005)}, /* VDC-A select control */
+        {UINT32_C(0x0404), UINT16_C(0x00c0)}, /* VDC-A control */
+        {UINT32_C(0x0400), UINT16_C(0x0002)}, /* VDC-A select data */
+        {UINT32_C(0x0404), UINT16_C(0x1111)},
+        {UINT32_C(0x0404), UINT16_C(0x2222)},
+        {UINT32_C(0x0500), UINT16_C(0x0005)}, /* VDC-B select control */
+        {UINT32_C(0x0504), UINT16_C(0x00c0)},
+        {UINT32_C(0x0500), UINT16_C(0x0002)},
+        {UINT32_C(0x0504), UINT16_C(0x1111)},
+        {UINT32_C(0x0300), UINT16_C(0x0000)}, /* VCE select picture mode */
+        {UINT32_C(0x0304), UINT16_C(0x0300)},
+        {UINT32_C(0x0600), UINT16_C(0x0040)}, /* KING select 0x40 */
+        {UINT32_C(0x0604), UINT16_C(0x0001)}, /* KING transfer enable */
+        {UINT32_C(0x0600), UINT16_C(0x000d)}, /* KING DMA address */
+        {UINT32_C(0x0604), UINT16_C(0x0000)},
+        {UINT32_C(0x0606), UINT16_C(0x0004)},
+        {UINT32_C(0x0600), UINT16_C(0x000e)}, /* KING DMA data */
+        {UINT32_C(0x0604), UINT16_C(0x1111)},
+        {UINT32_C(0x0600), UINT16_C(0x0020)}, /* KING BG0 BAT base */
+        {UINT32_C(0x0604), UINT16_C(0x0000)}
+    };
+    uint32_t at = WITNESS_PC;
+
+    if (!emit_reset_jump(rom)) {
+        return false;
+    }
+    for (size_t i = 0U; i < sizeof(writes) / sizeof(writes[0]); ++i) {
+        if (!emit_write(rom, &at, writes[i].port, writes[i].value)) {
+            return false;
+        }
+    }
+    return emit_jr_self(rom, at);
+}
+
 /* A minimal looping guest that stays resident long enough to cross raster
  * wraps. */
 static bool build_loop(uint8_t *rom)
@@ -137,6 +219,53 @@ static unsigned run_until_counter(struct pcfx_machine *machine,
         }
     }
     return attempts;
+}
+
+/* Steps until the raster wraps to a lower line, proving a frame boundary was
+ * crossed without relying on the seam. Returns attempts used, or 0 on a stop
+ * or budget exhaustion. */
+static unsigned run_until_wrap(struct pcfx_machine *machine, unsigned budget)
+{
+    uint16_t previous = machine->video_raster.line;
+    unsigned attempts = 0U;
+    while (attempts < budget) {
+        ++attempts;
+        if (pcfx_machine_step(machine) != PCFX_STEP_OK) {
+            return 0U;
+        }
+        if (machine->video_raster.line < previous) {
+            return attempts;
+        }
+        previous = machine->video_raster.line;
+    }
+    return 0U;
+}
+
+/* Steps exactly count times; false if the guest stops early. */
+static bool step_n(struct pcfx_machine *machine, unsigned count)
+{
+    for (unsigned i = 0U; i < count; ++i) {
+        if (pcfx_machine_step(machine) != PCFX_STEP_OK) {
+            return false;
+        }
+    }
+    return true;
+}
+
+/* Every guest-visible byte except the contiguous derived span from the
+ * observation block through the end of the frame block. */
+static bool guest_state_matches(const struct pcfx_machine *a,
+                                const struct pcfx_machine *b)
+{
+    const size_t start = offsetof(struct pcfx_machine, video_observation);
+    const size_t end = offsetof(struct pcfx_machine, video_frame) +
+                       sizeof(struct pcfx_video_frame);
+    const unsigned char *a_bytes = (const unsigned char *)a;
+    const unsigned char *b_bytes = (const unsigned char *)b;
+
+    return memcmp(a_bytes, b_bytes, start) == 0 &&
+           memcmp(a_bytes + end, b_bytes + end,
+                  sizeof(struct pcfx_machine) - end) == 0;
 }
 
 static void test_reset_clears_frame(void)
@@ -247,6 +376,138 @@ static void test_palette_and_compositor_stay_zero(void)
     free(rom);
 }
 
+static void test_two_run_determinism(void)
+{
+    uint8_t *rom = new_rom();
+    struct pcfx_machine *first = new_machine();
+    struct pcfx_machine *second = new_machine();
+    bool passed = rom != NULL && first != NULL && second != NULL &&
+                  build_loop(rom) &&
+                  pcfx_machine_reset(first, rom, PCFX_ROM_SIZE) &&
+                  pcfx_machine_reset(second, rom, PCFX_ROM_SIZE);
+    if (passed) {
+        unsigned used;
+        first->video_frame.enabled = true;
+        second->video_frame.enabled = true;
+        used = run_until_wrap(first, ONE_WRAP_BUDGET);
+        passed = used != 0U && step_n(second, used);
+        /* Non-vacuity first: both runs must have composed a frame. */
+        passed = passed && first->video_frame.valid &&
+                 second->video_frame.valid &&
+                 first->video_frame.counter >= 1U &&
+                 second->video_frame.counter >= 1U &&
+                 first->video_frame.counter == second->video_frame.counter &&
+                 first->video_frame.width == second->video_frame.width &&
+                 first->video_frame.height == second->video_frame.height &&
+                 memcmp(&first->video_frame, &second->video_frame,
+                        sizeof(struct pcfx_video_frame)) == 0;
+    }
+    report_test("two cold runs compose byte-identical frame state", passed,
+                NULL);
+    free(second);
+    free(first);
+    free(rom);
+}
+
+static void test_frame_comparison_is_live(void)
+{
+    uint8_t *rom = new_rom();
+    struct pcfx_machine *machine = new_machine();
+    struct pcfx_video_frame *copy =
+        (struct pcfx_video_frame *)malloc(sizeof(struct pcfx_video_frame));
+    bool passed = rom != NULL && machine != NULL && copy != NULL &&
+                  build_loop(rom) &&
+                  pcfx_machine_reset(machine, rom, PCFX_ROM_SIZE);
+    if (passed) {
+        machine->video_frame.enabled = true;
+        (void)run_until_wrap(machine, ONE_WRAP_BUDGET);
+        passed = machine->video_frame.valid;
+        if (passed) {
+            unsigned char *bytes = (unsigned char *)copy;
+            memcpy(copy, &machine->video_frame,
+                   sizeof(struct pcfx_video_frame));
+            /* The byte comparison must be able to tell a mutated copy apart. */
+            bytes[0] = (unsigned char)(bytes[0] ^ 0xffU);
+            passed = memcmp(copy, &machine->video_frame,
+                            sizeof(struct pcfx_video_frame)) != 0;
+        }
+    }
+    report_test("a one-byte frame mutation is detected, so the compare is live",
+                passed, NULL);
+    free(copy);
+    free(machine);
+    free(rom);
+}
+
+static void test_counter_liveness(void)
+{
+    uint8_t *rom = new_rom();
+    struct pcfx_machine *machine = new_machine();
+    bool passed = rom != NULL && machine != NULL && build_loop(rom) &&
+                  pcfx_machine_reset(machine, rom, PCFX_ROM_SIZE);
+    if (passed) {
+        uint64_t before;
+        machine->video_frame.enabled = true;
+        passed = run_until_wrap(machine, ONE_WRAP_BUDGET) != 0U &&
+                 machine->video_frame.valid;
+        before = machine->video_frame.counter;
+        passed = passed && before >= 1U &&
+                 run_until_wrap(machine, TWO_WRAP_BUDGET) != 0U &&
+                 machine->video_frame.counter == before + 1U;
+    }
+    report_test("one more frame boundary advances the counter by exactly one",
+                passed, NULL);
+    free(machine);
+    free(rom);
+}
+
+static void test_enabled_seam_is_guest_invisible(void)
+{
+    uint8_t *rom = new_rom();
+    struct pcfx_machine *baseline = new_machine();
+    struct pcfx_machine *enabled = new_machine();
+    bool passed = rom != NULL && baseline != NULL && enabled != NULL &&
+                  build_guest_program(rom) &&
+                  pcfx_machine_reset(baseline, rom, PCFX_ROM_SIZE) &&
+                  pcfx_machine_reset(enabled, rom, PCFX_ROM_SIZE);
+    if (passed) {
+        unsigned used;
+        enabled->video_frame.enabled = true;
+        used = run_until_wrap(enabled, ONE_WRAP_BUDGET);
+        passed = used != 0U && step_n(baseline, used);
+        /* The enabled run must have composed a frame, or the test is vacuous. */
+        passed = passed && enabled->video_frame.valid &&
+                 enabled->video_frame.counter >= 1U &&
+                 guest_state_matches(baseline, enabled);
+    }
+    report_test("enabling the seam leaves guest-visible state identical",
+                passed, NULL);
+    free(enabled);
+    free(baseline);
+    free(rom);
+}
+
+static void test_disabled_seam_never_validates(void)
+{
+    uint8_t *rom = new_rom();
+    struct pcfx_machine *machine = new_machine();
+    bool passed = rom != NULL && machine != NULL && build_loop(rom) &&
+                  pcfx_machine_reset(machine, rom, PCFX_ROM_SIZE);
+    if (passed) {
+        /* Observation enabled, frame not: the boundary is crossed but the seam
+         * must never publish a frame. */
+        machine->video_observation.enabled = true;
+        passed = run_until_wrap(machine, ONE_WRAP_BUDGET) != 0U &&
+                 !machine->video_frame.valid &&
+                 machine->video_frame.counter == 0U &&
+                 frame_is_clear(&machine->video_frame);
+    }
+    report_test("a seam left disabled never validates across a frame boundary",
+                passed, NULL);
+    free(machine);
+    free(rom);
+}
+
 int main(int argc, char **argv)
 {
     if (argc == 2 && strcmp(argv[1], "--quiet") == 0) {
@@ -262,6 +523,11 @@ int main(int argc, char **argv)
     test_second_wrap_advances_counter();
     test_second_reset_clears_frame();
     test_palette_and_compositor_stay_zero();
+    test_two_run_determinism();
+    test_frame_comparison_is_live();
+    test_counter_liveness();
+    test_enabled_seam_is_guest_invisible();
+    test_disabled_seam_never_validates();
     if (!quiet) {
         printf("1..%u\n", test_number);
     }

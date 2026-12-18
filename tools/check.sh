@@ -174,6 +174,11 @@ fi
 "$scratch/video-probe-witness"
 
 "$cc_command" -std=c11 -Wall -Wextra -Wpedantic -Werror \
+    -Isrc src/pcfx_machine.c src/pcfx_adpcm.c src/pcfx_video.c tests/video_frame_witness.c \
+    -o "$scratch/video-frame-witness"
+"$scratch/video-frame-witness"
+
+"$cc_command" -std=c11 -Wall -Wextra -Wpedantic -Werror \
     -Isrc src/pcfx_machine.c src/pcfx_adpcm.c src/pcfx_video.c tests/v810_witness.c \
     -o "$scratch/v810-witness"
 "$scratch/v810-witness"
@@ -190,7 +195,7 @@ fi
 "$scratch/libretro-witness"
 
 # The shipped core is built with -O2, so run the witnesses that way too.
-for witness in reset v810 data_disc video_probe; do
+for witness in reset v810 data_disc video_probe video_frame; do
     "$cc_command" -std=c11 -O2 -Wall -Wextra -Wpedantic -Werror \
         -Isrc src/pcfx_machine.c src/pcfx_adpcm.c src/pcfx_video.c src/pcfx_diagnostic.c \
         "tests/${witness}_witness.c" \
@@ -388,7 +393,8 @@ fi
 
 analyzed='src/pcfx_machine.c src/pcfx_adpcm.c src/pcfx_video.c src/pcfx_diagnostic.c
     src/ovadrive_libretro.c tests/reset_witness.c tests/v810_witness.c
-    tests/data_disc_witness.c tests/libretro_witness.c tests/video_probe_witness.c'
+    tests/data_disc_witness.c tests/libretro_witness.c tests/video_probe_witness.c
+    tests/video_frame_witness.c'
 if [ "$posix_runner" = yes ]; then
     analyzed="$analyzed tools/firmware-runner.c tools/machine-speed.c tools/video-probe.c"
 fi
@@ -430,6 +436,17 @@ if ! ASAN_OPTIONS=detect_leaks=0:halt_on_error=1 \
     "$scratch/video-probe-witness-sanitized" --quiet \
     >"$scratch/video-probe-sanitized.tap" 2>&1; then
     cat "$scratch/video-probe-sanitized.tap" >&2
+    exit 1
+fi
+"$clang_command" -std=c11 -Wall -Wextra -Wpedantic -Werror \
+    -fsanitize=address,undefined -fno-sanitize-recover=all \
+    -fno-omit-frame-pointer -Isrc src/pcfx_machine.c src/pcfx_adpcm.c src/pcfx_video.c tests/video_frame_witness.c \
+    -o "$scratch/video-frame-witness-sanitized"
+if ! ASAN_OPTIONS=detect_leaks=0:halt_on_error=1 \
+    UBSAN_OPTIONS=halt_on_error=1 \
+    "$scratch/video-frame-witness-sanitized" --quiet \
+    >"$scratch/video-frame-sanitized.tap" 2>&1; then
+    cat "$scratch/video-frame-sanitized.tap" >&2
     exit 1
 fi
 "$clang_command" -std=c11 -Wall -Wextra -Wpedantic -Werror \
