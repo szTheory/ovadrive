@@ -38,13 +38,19 @@
  * expose it, the tool refuses to write at all rather than run without it;
  * OVADRIVE_TEST_NO_NOFOLLOW exercises that refusal deterministically.
  * O_TRUNC is deliberately absent: open only creates a missing file, and the
- * existing contents are truncated later through the validated descriptor. */
+ * existing contents are truncated later through the validated descriptor.
+ * The file is created with O_EXCL first so the tool knows whether the object
+ * it opened is one it made; a second open without O_CREAT then never creates
+ * or replaces anything, so a failure before truncation cannot discard a
+ * pre-existing file the tool never created. */
 #if defined(O_NOFOLLOW) && !defined(OVADRIVE_TEST_NO_NOFOLLOW)
 #define OUTPUT_NOFOLLOW_AVAILABLE 1
-#define OUTPUT_OPEN_FLAGS (O_WRONLY | O_CREAT | O_NOFOLLOW)
+#define OUTPUT_CREATE_FLAGS (O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW)
+#define OUTPUT_OPEN_FLAGS (O_WRONLY | O_NOFOLLOW)
 #else
 #define OUTPUT_NOFOLLOW_AVAILABLE 0
-#define OUTPUT_OPEN_FLAGS (O_WRONLY | O_CREAT)
+#define OUTPUT_CREATE_FLAGS (O_WRONLY | O_CREAT | O_EXCL)
+#define OUTPUT_OPEN_FLAGS (O_WRONLY)
 #endif
 
 enum exit_status {
@@ -505,9 +511,18 @@ static int write_capture(const struct run_spec *spec, const uint32_t *pixels,
     struct stat info;
     size_t byte_count;
     bool written;
+    bool created = false;
     FILE *out;
-    int fd = open(spec->output, OUTPUT_OPEN_FLAGS, 0644);
+    int fd = open(spec->output, OUTPUT_CREATE_FLAGS, 0644);
 
+    if (fd >= 0) {
+        /* This open made the object, so a later refusal may discard it. */
+        created = true;
+    } else if (errno == EEXIST) {
+        /* The file existed before this run: open it without creating or
+         * replacing it, and never discard it before truncation succeeds. */
+        fd = open(spec->output, OUTPUT_OPEN_FLAGS, 0644);
+    }
     if (fd < 0) {
         puts("outcome=host-error reason=host");
         return EXIT_HOST_ERROR;
@@ -535,7 +550,12 @@ static int write_capture(const struct run_spec *spec, const uint32_t *pixels,
      * never through the path. */
     if (ftruncate(fd, 0) != 0) {
         (void)close(fd);
-        discard_output(spec->output, &info);
+        /* The failed truncation changed nothing. Discard only an empty file
+         * this open created; a pre-existing file is left byte-for-byte
+         * intact for the caller to inspect. */
+        if (created) {
+            discard_output(spec->output, &info);
+        }
         puts("outcome=host-error reason=host");
         return EXIT_HOST_ERROR;
     }
