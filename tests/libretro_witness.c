@@ -675,6 +675,74 @@ static bool test_seam_replacement_leaves_one_path(uint8_t *track)
     return passed;
 }
 
+/* The control differs from the retained expected frame in exactly the backdrop
+ * band, and every differing word is attributable to palette entry 0 alone.
+ * Leaves the control session active for the refusal case. */
+static bool test_wrong_palette_control(void)
+{
+    uint8_t *rom = (uint8_t *)malloc(AUTHORED_SEAM_ROM_SIZE);
+    size_t differing = 0U;
+    bool attributable = true;
+    bool passed;
+    size_t index;
+
+    if (rom == NULL || !authored_seam_fixture_build(rom, 1U)) {
+        free(rom);
+        return false;
+    }
+    host.accept_xrgb8888 = true;
+    host.input_mask = 0U;
+    clear_outputs();
+    passed = load_track(rom, AUTHORED_SEAM_ROM_SIZE);
+    free(rom);
+    if (!passed) {
+        return false;
+    }
+    retro_run();
+    passed = seam_output_is(UINT32_C(0x00C0C0C0));
+    if (passed) {
+        for (index = 0U; index < PCFX_VIDEO_FRAME_MAX_PIXELS; ++index) {
+            if (host.frame[index] != seam_expected_frame[index]) {
+                ++differing;
+                if (seam_expected_frame[index] != UINT32_C(0x00404040) ||
+                    host.frame[index] != UINT32_C(0x00C0C0C0)) {
+                    attributable = false;
+                }
+            }
+        }
+        passed = differing == 30720U && attributable;
+    }
+    return passed;
+}
+
+/* A 1 MiB image without the authored magic is refused path-free and must leave
+ * the active control seam session rendering; teardown then suppresses output. */
+static bool test_magicless_seam_is_refused(void)
+{
+    uint8_t *rom = (uint8_t *)malloc(AUTHORED_SEAM_ROM_SIZE);
+    bool passed;
+
+    if (rom == NULL || !authored_seam_fixture_build(rom, 0U)) {
+        free(rom);
+        return false;
+    }
+    rom[0] = (uint8_t)(rom[0] ^ UINT8_C(1));
+    clear_outputs();
+    passed = !load_track(rom, AUTHORED_SEAM_ROM_SIZE) &&
+             host.last_log_level == RETRO_LOG_WARN &&
+             strstr(host.last_log, "OVASEAM1") != NULL &&
+             strchr(host.last_log, '/') == NULL;
+    free(rom);
+    clear_outputs();
+    retro_run();
+    passed = passed && seam_output_is(UINT32_C(0x00C0C0C0));
+    retro_unload_game();
+    clear_outputs();
+    retro_run();
+    return passed && host.video_calls == 0U && host.audio_batch_calls == 0U &&
+           host.audio_sample_calls == 0U;
+}
+
 static bool test_unload_suppresses_output(void)
 {
     unsigned frames_before = host.video_calls;
@@ -750,6 +818,11 @@ int main(void)
     report_test("a later load releases the previous content and leaves one "
                 "path active",
                 test_seam_replacement_leaves_one_path(track));
+    report_test("the wrong-palette variant changes exactly the backdrop",
+                test_wrong_palette_control());
+    report_test("a magic-less 1 MiB image is refused and keeps the seam "
+                "session",
+                test_magicless_seam_is_refused());
     retro_deinit();
 
     printf("1..%u\n", test_number);
