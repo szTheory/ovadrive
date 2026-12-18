@@ -82,6 +82,11 @@ public_check=$PWD/tools/check-public-tree.sh
     git -C "$repo" add x.png
     hygiene_case staged-image 1 'capture image'
 
+    repo=$(hygiene_repo staged-avif)
+    : >"$repo/x.avif"
+    git -C "$repo" add x.avif
+    hygiene_case staged-avif 1 'capture image'
+
     repo=$(hygiene_repo staged-data-uri)
     printf '%s%s%s\n' "$uri" 'image/png;' 'base64,AAAA' >"$repo/x"
     git -C "$repo" add x

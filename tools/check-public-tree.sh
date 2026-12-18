@@ -43,10 +43,15 @@ set -- \
     ':(top,icase)*.gif' ':(top,icase)*.webp' ':(top,icase)*.bmp' \
     ':(top,icase)*.tif' ':(top,icase)*.tiff' ':(top,icase)*.ico' \
     ':(top,icase)*.ppm' ':(top,icase)*.pgm' ':(top,icase)*.pnm' \
+    ':(top,icase)*.avif' ':(top,icase)*.heic' ':(top,icase)*.jxl' \
+    ':(top,icase)*.svg' ':(top,icase)*.tga' ':(top,icase)*.dds' \
     ':(top,icase)*.mkv' ':(top,icase)*.webm' ':(top,icase)*.mp4' \
     ':(top,icase)*.avi' ':(top,icase)*.mov' ':(top,icase)*.m4v' \
+    ':(top,icase)*.mpg' ':(top,icase)*.mpeg' \
     ':(top,icase)*.raw' ':(top,icase)*.pcm' ':(top,icase)*.wav' \
-    ':(top,icase)*.flac'
+    ':(top,icase)*.flac' ':(top,icase)*.m4a' ':(top,icase)*.ogg' \
+    ':(top,icase)*.opus' ':(top,icase)*.aac' ':(top,icase)*.mp3' \
+    ':(top,icase)*.aiff'
 if [ "$mode" = --index ]; then
     captures=$(git ls-files -- "$@" ":(top,exclude)$authored")
 else
