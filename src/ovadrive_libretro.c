@@ -340,15 +340,26 @@ void retro_get_system_info(struct retro_system_info *info)
 
 void retro_get_system_av_info(struct retro_system_av_info *info)
 {
+    /* RetroArch sizes its video driver, and therefore the recording stream,
+     * from the geometry this call reports after load_game. A later
+     * SET_GEOMETRY only moves the viewport, so seam content must report its
+     * own 512x480 base here or the recording is initialized at the
+     * diagnostic's 32x24. The maximum stays 512x480 for both kinds. */
+    bool seam = active_kind == ACTIVE_SEAM;
+    unsigned base_width = seam ? PCFX_VIDEO_FRAME_MAX_WIDTH
+                               : PCFX_DIAG_FRAME_WIDTH;
+    unsigned base_height = seam ? PCFX_VIDEO_FRAME_MAX_HEIGHT
+                                : PCFX_DIAG_FRAME_HEIGHT;
+
     if (info == NULL) {
         return;
     }
-    info->geometry.base_width = PCFX_DIAG_FRAME_WIDTH;
-    info->geometry.base_height = PCFX_DIAG_FRAME_HEIGHT;
+    info->geometry.base_width = base_width;
+    info->geometry.base_height = base_height;
     info->geometry.max_width = PCFX_VIDEO_FRAME_MAX_WIDTH;
     info->geometry.max_height = PCFX_VIDEO_FRAME_MAX_HEIGHT;
     info->geometry.aspect_ratio =
-        (float)PCFX_DIAG_FRAME_WIDTH / (float)PCFX_DIAG_FRAME_HEIGHT;
+        (float)base_width / (float)base_height;
     info->timing.fps =
         (double)PCFX_DIAG_PCM_RATE / (double)PCFX_DIAG_PCM_FRAMES;
     info->timing.sample_rate = (double)PCFX_DIAG_PCM_RATE;

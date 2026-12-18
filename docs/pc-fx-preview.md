@@ -54,11 +54,13 @@ retroarch --config "/absolute/path/preview.cfg" \
 
 The expected seam launch shows a 512 by 480 XRGB8888 frame built from exactly
 two colours: 30,720 palette-entry-0 backdrop pixels at `0x404040` and 215,040
-direct `0x808080` pixels. Each delivered frame is followed by 800 stereo PCM
-frames of silence at 48 kHz. The fixture loads no firmware, disc, save or
-network access. `seam-control.ovm` is the shipped wrong-palette control: it
-differs only in the 30,720 backdrop pixels (`0xC0C0C0`), so the expected
-recording is attributable to the palette path.
+direct `0x808080` pixels. Seam content reports 512 by 480 as its base AV
+geometry, so a recording frontend sizes its video stream for the seam rather
+than for the diagnostic's 32 by 24. Each delivered frame is followed by 800
+stereo PCM frames of silence at 48 kHz. The fixture loads no firmware, disc,
+save or network access. `seam-control.ovm` is the shipped wrong-palette
+control: it differs only in the 30,720 backdrop pixels (`0xC0C0C0`), so the
+expected recording is attributable to the palette path.
 
 For an optional ES-DE route, add a temporary custom PC-FX system entry and
 select its `Ovadrive preview` RetroArch command. Keep the same dedicated

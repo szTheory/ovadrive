@@ -605,6 +605,7 @@ static bool seam_output_is(uint32_t backdrop)
 static bool test_seam_content_delivers_frame(void)
 {
     uint8_t *rom = (uint8_t *)malloc(AUTHORED_SEAM_ROM_SIZE);
+    struct retro_system_av_info av_info;
     bool passed;
 
     if (rom == NULL || !authored_seam_fixture_build(rom, 0U)) {
@@ -615,6 +616,20 @@ static bool test_seam_content_delivers_frame(void)
     host.input_mask = 0U;
     clear_outputs();
     if (!load_track(rom, AUTHORED_SEAM_ROM_SIZE)) {
+        free(rom);
+        return false;
+    }
+    /* The frontend sizes its video driver and recording stream from this call
+     * after load, so seam content must report 512x480 as its base geometry. */
+    memset(&av_info, 0, sizeof(av_info));
+    retro_get_system_av_info(&av_info);
+    if (av_info.geometry.base_width != PCFX_VIDEO_FRAME_MAX_WIDTH ||
+        av_info.geometry.base_height != PCFX_VIDEO_FRAME_MAX_HEIGHT ||
+        av_info.geometry.max_width != PCFX_VIDEO_FRAME_MAX_WIDTH ||
+        av_info.geometry.max_height != PCFX_VIDEO_FRAME_MAX_HEIGHT ||
+        av_info.geometry.aspect_ratio !=
+            (float)PCFX_VIDEO_FRAME_MAX_WIDTH /
+                (float)PCFX_VIDEO_FRAME_MAX_HEIGHT) {
         free(rom);
         return false;
     }
@@ -657,6 +672,18 @@ static bool test_seam_replacement_leaves_one_path(uint8_t *track)
      * same array in place without restoring it. */
     authored_track_build(track);
     passed = passed && load_track(track, AUTHORED_TRACK_SIZE);
+    /* The diagnostic reports its own 32x24 base geometry again after the
+     * seam session, so the frontend is never left sized for 512x480. */
+    {
+        struct retro_system_av_info av_info;
+        memset(&av_info, 0, sizeof(av_info));
+        retro_get_system_av_info(&av_info);
+        passed = passed &&
+                 av_info.geometry.base_width == PCFX_DIAG_FRAME_WIDTH &&
+                 av_info.geometry.base_height == PCFX_DIAG_FRAME_HEIGHT &&
+                 av_info.geometry.max_width == PCFX_VIDEO_FRAME_MAX_WIDTH &&
+                 av_info.geometry.max_height == PCFX_VIDEO_FRAME_MAX_HEIGHT;
+    }
     clear_outputs();
     retro_run();
     passed = passed && host.video_calls == 1U &&
