@@ -1,5 +1,6 @@
 #include "authored_track.h"
 #include "libretro.h"
+#include "pcfx_machine.h"
 
 #include <stdbool.h>
 #include <stdarg.h>
@@ -39,6 +40,10 @@ struct host_state {
     unsigned video_height;
     size_t video_pitch;
     uint32_t first_pixel;
+    /* The whole delivered frame, copied into host-owned storage. */
+    uint32_t frame[PCFX_DIAG_FRAME_WIDTH * PCFX_DIAG_FRAME_HEIGHT];
+    size_t frame_pixels;
+    bool frame_uniform;
     size_t audio_frames;
     bool audio_partial; /* Accept at most audio_accept frames per call. */
     size_t audio_accept;
@@ -106,9 +111,30 @@ static void RETRO_CALLCONV host_video_refresh(const void *data,
     host.video_height = height;
     host.video_pitch = pitch;
     host.first_pixel = 0U;
+    host.frame_pixels = 0U;
+    host.frame_uniform = false;
     if (data != NULL && width != 0U && height != 0U &&
         pitch >= sizeof(host.first_pixel)) {
         memcpy(&host.first_pixel, data, sizeof(host.first_pixel));
+        if ((size_t)width * height <=
+                sizeof(host.frame) / sizeof(host.frame[0]) &&
+            pitch >= (size_t)width * sizeof(host.frame[0])) {
+            const unsigned char *bytes = (const unsigned char *)data;
+            unsigned row;
+            size_t index;
+            for (row = 0U; row < height; ++row) {
+                memcpy(&host.frame[(size_t)row * width],
+                       bytes + (size_t)row * pitch,
+                       (size_t)width * sizeof(host.frame[0]));
+            }
+            host.frame_pixels = (size_t)width * height;
+            host.frame_uniform = host.frame_pixels != 0U;
+            for (index = 1U; index < host.frame_pixels; ++index) {
+                if (host.frame[index] != host.frame[0]) {
+                    host.frame_uniform = false;
+                }
+            }
+        }
     }
 }
 
@@ -199,12 +225,31 @@ static void clear_outputs(void)
     host.video_height = 0U;
     host.video_pitch = 0U;
     host.first_pixel = 0U;
+    host.frame_pixels = 0U;
+    host.frame_uniform = false;
     host.audio_frames = 0U;
     host.first_left = 0;
     host.first_right = 0;
     host.last_sample_left = 0;
     host.last_sample_right = 0;
     memset(host.audio_samples, 0, sizeof(host.audio_samples));
+}
+
+static bool delivered_frame_is_uniform(uint32_t expected)
+{
+    size_t index;
+
+    if (host.frame_pixels !=
+            (size_t)PCFX_DIAG_FRAME_WIDTH * PCFX_DIAG_FRAME_HEIGHT ||
+        !host.frame_uniform) {
+        return false;
+    }
+    for (index = 0U; index < host.frame_pixels; ++index) {
+        if (host.frame[index] != expected) {
+            return false;
+        }
+    }
+    return true;
 }
 
 static bool captured_pcm_is_square_stereo(void)
@@ -329,6 +374,7 @@ static bool test_load_run_input_reset_and_audio(uint8_t *track)
         host.video_width != 32U || host.video_height != 24U ||
         host.video_pitch != 32U * sizeof(uint32_t) ||
         neutral_pixel != EXPECTED_NEUTRAL_PIXEL ||
+        !delivered_frame_is_uniform(EXPECTED_NEUTRAL_PIXEL) ||
         host.audio_frames != EXPECTED_AUDIO_FRAMES ||
         neutral_pcm != EXPECTED_NEUTRAL_PCM ||
         host.first_right != EXPECTED_NEUTRAL_PCM ||
@@ -343,6 +389,7 @@ static bool test_load_run_input_reset_and_audio(uint8_t *track)
         if (host.video_calls != button + 2U ||
             host.audio_batch_calls != button + 2U ||
             host.first_pixel != button_pixels[button] ||
+            !delivered_frame_is_uniform(button_pixels[button]) ||
             host.audio_frames != EXPECTED_AUDIO_FRAMES ||
             host.first_left != host.first_right ||
             !captured_pcm_is_square_stereo()) {
@@ -585,6 +632,10 @@ int main(void)
                     retro_get_memory_data(0U) == NULL &&
                     retro_get_memory_size(0U) == 0U &&
                     retro_get_region() == RETRO_REGION_NTSC);
+    report_test("serialize stays unimplemented until a real state predicate",
+                retro_serialize_size() == 0U &&
+                    !retro_serialize(NULL, 0U) &&
+                    !retro_unserialize(NULL, 0U));
     retro_deinit();
 
     printf("1..%u\n", test_number);
