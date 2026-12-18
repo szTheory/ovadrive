@@ -9,7 +9,7 @@
 #include <stdlib.h>
 #include <string.h>
 
-#define WITNESS_PC UINT32_C(0xffffff00)
+#define WITNESS_PC UINT32_C(0xfffffe00)
 /* The Phase 7 probe record puts the first raster wrap near attempt 119673 for
  * this authored loop; use a fixed budget past it for one wrap. */
 #define ONE_WRAP_BUDGET 200000U
@@ -75,9 +75,9 @@ static bool emit_instruction(uint8_t *rom,
 
 static bool emit_reset_jump(uint8_t *rom)
 {
-    /* JR -0xf0 from reset to WITNESS_PC. */
+    /* JR -0x1f0 from reset to WITNESS_PC. */
     return emit_instruction(rom, PCFX_RESET_PC, UINT16_C(0xabff),
-                            UINT16_C(0xff10));
+                            UINT16_C(0xfe10));
 }
 
 static bool emit_jr_self(uint8_t *rom, uint32_t address)
@@ -165,8 +165,8 @@ static bool build_vce_backdrop(uint8_t *rom)
 }
 
 /* One authored write-only program, used to prove the seam stays invisible to
- * the guest. It touches VDC control and data, VCE picture mode and KING data
- * memory, then loops. */
+ * the guest. It touches VDC control and data, every retained VCE encoder
+ * register and KING data memory, then loops. */
 static bool build_guest_program(uint8_t *rom)
 {
     static const struct {
@@ -184,6 +184,18 @@ static bool build_guest_program(uint8_t *rom)
         {UINT32_C(0x0504), UINT16_C(0x1111)},
         {UINT32_C(0x0300), UINT16_C(0x0000)}, /* VCE select picture mode */
         {UINT32_C(0x0304), UINT16_C(0x0300)},
+        {UINT32_C(0x0300), UINT16_C(0x0001)}, /* VCE select palette offset */
+        {UINT32_C(0x0304), UINT16_C(0x0000)},
+        {UINT32_C(0x0300), UINT16_C(0x0002)}, /* VCE select palette data */
+        {UINT32_C(0x0304), UINT16_C(0x8088)},
+        {UINT32_C(0x0300), UINT16_C(0x0004)}, /* VCE palette offsets */
+        {UINT32_C(0x0304), UINT16_C(0x0001)},
+        {UINT32_C(0x0300), UINT16_C(0x0005)},
+        {UINT32_C(0x0304), UINT16_C(0x0002)},
+        {UINT32_C(0x0300), UINT16_C(0x0006)},
+        {UINT32_C(0x0304), UINT16_C(0x0003)},
+        {UINT32_C(0x0300), UINT16_C(0x0007)},
+        {UINT32_C(0x0304), UINT16_C(0x00ff)},
         {UINT32_C(0x0600), UINT16_C(0x0040)}, /* KING select 0x40 */
         {UINT32_C(0x0604), UINT16_C(0x0001)}, /* KING transfer enable */
         {UINT32_C(0x0600), UINT16_C(0x000d)}, /* KING DMA address */
@@ -735,6 +747,116 @@ static void test_second_reset_clears_vce_state(void)
     free(rom);
 }
 
+/* One authored conversion fixture. The literal expected pixel is the oracle;
+ * the implementation is never asked to derive it. */
+static void test_conversion_fixture(const char *name,
+                                    uint16_t entry,
+                                    uint32_t expected)
+{
+    struct pcfx_machine *machine = new_machine();
+    bool passed = machine != NULL;
+    if (passed) {
+        machine->video_frame.palette[0] = entry;
+        machine->video_frame.compositor_control = UINT16_C(0x0100);
+        pcfx_video_compose_frame(machine);
+        passed = machine->video_frame.valid &&
+                 machine->video_frame.counter == 1U &&
+                 machine->video_frame.width == (uint16_t)512U &&
+                 machine->video_frame.height == (uint16_t)480U &&
+                 frame_pixels_equal(&machine->video_frame, expected);
+    }
+    report_test(name, passed, NULL);
+    free(machine);
+}
+
+/* Ten literal Y8U4V4 -> 0x00RRGGBB fixtures from the pinned reference. */
+static void test_conversion_fixtures(void)
+{
+    test_conversion_fixture("entry 0x0000 converts to 0x00007C00", 0x0000U,
+                            UINT32_C(0x00007C00));
+    test_conversion_fixture("entry 0x0088 converts to 0x00000000", 0x0088U,
+                            UINT32_C(0x00000000));
+    test_conversion_fixture("entry 0x8088 converts to 0x00808080", 0x8088U,
+                            UINT32_C(0x00808080));
+    test_conversion_fixture("entry 0xFF88 converts to 0x00FFFFFF", 0xFF88U,
+                            UINT32_C(0x00FFFFFF));
+    test_conversion_fixture("entry 0x80A8 converts to 0x008074C1", 0x80A8U,
+                            UINT32_C(0x008074C1));
+    test_conversion_fixture("entry 0x80C8 converts to 0x008067FF", 0x80C8U,
+                            UINT32_C(0x008067FF));
+    test_conversion_fixture("entry 0x8008 converts to 0x0080B200", 0x8008U,
+                            UINT32_C(0x0080B200));
+    test_conversion_fixture("entry 0x8018 converts to 0x0080AC00", 0x8018U,
+                            UINT32_C(0x0080AC00));
+    test_conversion_fixture("entry 0xFFFF converts to 0x00FF92FF", 0xFFFFU,
+                            UINT32_C(0x00FF92FF));
+    test_conversion_fixture("entry 0x1234 converts to 0x00005600", 0x1234U,
+                            UINT32_C(0x00005600));
+}
+
+static void test_backdrop_zero_palette_is_not_black(void)
+{
+    struct pcfx_machine *machine = new_machine();
+    bool passed = machine != NULL;
+    if (passed) {
+        /* Entry 0 stays 0x0000 from the cold reset. */
+        machine->video_frame.compositor_control = UINT16_C(0x0100);
+        pcfx_video_compose_frame(machine);
+        passed = machine->video_frame.valid &&
+                 frame_pixels_equal(&machine->video_frame,
+                                    UINT32_C(0x00007C00));
+    }
+    report_test("a layer over an unwritten palette is 0x00007C00, not black",
+                passed, NULL);
+    free(machine);
+}
+
+static void test_backdrop_uses_entry_zero_not_entry_one(void)
+{
+    static const struct authored_write writes[] = {
+        {UINT32_C(0x0300), UINT16_C(0x0001)},
+        {UINT32_C(0x0304), UINT16_C(0x0000)},
+        {UINT32_C(0x0300), UINT16_C(0x0002)},
+        {UINT32_C(0x0304), UINT16_C(0x8088)}, /* entry 0 */
+        {UINT32_C(0x0304), UINT16_C(0x80A8)}, /* entry 1 */
+        {UINT32_C(0x0300), UINT16_C(0x0000)},
+        {UINT32_C(0x0304), UINT16_C(0x0100)}  /* layer bit */
+    };
+    uint8_t *rom = new_rom();
+    struct pcfx_machine *machine = new_machine();
+    bool passed = rom != NULL && machine != NULL &&
+                  build_writes(rom, writes,
+                               sizeof(writes) / sizeof(writes[0])) &&
+                  pcfx_machine_reset(machine, rom, PCFX_ROM_SIZE);
+    if (passed) {
+        machine->video_frame.enabled = true;
+        (void)run_until_valid(machine, ONE_WRAP_BUDGET);
+        passed = machine->video_frame.valid &&
+                 machine->video_frame.counter == 1U &&
+                 frame_pixels_equal(&machine->video_frame,
+                                    UINT32_C(0x00808080));
+    }
+    report_test("the backdrop is entry 0, not the distinct entry 1", passed,
+                NULL);
+    free(machine);
+    free(rom);
+}
+
+static void test_video_disabled_composes_black(void)
+{
+    struct pcfx_machine *machine = new_machine();
+    bool passed = machine != NULL;
+    if (passed) {
+        machine->video_frame.palette[0] = UINT16_C(0x8088);
+        pcfx_video_compose_frame(machine);
+        passed = machine->video_frame.valid &&
+                 frame_pixels_are_zero(&machine->video_frame);
+    }
+    report_test("no layer bit composes 0x00000000 with a non-zero palette",
+                passed, NULL);
+    free(machine);
+}
+
 static void test_two_run_determinism(void)
 {
     uint8_t *rom = new_rom();
@@ -1142,6 +1264,10 @@ int main(int argc, char **argv)
     test_vce_decode_accessors();
     test_vce_frame_lines_accessor();
     test_second_reset_clears_vce_state();
+    test_conversion_fixtures();
+    test_backdrop_zero_palette_is_not_black();
+    test_backdrop_uses_entry_zero_not_entry_one();
+    test_video_disabled_composes_black();
     test_two_run_determinism();
     test_frame_comparison_is_live();
     test_counter_liveness();
