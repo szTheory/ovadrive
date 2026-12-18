@@ -212,6 +212,26 @@ static bool build_guest_program(uint8_t *rom)
         {UINT32_C(0x0606), UINT16_C(0x0004)},
         {UINT32_C(0x0600), UINT16_C(0x000e)}, /* KING DMA data */
         {UINT32_C(0x0604), UINT16_C(0x1111)},
+        {UINT32_C(0x0600), UINT16_C(0x0012)}, /* KING BG0 priority */
+        {UINT32_C(0x0604), UINT16_C(0x0003)},
+        {UINT32_C(0x0600), UINT16_C(0x0013)}, /* KING microprogram address */
+        {UINT32_C(0x0604), UINT16_C(0x0000)},
+        {UINT32_C(0x0600), UINT16_C(0x0014)}, /* KING microprogram data */
+        {UINT32_C(0x0604), UINT16_C(0x0008)},
+        {UINT32_C(0x0600), UINT16_C(0x0016)}, /* KING BG0 scroll mode */
+        {UINT32_C(0x0604), UINT16_C(0x0001)},
+        {UINT32_C(0x0600), UINT16_C(0x0020)}, /* KING BG0 BAT base */
+        {UINT32_C(0x0604), UINT16_C(0x0010)},
+        {UINT32_C(0x0600), UINT16_C(0x0021)}, /* KING BG0 CG base */
+        {UINT32_C(0x0604), UINT16_C(0x0020)},
+        {UINT32_C(0x0600), UINT16_C(0x002c)}, /* KING BG0 size */
+        {UINT32_C(0x0604), UINT16_C(0x3333)},
+        {UINT32_C(0x0600), UINT16_C(0x0030)}, /* KING BG0 X scroll */
+        {UINT32_C(0x0604), UINT16_C(0x0000)},
+        {UINT32_C(0x0300), UINT16_C(0x0008)}, /* VCE priority 0 */
+        {UINT32_C(0x0304), UINT16_C(0x0007)},
+        {UINT32_C(0x0300), UINT16_C(0x0009)}, /* VCE priority 1 */
+        {UINT32_C(0x0304), UINT16_C(0x0000)},
         {UINT32_C(0x0600), UINT16_C(0x0020)}, /* KING BG0 BAT base */
         {UINT32_C(0x0604), UINT16_C(0x0000)}
     };
@@ -262,6 +282,27 @@ static bool frame_pixels_equal(const struct pcfx_video_frame *frame,
         }
     }
     return true;
+}
+
+/* One composed pixel, row-major with no padding. */
+static uint32_t frame_pixel_at(const struct pcfx_video_frame *frame,
+                               uint32_t x,
+                               uint32_t y)
+{
+    return frame->pixels[y * PCFX_VIDEO_FRAME_MAX_WIDTH + x];
+}
+
+/* How many composed pixels differ from one authored value. */
+static uint32_t frame_count_not_equal(const struct pcfx_video_frame *frame,
+                                      uint32_t value)
+{
+    uint32_t count = 0U;
+    for (uint32_t i = 0U; i < PCFX_VIDEO_FRAME_MAX_PIXELS; ++i) {
+        if (frame->pixels[i] != value) {
+            ++count;
+        }
+    }
+    return count;
 }
 
 /* Steps until the seam reports a completed frame, or the budget runs out.
@@ -1231,6 +1272,323 @@ static void test_second_reset_clears_vce_state(void)
     free(rom);
 }
 
+/* Builds the eligible fixture, applies one optional mutation and composes one
+ * frame. The caller owns the machine. */
+static struct pcfx_machine *composed_bg0_fixture(
+    void (*mutate)(struct pcfx_machine *machine))
+{
+    struct pcfx_machine *machine = new_machine();
+    if (machine == NULL) {
+        return NULL;
+    }
+    build_bg0_fixture(machine);
+    if (mutate != NULL) {
+        mutate(machine);
+    }
+    pcfx_video_compose_frame(machine);
+    return machine;
+}
+
+/* One uniform-frame case: the fixture with an optional mutation must compose
+ * one exact literal for every pixel. The literal is the oracle. */
+static void check_bg0_frame(const char *name,
+                            void (*mutate)(struct pcfx_machine *machine),
+                            uint32_t expected)
+{
+    struct pcfx_machine *machine = composed_bg0_fixture(mutate);
+    bool passed = machine != NULL && machine->video_frame.valid &&
+                  machine->video_frame.counter == 1U &&
+                  machine->video_frame.width == (uint16_t)512U &&
+                  machine->video_frame.height == (uint16_t)480U &&
+                  frame_pixels_equal(&machine->video_frame, expected);
+    report_test(name, passed, NULL);
+    free(machine);
+}
+
+/* A bounded (non-endless) 1x1 BAT: only source lines and columns 0 to 7 can
+ * draw, so the layer covers exactly the top-left 16x16 output block. */
+static void mutate_bg0_scrollless(struct pcfx_machine *machine)
+{
+    machine->king_bg0.scroll_mode = 0U;
+}
+
+/* Only pixel 0 of each 8-pixel CG row is index 1; the second halfword of the
+ * row is zero, so pixel 4 stays transparent. */
+static void mutate_bg0_transparent_rows(struct pcfx_machine *machine)
+{
+    machine->king_bg0.scroll_mode = 0U;
+    for (uint32_t r = 0U; r < 8U; ++r) {
+        machine->king_memory[0][0x8000U + 2U * r] = UINT16_C(0x1000);
+        machine->king_memory[0][0x8000U + 2U * r + 1U] = UINT16_C(0x0000);
+    }
+}
+
+/* BAT bank 0 selects palette entry 1, the same grey the baseline bank 1
+ * reaches through entry 17. */
+static void mutate_bg0_bank_zero(struct pcfx_machine *machine)
+{
+    machine->king_memory[0][0x4000] = UINT16_C(0x0000);
+}
+
+/* BAT bank 1 with entry 17 made white. */
+static void mutate_bg0_bank_one_white(struct pcfx_machine *machine)
+{
+    machine->video_frame.palette[17] = UINT16_C(0xFF88);
+}
+
+/* Offset 1 doubles to a composed index shift of 2: bank 0, pixel 1 lands on
+ * palette entry 3. */
+static void mutate_bg0_offset_one(struct pcfx_machine *machine)
+{
+    machine->king_memory[0][0x4000] = UINT16_C(0x0000);
+    machine->video_frame.palette_offsets[1] = UINT16_C(1);
+    machine->video_frame.palette[3] = UINT16_C(0xFF88);
+}
+
+static void mutate_bg0_without_enable(struct pcfx_machine *machine)
+{
+    machine->video_frame.compositor_control = UINT16_C(0x0100);
+}
+
+static void mutate_bg0_hidden_priority(struct pcfx_machine *machine)
+{
+    machine->video_frame.compositor_priority[1] = UINT16_C(0x000f);
+}
+
+static void mutate_bg0_zero_king_priority(struct pcfx_machine *machine)
+{
+    machine->king_bg0.priority = UINT32_C(0);
+}
+
+static void mutate_bg0_program_control_off(struct pcfx_machine *machine)
+{
+    machine->king_program_control = UINT32_C(0);
+}
+
+static void mutate_bg0_mode_one(struct pcfx_machine *machine)
+{
+    machine->king_background_mode = UINT32_C(0x0001);
+}
+
+/* Mode 2 without BAT bit 3, with a microprogram that otherwise matches it, so
+ * the decline is the mode requirement itself and not the microprogram scan. */
+static void mutate_bg0_mode_two_without_bat_bit(struct pcfx_machine *machine)
+{
+    static const uint16_t microprogram[16] = {
+        UINT16_C(0x0000), UINT16_C(0x0001), UINT16_C(0x0010),
+        UINT16_C(0x0100), UINT16_C(0x0100), UINT16_C(0x0100),
+        UINT16_C(0x0100), UINT16_C(0x0100), UINT16_C(0x0100),
+        UINT16_C(0x0100), UINT16_C(0x0100), UINT16_C(0x0100),
+        UINT16_C(0x0100), UINT16_C(0x0100), UINT16_C(0x0100),
+        UINT16_C(0x0100)
+    };
+    machine->king_background_mode = UINT32_C(0x0002);
+    for (unsigned i = 0U; i < 16U; ++i) {
+        machine->king_bg0.microprogram[i] = microprogram[i];
+    }
+}
+
+static void mutate_bg0_size_width_out_of_range(struct pcfx_machine *machine)
+{
+    machine->king_bg0.size = UINT32_C(0x2233);
+}
+
+static void mutate_bg0_size_main_sub_mismatch(struct pcfx_machine *machine)
+{
+    machine->king_bg0.size = UINT32_C(0x3344);
+}
+
+static void mutate_bg0_affine_master(struct pcfx_machine *machine)
+{
+    machine->king_bg0.priority |= UINT32_C(0x1000);
+}
+
+static void mutate_bg0_no_bat_fetch(struct pcfx_machine *machine)
+{
+    machine->king_bg0.microprogram[2] = UINT16_C(0x0100);
+}
+
+static void mutate_bg0_skewed_cg_order(struct pcfx_machine *machine)
+{
+    machine->king_bg0.microprogram[0] = UINT16_C(0x0009);
+    machine->king_bg0.microprogram[1] = UINT16_C(0x0008);
+}
+
+static void mutate_bg0_endless_sub_base(struct pcfx_machine *machine)
+{
+    machine->king_bg0.sub_cg_base = UINT32_C(0x21);
+}
+
+static void mutate_bg0_mask_on(struct pcfx_machine *machine)
+{
+    machine->video_frame.bg0_masked = true;
+}
+
+static void mutate_bg0_mask_off(struct pcfx_machine *machine)
+{
+    machine->video_frame.bg0_masked = false;
+}
+
+/* The 2x mapping: source line 0 is output rows 0 and 1, source column 0 is
+ * output columns 0 and 1, and an 8x8 source tile is a 16x16 output block.
+ * Everything outside it is the entry-0 backdrop. */
+static void test_bg0_bounded_geometry(void)
+{
+    struct pcfx_machine *machine = composed_bg0_fixture(mutate_bg0_scrollless);
+    bool passed = machine != NULL && machine->video_frame.valid;
+    if (passed) {
+        const struct pcfx_video_frame *frame = &machine->video_frame;
+        passed = frame_pixel_at(frame, 0U, 0U) == UINT32_C(0x00808080) &&
+                 frame_pixel_at(frame, 1U, 1U) == UINT32_C(0x00808080) &&
+                 frame_pixel_at(frame, 15U, 15U) == UINT32_C(0x00808080) &&
+                 frame_pixel_at(frame, 16U, 0U) == UINT32_C(0x00007C00) &&
+                 frame_pixel_at(frame, 0U, 16U) == UINT32_C(0x00007C00) &&
+                 frame_count_not_equal(frame, UINT32_C(0x00007C00)) == 256U;
+    }
+    report_test("a bounded 1x1 BAT covers exactly a 16x16 output block", passed,
+                NULL);
+    free(machine);
+}
+
+/* Palette index 0 is transparent: pixel 0 of each row is index 1, pixel 4
+ * stays the backdrop. */
+static void test_bg0_transparency(void)
+{
+    struct pcfx_machine *machine =
+        composed_bg0_fixture(mutate_bg0_transparent_rows);
+    bool passed = machine != NULL && machine->video_frame.valid;
+    if (passed) {
+        const struct pcfx_video_frame *frame = &machine->video_frame;
+        passed = frame_pixel_at(frame, 0U, 0U) == UINT32_C(0x00808080) &&
+                 frame_pixel_at(frame, 1U, 0U) == UINT32_C(0x00808080) &&
+                 frame_pixel_at(frame, 2U, 0U) == UINT32_C(0x00007C00) &&
+                 frame_pixel_at(frame, 8U, 0U) == UINT32_C(0x00007C00) &&
+                 frame_pixel_at(frame, 15U, 0U) == UINT32_C(0x00007C00);
+    }
+    report_test("BG0 pixel index 0 is transparent and shows the backdrop", passed,
+                NULL);
+    free(machine);
+}
+
+/* Sets a non-endless 2x2 BAT: row 0 holds bank 1 tile 0 (index 1, grey) then
+ * tile 1 (index 2, white); row 1 is written by the YScroll case. */
+static void build_bg0_scroll_fixture(struct pcfx_machine *machine)
+{
+    build_bg0_fixture(machine);
+    machine->king_bg0.size = UINT32_C(0x4444);
+    machine->king_bg0.scroll_mode = UINT32_C(0);
+    machine->king_memory[0][0x4000] = UINT16_C(0x1000);
+    machine->king_memory[0][0x4001] = UINT16_C(0x1001);
+    machine->video_frame.palette[17] = UINT16_C(0x8088);
+    machine->video_frame.palette[18] = UINT16_C(0xFF88);
+    for (uint32_t i = 0U; i < 16U; ++i) {
+        machine->king_memory[0][0x8000U + i] = UINT16_C(0x1111);
+        machine->king_memory[0][0x8010U + i] = UINT16_C(0x2222);
+    }
+}
+
+/* XScroll and YScroll shift the source window; a non-endless tile past the BAT
+ * is transparent and shows the backdrop. */
+static void test_bg0_scroll_window(void)
+{
+    struct pcfx_machine *machine = new_machine();
+    bool passed = machine != NULL;
+    if (passed) {
+        build_bg0_scroll_fixture(machine);
+        pcfx_video_compose_frame(machine);
+        passed = machine->video_frame.valid &&
+                 frame_pixel_at(&machine->video_frame, 0U, 0U) ==
+                     UINT32_C(0x00808080) &&
+                 frame_pixel_at(&machine->video_frame, 16U, 0U) ==
+                     UINT32_C(0x00FFFFFF) &&
+                 frame_pixel_at(&machine->video_frame, 32U, 0U) ==
+                     UINT32_C(0x00007C00);
+    }
+    report_test("x scroll 0 maps tile 0 to columns 0-15 and tile 1 to 16-31",
+                passed, NULL);
+    if (passed) {
+        machine->king_bg0.x_scroll = UINT32_C(8);
+        pcfx_video_compose_frame(machine);
+        passed = frame_pixel_at(&machine->video_frame, 0U, 0U) ==
+                     UINT32_C(0x00FFFFFF) &&
+                 frame_pixel_at(&machine->video_frame, 16U, 0U) ==
+                     UINT32_C(0x00007C00);
+    }
+    report_test("x scroll 8 starts the window at tile 1", passed, NULL);
+    if (passed) {
+        machine->king_bg0.x_scroll = UINT32_C(0);
+        machine->king_bg0.y_scroll = UINT32_C(8);
+        machine->king_memory[0][0x4002] = UINT16_C(0x1001);
+        machine->king_memory[0][0x4003] = UINT16_C(0x1001);
+        pcfx_video_compose_frame(machine);
+        passed = frame_pixel_at(&machine->video_frame, 0U, 0U) ==
+                     UINT32_C(0x00FFFFFF) &&
+                 frame_pixel_at(&machine->video_frame, 0U, 15U) ==
+                     UINT32_C(0x00FFFFFF) &&
+                 frame_pixel_at(&machine->video_frame, 0U, 16U) ==
+                     UINT32_C(0x00007C00);
+    }
+    report_test("y scroll 8 selects the second BAT row and stops at row 16",
+                passed, NULL);
+    free(machine);
+}
+
+/* Every gate control flips one baseline field and returns the frame to the
+ * backdrop. */
+static void test_bg0_gate_controls(void)
+{
+    check_bg0_frame("a clear VCE BG0 enable leaves only the backdrop",
+                    mutate_bg0_without_enable, UINT32_C(0x00007C00));
+    check_bg0_frame("a 0xF VCE priority nibble hides BG0",
+                    mutate_bg0_hidden_priority, UINT32_C(0x00007C00));
+    check_bg0_frame("a zero KING 0x12 BG0 priority is never drawn",
+                    mutate_bg0_zero_king_priority, UINT32_C(0x00007C00));
+    check_bg0_frame("a clear KING 0x15 bit 0 stops the microprogram",
+                    mutate_bg0_program_control_off, UINT32_C(0x00007C00));
+    check_bg0_frame("mode 1 declines to the backdrop", mutate_bg0_mode_one,
+                    UINT32_C(0x00007C00));
+    check_bg0_frame("mode 2 without BAT bit 3 declines to the backdrop",
+                    mutate_bg0_mode_two_without_bat_bit,
+                    UINT32_C(0x00007C00));
+    check_bg0_frame("a BGSize width nibble of 2 is out of range",
+                    mutate_bg0_size_width_out_of_range,
+                    UINT32_C(0x00007C00));
+    check_bg0_frame("BGSize main not equal to sub declines",
+                    mutate_bg0_size_main_sub_mismatch, UINT32_C(0x00007C00));
+    check_bg0_frame("the affine master enable declines",
+                    mutate_bg0_affine_master, UINT32_C(0x00007C00));
+    check_bg0_frame("a microprogram with no BAT fetch declines",
+                    mutate_bg0_no_bat_fetch, UINT32_C(0x00007C00));
+    check_bg0_frame("a skewed CG fetch order declines",
+                    mutate_bg0_skewed_cg_order, UINT32_C(0x00007C00));
+    check_bg0_frame("an endless sub-base mismatch declines",
+                    mutate_bg0_endless_sub_base, UINT32_C(0x00007C00));
+}
+
+/* The BAT high nibble selects the palette bank; the VCE 0x05 offset shifts the
+ * composed index. */
+static void test_bg0_palette_bank_and_offset(void)
+{
+    check_bg0_frame("BAT bank 0 selects palette entry 1",
+                    mutate_bg0_bank_zero, UINT32_C(0x00808080));
+    check_bg0_frame("BAT bank 1 selects palette entry 17",
+                    mutate_bg0_bank_one_white, UINT32_C(0x00FFFFFF));
+    check_bg0_frame("a zero palette offset uses palette entry 1",
+                    mutate_bg0_bank_zero, UINT32_C(0x00808080));
+    check_bg0_frame("palette offset 1 shifts the composed index to entry 3",
+                    mutate_bg0_offset_one, UINT32_C(0x00FFFFFF));
+}
+
+/* The host ablation is composition-only: it changes no machine state, and the
+ * same fixture draws again when it is clear. */
+static void test_bg0_host_mask(void)
+{
+    check_bg0_frame("the host bg0 mask composes only the entry-0 backdrop",
+                    mutate_bg0_mask_on, UINT32_C(0x00007C00));
+    check_bg0_frame("clearing the host bg0 mask composes the layer",
+                    mutate_bg0_mask_off, UINT32_C(0x00808080));
+}
+
 /* One authored conversion fixture. The literal expected pixel is the oracle;
  * the implementation is never asked to derive it. */
 static void test_conversion_fixture(const char *name,
@@ -1352,6 +1710,10 @@ static void test_two_run_determinism(void)
                   pcfx_machine_reset(second, rom, PCFX_ROM_SIZE);
     if (passed) {
         unsigned used;
+        /* Both machines get the same direct BG0 state, so the whole-frame
+         * comparison covers the composed layer's pixels too. */
+        build_bg0_fixture(first);
+        build_bg0_fixture(second);
         first->video_frame.enabled = true;
         second->video_frame.enabled = true;
         used = run_until_wrap(first, ONE_WRAP_BUDGET);
@@ -1754,6 +2116,12 @@ int main(int argc, char **argv)
     test_second_reset_clears_bg0_state();
     test_bg0_retention_ignores_host_flags();
     test_bg0_draws_end_to_end();
+    test_bg0_bounded_geometry();
+    test_bg0_transparency();
+    test_bg0_scroll_window();
+    test_bg0_palette_bank_and_offset();
+    test_bg0_gate_controls();
+    test_bg0_host_mask();
     test_refused_encoder_selects_stop_the_guest();
     test_vce_decode_accessors();
     test_vce_frame_lines_accessor();
