@@ -211,7 +211,7 @@ static bool metadata_matches_abi(const char *path,
         {"display_name", "Ovadrive PC-FX Preview", 0U, false},
         {"corename", "Ovadrive", 0U, false},
         {"display_version", "0.1", 0U, false},
-        {"supported_extensions", "ovd", 0U, false},
+        {"supported_extensions", "ovd|ovm", 0U, false},
         {"supports_no_game", "false", 0U, false},
         {"firmware_count", "0", 0U, false},
         {"license", "Apache-2.0", 0U, false},
@@ -517,8 +517,8 @@ static bool run_smoke(const char *module_path, const char *metadata_path,
     api.get_system_av_info(&av_info);
     if (av_info.geometry.base_width != 32U ||
         av_info.geometry.base_height != 24U ||
-        av_info.geometry.max_width != 32U ||
-        av_info.geometry.max_height != 24U ||
+        av_info.geometry.max_width != 512U ||
+        av_info.geometry.max_height != 480U ||
         av_info.timing.sample_rate != 48000.0 ||
         av_info.timing.fps != 60.0) {
         (void)fail("installed timing or frame geometry differs");

@@ -1,3 +1,4 @@
+#include "authored_seam_fixture.h"
 #include "authored_track.h"
 #include "libretro.h"
 #include "pcfx_machine.h"
@@ -40,8 +41,9 @@ struct host_state {
     unsigned video_height;
     size_t video_pitch;
     uint32_t first_pixel;
-    /* The whole delivered frame, copied into host-owned storage. */
-    uint32_t frame[PCFX_DIAG_FRAME_WIDTH * PCFX_DIAG_FRAME_HEIGHT];
+    /* The whole delivered frame, copied into host-owned storage. Sized for the
+     * seam's fixed maximum; diagnostic cases read only the first 32x24 words. */
+    uint32_t frame[PCFX_VIDEO_FRAME_MAX_PIXELS];
     size_t frame_pixels;
     bool frame_uniform;
     size_t audio_frames;
@@ -56,6 +58,9 @@ struct host_state {
 };
 
 static struct host_state host;
+/* The expected seam frame retained from the happy-path case, so the
+ * wrong-palette control can be compared word by word. */
+static uint32_t seam_expected_frame[PCFX_VIDEO_FRAME_MAX_PIXELS];
 static unsigned test_number;
 static unsigned failures;
 
@@ -252,6 +257,20 @@ static bool delivered_frame_is_uniform(uint32_t expected)
     return true;
 }
 
+/* How many words of the last delivered frame equal value. */
+static size_t count_frame_word(uint32_t value)
+{
+    size_t count = 0U;
+    size_t index;
+
+    for (index = 0U; index < host.frame_pixels; ++index) {
+        if (host.frame[index] == value) {
+            ++count;
+        }
+    }
+    return count;
+}
+
 static bool captured_pcm_is_square_stereo(void)
 {
     bool found_low = false;
@@ -292,7 +311,7 @@ static bool test_system_contract_and_format_gate(uint8_t *track)
     if (system_info.library_name == NULL ||
         strcmp(system_info.library_name, "Ovadrive") != 0 ||
         system_info.valid_extensions == NULL ||
-        strcmp(system_info.valid_extensions, "ovd") != 0 ||
+        strcmp(system_info.valid_extensions, "ovd|ovm") != 0 ||
         system_info.need_fullpath || retro_api_version() != RETRO_API_VERSION ||
         retro_load_game(&game) || host.pixel_format_requests != 1U ||
         host.video_calls != 0U || host.audio_batch_calls != 0U ||
@@ -360,8 +379,8 @@ static bool test_load_run_input_reset_and_audio(uint8_t *track)
     retro_get_system_av_info(&av_info);
     if (av_info.geometry.base_width != 32U ||
         av_info.geometry.base_height != 24U ||
-        av_info.geometry.max_width != 32U ||
-        av_info.geometry.max_height != 24U ||
+        av_info.geometry.max_width != 512U ||
+        av_info.geometry.max_height != 480U ||
         av_info.timing.sample_rate != 48000.0 ||
         av_info.timing.fps != 60.0) {
         return false;
@@ -566,6 +585,96 @@ static bool test_input_descriptors(void)
     return named == wanted;
 }
 
+/* A seam frame at the fixed maximum: exact geometry, pitch, first word, the
+ * measured two-colour split and the silent PCM pacing. */
+static bool seam_output_is(uint32_t backdrop)
+{
+    return host.video_calls == 1U &&
+           host.video_width == PCFX_VIDEO_FRAME_MAX_WIDTH &&
+           host.video_height == PCFX_VIDEO_FRAME_MAX_HEIGHT &&
+           host.video_pitch ==
+               (size_t)PCFX_VIDEO_FRAME_MAX_WIDTH * sizeof(uint32_t) &&
+           host.frame_pixels == PCFX_VIDEO_FRAME_MAX_PIXELS &&
+           host.first_pixel == backdrop &&
+           count_frame_word(backdrop) == 30720U &&
+           count_frame_word(UINT32_C(0x00808080)) == 215040U &&
+           host.audio_frames == EXPECTED_AUDIO_FRAMES &&
+           host.first_left == 0 && host.first_right == 0;
+}
+
+static bool test_seam_content_delivers_frame(void)
+{
+    uint8_t *rom = (uint8_t *)malloc(AUTHORED_SEAM_ROM_SIZE);
+    bool passed;
+
+    if (rom == NULL || !authored_seam_fixture_build(rom, 0U)) {
+        free(rom);
+        return false;
+    }
+    host.accept_xrgb8888 = true;
+    host.input_mask = 0U;
+    clear_outputs();
+    if (!load_track(rom, AUTHORED_SEAM_ROM_SIZE)) {
+        free(rom);
+        return false;
+    }
+    retro_run();
+    passed = seam_output_is(UINT32_C(0x00404040));
+    if (passed) {
+        memcpy(seam_expected_frame, host.frame, sizeof(seam_expected_frame));
+    }
+    /* A second call composes another frame and delivers it identically. */
+    clear_outputs();
+    retro_run();
+    passed = passed && seam_output_is(UINT32_C(0x00404040));
+    free(rom);
+    return passed;
+}
+
+/* A seam-to-seam load and a diagnostic-after-seam load must each leave exactly
+ * one content path live and render the newly loaded content. */
+static bool test_seam_replacement_leaves_one_path(uint8_t *track)
+{
+    uint8_t *expected = (uint8_t *)malloc(AUTHORED_SEAM_ROM_SIZE);
+    uint8_t *control = (uint8_t *)malloc(AUTHORED_SEAM_ROM_SIZE);
+    bool passed;
+
+    if (expected == NULL || control == NULL ||
+        !authored_seam_fixture_build(expected, 0U) ||
+        !authored_seam_fixture_build(control, 1U)) {
+        free(control);
+        free(expected);
+        return false;
+    }
+    host.accept_xrgb8888 = true;
+    host.input_mask = 0U;
+    passed = load_track(expected, AUTHORED_SEAM_ROM_SIZE) &&
+             load_track(control, AUTHORED_SEAM_ROM_SIZE);
+    clear_outputs();
+    retro_run();
+    passed = passed && seam_output_is(UINT32_C(0x00C0C0C0));
+    /* main builds the track once, and the admitted-sector case rewrote that
+     * same array in place without restoring it. */
+    authored_track_build(track);
+    passed = passed && load_track(track, AUTHORED_TRACK_SIZE);
+    clear_outputs();
+    retro_run();
+    passed = passed && host.video_calls == 1U &&
+             host.audio_batch_calls == 1U &&
+             host.video_width == PCFX_DIAG_FRAME_WIDTH &&
+             host.video_height == PCFX_DIAG_FRAME_HEIGHT &&
+             host.video_pitch ==
+                 (size_t)PCFX_DIAG_FRAME_WIDTH * sizeof(uint32_t) &&
+             host.frame_pixels ==
+                 (size_t)PCFX_DIAG_FRAME_WIDTH * PCFX_DIAG_FRAME_HEIGHT &&
+             host.first_pixel == EXPECTED_NEUTRAL_PIXEL &&
+             delivered_frame_is_uniform(EXPECTED_NEUTRAL_PIXEL) &&
+             host.audio_frames == EXPECTED_AUDIO_FRAMES;
+    free(control);
+    free(expected);
+    return passed;
+}
+
 static bool test_unload_suppresses_output(void)
 {
     unsigned frames_before = host.video_calls;
@@ -636,6 +745,11 @@ int main(void)
                 retro_serialize_size() == 0U &&
                     !retro_serialize(NULL, 0U) &&
                     !retro_unserialize(NULL, 0U));
+    report_test("authored seam content delivers 512x480 at pitch 2048",
+                test_seam_content_delivers_frame());
+    report_test("a later load releases the previous content and leaves one "
+                "path active",
+                test_seam_replacement_leaves_one_path(track));
     retro_deinit();
 
     printf("1..%u\n", test_number);

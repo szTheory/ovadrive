@@ -6,10 +6,36 @@
 #include <stddef.h>
 #include <stdint.h>
 #include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
 
 #define OVADRIVE_GUEST_INSTRUCTION_BUDGET UINT32_C(50000)
+/* A seam frame interval is about 119,665 guest instructions (measured), so the
+ * diagnostic budget cannot reach one; this cap still bounds every call. */
+#define OVADRIVE_SEAM_STEP_BUDGET UINT32_C(1000000)
 
+static const uint8_t diagnostic_magic[8] = {
+    UINT8_C(0x4f), UINT8_C(0x56), UINT8_C(0x41), UINT8_C(0x44),
+    UINT8_C(0x52), UINT8_C(0x49), UINT8_C(0x56), UINT8_C(0x45)
+};
+static const uint8_t seam_magic[8] = {
+    UINT8_C(0x4f), UINT8_C(0x56), UINT8_C(0x41), UINT8_C(0x53),
+    UINT8_C(0x45), UINT8_C(0x41), UINT8_C(0x4d), UINT8_C(0x31)
+};
+
+/* Exactly one content path is live after every successful load. The previous
+ * kind's allocations are released by activate_content after the swap. */
+enum active_kind {
+    ACTIVE_NONE = 0,
+    ACTIVE_DIAGNOSTIC,
+    ACTIVE_SEAM
+};
+
+static enum active_kind active_kind;
 static struct pcfx_diagnostic *active_diagnostic;
+static struct pcfx_machine *active_machine;
+static uint8_t *active_rom;
+static uint32_t *active_frame;
 static retro_environment_t environment_callback;
 static retro_video_refresh_t video_callback;
 static retro_audio_sample_t audio_sample_callback;
@@ -18,6 +44,7 @@ static retro_input_poll_t input_poll_callback;
 static retro_input_state_t input_state_callback;
 static retro_log_printf_t frontend_log_callback;
 static bool guest_stop_logged;
+static const int16_t seam_silence[PCFX_DIAG_PCM_FRAMES * 2U];
 
 static void log_message(enum retro_log_level level, const char *message)
 {
@@ -77,6 +104,48 @@ static uint32_t poll_pad_mask(void)
     return pad_mask;
 }
 
+/* Installs the candidate content path and only then releases what the previous
+ * kind owned, so exactly one path and one ownership set stay live. A null
+ * candidate for a kind means no active content. */
+static void activate_content(enum active_kind kind,
+                             struct pcfx_diagnostic *diagnostic,
+                             struct pcfx_machine *machine,
+                             uint8_t *rom,
+                             uint32_t *frame)
+{
+    enum active_kind previous_kind = active_kind;
+    struct pcfx_diagnostic *previous_diagnostic = active_diagnostic;
+    struct pcfx_machine *previous_machine = active_machine;
+    uint8_t *previous_rom = active_rom;
+    uint32_t *previous_frame = active_frame;
+
+    active_kind = kind;
+    active_diagnostic = diagnostic;
+    active_machine = machine;
+    active_rom = rom;
+    active_frame = frame;
+
+    if (previous_kind == ACTIVE_DIAGNOSTIC) {
+        pcfx_diagnostic_destroy(previous_diagnostic);
+    } else if (previous_kind == ACTIVE_SEAM) {
+        free(previous_machine);
+        free(previous_rom);
+        free(previous_frame);
+    }
+    guest_stop_logged = false;
+}
+
+/* Cold reset then enable, in that order: the reset clears the whole machine,
+ * including the frame seam's enabled flag. */
+static bool seam_reset(struct pcfx_machine *machine, const uint8_t *rom)
+{
+    if (!pcfx_machine_reset(machine, rom, PCFX_ROM_SIZE)) {
+        return false;
+    }
+    machine->video_frame.enabled = true;
+    return true;
+}
+
 static bool publish_outputs(const struct pcfx_diag_snapshot *snapshot)
 {
     size_t width;
@@ -124,6 +193,80 @@ static bool publish_outputs(const struct pcfx_diag_snapshot *snapshot)
         }
     }
     return true;
+}
+
+/* The seam guest produces no audio, so each delivered frame is followed by the
+ * same silent stereo pacing the diagnostic path uses. */
+static void publish_silence(void)
+{
+    if (audio_batch_callback != NULL) {
+        size_t sent = 0U;
+        while (sent < PCFX_DIAG_PCM_FRAMES) {
+            size_t taken = audio_batch_callback(seam_silence + 2U * sent,
+                                                PCFX_DIAG_PCM_FRAMES - sent);
+            if (taken == 0U || taken > PCFX_DIAG_PCM_FRAMES - sent) {
+                break;
+            }
+            sent += taken;
+        }
+    } else if (audio_sample_callback != NULL) {
+        size_t frame;
+        for (frame = 0U; frame < PCFX_DIAG_PCM_FRAMES; ++frame) {
+            audio_sample_callback(seam_silence[2U * frame],
+                                  seam_silence[2U * frame + 1U]);
+        }
+    }
+}
+
+/* Steps until the seam counter advances, publishes only the view the capture
+ * validated, then offers silent PCM. A stopped guest or an exhausted cap
+ * publishes nothing this call. */
+static void run_seam(void)
+{
+    struct pcfx_video_frame_view view;
+    uint64_t before;
+    uint32_t attempts = 0U;
+
+    if (active_machine == NULL || active_frame == NULL) {
+        return;
+    }
+    if (input_poll_callback != NULL) {
+        input_poll_callback();
+    }
+    before = active_machine->video_frame.counter;
+    while (attempts < OVADRIVE_SEAM_STEP_BUDGET &&
+           active_machine->video_frame.counter == before) {
+        if (pcfx_machine_step(active_machine) != PCFX_STEP_OK) {
+            if (!guest_stop_logged) {
+                char message[160];
+                (void)snprintf(message, sizeof(message),
+                               "Ovadrive seam guest stopped: pc=0x%08" PRIx32
+                               " fault=%u",
+                               active_machine->stop.pc,
+                               (unsigned)active_machine->stop.cause);
+                log_message(RETRO_LOG_ERROR, message);
+                guest_stop_logged = true;
+            }
+            return;
+        }
+        ++attempts;
+    }
+    if (active_machine->video_frame.counter == before) {
+        return;
+    }
+    if (!pcfx_machine_capture_frame(active_machine, active_frame,
+                                    (size_t)PCFX_VIDEO_FRAME_MAX_PIXELS,
+                                    &view)) {
+        return;
+    }
+    if (view.width > UINT_MAX || view.height > UINT_MAX) {
+        return;
+    }
+    if (video_callback != NULL) {
+        video_callback(active_frame, (unsigned)view.width,
+                       (unsigned)view.height, view.width * sizeof(uint32_t));
+    }
+    publish_silence();
 }
 
 void retro_set_environment(retro_environment_t callback)
@@ -191,7 +334,7 @@ void retro_get_system_info(struct retro_system_info *info)
     }
     info->library_name = "Ovadrive";
     info->library_version = "0.1";
-    info->valid_extensions = "ovd";
+    info->valid_extensions = "ovd|ovm";
     info->need_fullpath = false;
     info->block_extract = false;
 }
@@ -203,8 +346,8 @@ void retro_get_system_av_info(struct retro_system_av_info *info)
     }
     info->geometry.base_width = PCFX_DIAG_FRAME_WIDTH;
     info->geometry.base_height = PCFX_DIAG_FRAME_HEIGHT;
-    info->geometry.max_width = PCFX_DIAG_FRAME_WIDTH;
-    info->geometry.max_height = PCFX_DIAG_FRAME_HEIGHT;
+    info->geometry.max_width = PCFX_VIDEO_FRAME_MAX_WIDTH;
+    info->geometry.max_height = PCFX_VIDEO_FRAME_MAX_HEIGHT;
     info->geometry.aspect_ratio =
         (float)PCFX_DIAG_FRAME_WIDTH / (float)PCFX_DIAG_FRAME_HEIGHT;
     info->timing.fps =
@@ -220,11 +363,21 @@ void retro_set_controller_port_device(unsigned port, unsigned device)
 
 void retro_reset(void)
 {
-    if (active_diagnostic != NULL &&
-        pcfx_diagnostic_reset(active_diagnostic)) {
-        guest_stop_logged = false;
-    } else if (active_diagnostic != NULL) {
-        log_message(RETRO_LOG_ERROR, "Ovadrive diagnostic reset failed");
+    if (active_kind == ACTIVE_DIAGNOSTIC && active_diagnostic != NULL) {
+        if (pcfx_diagnostic_reset(active_diagnostic)) {
+            guest_stop_logged = false;
+        } else {
+            log_message(RETRO_LOG_ERROR, "Ovadrive diagnostic reset failed");
+        }
+        return;
+    }
+    if (active_kind == ACTIVE_SEAM && active_machine != NULL &&
+        active_rom != NULL) {
+        if (seam_reset(active_machine, active_rom)) {
+            guest_stop_logged = false;
+        } else {
+            log_message(RETRO_LOG_ERROR, "Ovadrive seam reset failed");
+        }
     }
 }
 
@@ -235,6 +388,10 @@ void retro_run(void)
     uint32_t pad_mask;
     uint32_t scans_before;
     unsigned attempt;
+    if (active_kind == ACTIVE_SEAM) {
+        run_seam();
+        return;
+    }
     if (active_diagnostic == NULL) {
         return;
     }
@@ -301,10 +458,77 @@ void retro_cheat_set(unsigned index, bool enabled, const char *code)
     (void)code;
 }
 
-bool retro_load_game(const struct retro_game_info *game)
+static void reject_content(void)
+{
+    log_message(RETRO_LOG_WARN,
+                "Ovadrive rejected content: expected a 4096-byte OVADRIVE "
+                "diagnostic track or a 1048576-byte OVASEAM1 machine image");
+}
+
+static bool load_diagnostic(const struct retro_game_info *game)
 {
     struct pcfx_diagnostic *candidate;
-    struct pcfx_diagnostic *previous;
+
+    candidate = pcfx_diagnostic_create(PCFX_DIAG_GUEST_READ6);
+    if (candidate == NULL) {
+        log_message(RETRO_LOG_ERROR,
+                    "Ovadrive could not allocate a diagnostic instance");
+        return false;
+    }
+    if (!pcfx_diagnostic_load_track(candidate, (const uint8_t *)game->data,
+                                    game->size)) {
+        pcfx_diagnostic_destroy(candidate);
+        reject_content();
+        return false;
+    }
+    activate_content(ACTIVE_DIAGNOSTIC, candidate, NULL, NULL, NULL);
+    describe_inputs();
+    return true;
+}
+
+static bool load_seam(const struct retro_game_info *game)
+{
+    struct pcfx_machine *machine;
+    uint8_t *rom;
+    uint32_t *frame;
+
+    machine = (struct pcfx_machine *)malloc(sizeof(*machine));
+    if (machine == NULL) {
+        log_message(RETRO_LOG_ERROR,
+                    "Ovadrive could not allocate a seam machine");
+        return false;
+    }
+    rom = (uint8_t *)malloc((size_t)PCFX_ROM_SIZE);
+    if (rom == NULL) {
+        free(machine);
+        log_message(RETRO_LOG_ERROR,
+                    "Ovadrive could not allocate the seam content copy");
+        return false;
+    }
+    frame = (uint32_t *)malloc((size_t)PCFX_VIDEO_FRAME_MAX_PIXELS *
+                               sizeof(*frame));
+    if (frame == NULL) {
+        free(rom);
+        free(machine);
+        log_message(RETRO_LOG_ERROR,
+                    "Ovadrive could not allocate the seam frame buffer");
+        return false;
+    }
+    memcpy(rom, game->data, (size_t)PCFX_ROM_SIZE);
+    if (!seam_reset(machine, rom)) {
+        free(frame);
+        free(rom);
+        free(machine);
+        log_message(RETRO_LOG_ERROR, "Ovadrive could not reset the seam machine");
+        return false;
+    }
+    activate_content(ACTIVE_SEAM, NULL, machine, rom, frame);
+    describe_inputs();
+    return true;
+}
+
+bool retro_load_game(const struct retro_game_info *game)
+{
     enum retro_pixel_format pixel_format = RETRO_PIXEL_FORMAT_XRGB8888;
 
     if (game == NULL || game->data == NULL || game->size == 0U) {
@@ -320,28 +544,18 @@ bool retro_load_game(const struct retro_game_info *game)
         return false;
     }
 
-    candidate = pcfx_diagnostic_create(PCFX_DIAG_GUEST_READ6);
-    if (candidate == NULL) {
-        log_message(RETRO_LOG_ERROR,
-                    "Ovadrive could not allocate a diagnostic instance");
-        return false;
+    /* Routing is by content bytes, never the path: need_fullpath is false, so
+     * a frontend may pass a null path. */
+    if (game->size == PCFX_DIAG_TRACK_SIZE &&
+        memcmp(game->data, diagnostic_magic, sizeof(diagnostic_magic)) == 0) {
+        return load_diagnostic(game);
     }
-    if (!pcfx_diagnostic_load_track(candidate,
-                                    (const uint8_t *)game->data,
-                                    game->size)) {
-        pcfx_diagnostic_destroy(candidate);
-        log_message(RETRO_LOG_WARN,
-                    "Ovadrive rejected content: expected a 4096-byte "
-                    "OVADRIVE diagnostic track");
-        return false;
+    if (game->size == (size_t)PCFX_ROM_SIZE &&
+        memcmp(game->data, seam_magic, sizeof(seam_magic)) == 0) {
+        return load_seam(game);
     }
-
-    previous = active_diagnostic;
-    active_diagnostic = candidate;
-    guest_stop_logged = false;
-    pcfx_diagnostic_destroy(previous);
-    describe_inputs();
-    return true;
+    reject_content();
+    return false;
 }
 
 bool retro_load_game_special(unsigned game_type,
@@ -356,9 +570,7 @@ bool retro_load_game_special(unsigned game_type,
 
 void retro_unload_game(void)
 {
-    pcfx_diagnostic_destroy(active_diagnostic);
-    active_diagnostic = NULL;
-    guest_stop_logged = false;
+    activate_content(ACTIVE_NONE, NULL, NULL, NULL, NULL);
 }
 
 unsigned retro_get_region(void)
