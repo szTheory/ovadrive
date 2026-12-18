@@ -182,17 +182,23 @@ def judge_seam(frames, pcm, backdrop):
     """Accept only the authored 512x480 seam frame in the given palette."""
     need(len(frames) == RUN_FRAMES, f"expected {RUN_FRAMES} frames, got {len(frames)}")
     first = frames[0]
-    need(len(first) == SEAM_WIDTH * SEAM_HEIGHT * 3,
-         f"frame size is {len(first)} bytes, expected {SEAM_WIDTH * SEAM_HEIGHT * 3}")
+    need(len(first) == SEAM_PIXELS * 3,
+         f"frame size is {len(first)} bytes, expected {SEAM_PIXELS * 3}")
     need(all(frame == first for frame in frames), "the seam frames changed")
-    need(first.count(SEAM_DIRECT) == SEAM_DIRECT_PIXELS,
-         f"direct pixels are {first.count(SEAM_DIRECT)}, "
-         f"expected {SEAM_DIRECT_PIXELS}")
-    need(first.count(backdrop) == SEAM_BACKDROP_PIXELS,
-         f"backdrop pixels are {first.count(backdrop)}, "
+    # Classify whole pixels: a byte-pattern count can be inflated by a match
+    # that straddles a pixel boundary, so only a per-pixel pass can prove that
+    # no third colour is present.
+    pixels = [first[offset:offset + 3] for offset in range(0, len(first), 3)]
+    direct = pixels.count(SEAM_DIRECT)
+    backdrop_pixels = pixels.count(backdrop)
+    others = len(pixels) - direct - backdrop_pixels
+    need(others == 0,
+         f"the seam frame contains a third colour in {others} pixels")
+    need(direct == SEAM_DIRECT_PIXELS,
+         f"direct pixels are {direct}, expected {SEAM_DIRECT_PIXELS}")
+    need(backdrop_pixels == SEAM_BACKDROP_PIXELS,
+         f"backdrop pixels are {backdrop_pixels}, "
          f"expected {SEAM_BACKDROP_PIXELS}")
-    need(first.count(SEAM_DIRECT) + first.count(backdrop) == SEAM_PIXELS,
-         "the seam frame contains a third colour")
     left, right = pcm[0::2], pcm[1::2]
     need(len(left) == RUN_FRAMES * SAMPLES_PER_FRAME,
          f"expected {RUN_FRAMES * SAMPLES_PER_FRAME} stereo samples, got {len(left)}")
@@ -258,9 +264,17 @@ def main():
         need(seam_frames[0] != control_frames[0],
              "the wrong-palette control matches the expected recording")
         must_reject("wrong-palette recording as the expected seam",
-                    "backdrop pixels",
+                    "third colour",
                     lambda f, p: judge_seam(f, p, SEAM_BACKDROP),
                     control_frames, control_pcm)
+        # One planted third-colour pixel, in an otherwise accepted recording,
+        # must fail the per-pixel classification.
+        third = bytes((0x81, 0x81, 0x81))
+        planted = seam_frames[0].replace(SEAM_DIRECT, third, 1)
+        need(planted != seam_frames[0], "could not plant a third colour")
+        must_reject("seam with a planted third colour", "third colour",
+                    lambda f, p: judge_seam(f, p, SEAM_BACKDROP),
+                    [planted] * RUN_FRAMES, seam_pcm)
         must_reject("32x24 diagnostic recording as the seam", "frame size",
                     lambda f, p: judge_seam(f, p, SEAM_BACKDROP), frames, pcm)
         print(f"capture accepted: {len(frames)} diagnostic frames; "
