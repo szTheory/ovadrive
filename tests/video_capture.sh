@@ -518,6 +518,47 @@ check() {
     check_in "$scratch" "$@"
 }
 
+# check_two_cold_boots TOOL IMAGE OUTPUT1 OUTPUT2 EXPECTED_RECORD: two fresh
+# capture processes from $root must produce the same complete two-line record
+# and byte-identical frames. Each boot has its own stdout file under $scratch
+# and its own output path under .local/, so no process state, cached file or
+# precomputed frame is shared. The record carries counter and attempts, so
+# byte-equal records prove the same guest attempt; the PPM comparison proves
+# every frame byte equal.
+check_two_cold_boots() {
+    boot_tool=$1
+    boot_image=$2
+    boot_output1=$3
+    boot_output2=$4
+    boot_record=$5
+    for boot in "$boot_output1:1" "$boot_output2:2"; do
+        boot_path=${boot%:*}
+        boot_name=${boot##*:}
+        boot_status=0
+        (cd "$root" && "$boot_tool" --run "$boot_image" 200000 5000 ".local/$boot_path") \
+            >"$scratch/two-boot-$boot_name.stdout" \
+            2>"$scratch/two-boot-$boot_name.stderr" || boot_status=$?
+        if [ "$boot_status" -ne 0 ] ||
+            [ -s "$scratch/two-boot-$boot_name.stderr" ] ||
+            ! printf '%s\n' "$boot_record" |
+                cmp -s - "$scratch/two-boot-$boot_name.stdout"; then
+            printf 'Cold boot %s expected status 0 and the pinned record, got status %s\n' \
+                "$boot_name" "$boot_status" >&2
+            cat "$scratch/two-boot-$boot_name.stdout" \
+                "$scratch/two-boot-$boot_name.stderr" >&2
+            exit 1
+        fi
+    done
+    cmp -s "$scratch/two-boot-1.stdout" "$scratch/two-boot-2.stdout" || {
+        printf '%s\n' 'The two cold-boot records differ.' >&2
+        exit 1
+    }
+    cmp -s "$root/.local/$boot_output1" "$root/.local/$boot_output2" || {
+        printf '%s\n' 'The two cold-boot frames differ.' >&2
+        exit 1
+    }
+}
+
 # Admission: the same 1 MiB image by size and SHA-256.
 check 0 'outcome=qualified size=1048576' "$loop_tool" --qualify "$loop_image"
 check 1 'outcome=rejected-admission reason=missing' "$loop_tool" \
@@ -679,6 +720,20 @@ check_in "$root" 0 "$captured_bg0_mode5" "$bg0_mode5_tool" \
     printf '%s\n' 'The mode-5 BG0 PPM did not match the expected file.' >&2
     exit 1
 }
+
+# The same authored mode-5 frame from two separate cold-boot processes must
+# agree byte-for-byte: identical complete records at the same guest attempt and
+# identical 737295-byte PPMs, each also matching the independently authored
+# all-0x80 file.
+check_two_cold_boots "$bg0_mode5_tool" "$bg0_mode5_image" \
+    cold-mode5-a.ppm cold-mode5-b.ppm "$captured_bg0_mode5"
+for cold_mode5 in "$root/.local/cold-mode5-a.ppm" "$root/.local/cold-mode5-b.ppm"; do
+    [ "$(wc -c <"$cold_mode5" | tr -d ' ')" -eq 737295 ] &&
+        cmp -s "$cold_mode5" "$expected_vce_ppm" || {
+        printf '%s\n' 'A mode-5 cold-boot PPM did not match the expected file.' >&2
+        exit 1
+    }
+done
 
 # The wrong-palette control runs the same eligible mode-2 program with entry 17
 # = 0xFF88. The composed frame must match the independently built all-0xFF PPM
