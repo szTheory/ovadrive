@@ -522,7 +522,9 @@ static bool load_seam(const struct retro_game_info *game)
         return false;
     }
     activate_content(ACTIVE_SEAM, NULL, machine, rom, frame);
-    describe_inputs();
+    /* The seam guest never reads a pad: its pad scan has no controller
+     * attached. It therefore advertises no input descriptors, and run_seam's
+     * poll is per-call pacing only. */
     return true;
 }
 
