@@ -3,6 +3,7 @@
 #include "pcfx_machine.h"
 
 #include <inttypes.h>
+#include <stddef.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -322,28 +323,23 @@ static bool observation_is_clear(const struct pcfx_video_observation *observed)
 }
 
 /* Every guest-visible field and byte except the observation block itself. A
- * reset zeroes the whole machine, so struct padding compares equal too. */
+ * reset zeroes the whole machine, so struct padding compares equal too. The
+ * observation block is the only state the two runs are meant to differ in;
+ * everything before and after it must be byte-identical. */
 static bool guest_state_matches(const struct pcfx_machine *a,
                                 const struct pcfx_machine *b)
 {
-    return a->pc == b->pc && a->clock == b->clock &&
-           a->discarded_writes == b->discarded_writes &&
-           a->stopped == b->stopped && a->halted == b->halted &&
-           a->flag_cy == b->flag_cy && a->flag_ov == b->flag_ov &&
-           a->flag_sign == b->flag_sign && a->flag_zero == b->flag_zero &&
-           memcmp(a->gpr, b->gpr, sizeof a->gpr) == 0 &&
-           memcmp(a->system_register, b->system_register,
-                  sizeof a->system_register) == 0 &&
-           memcmp(&a->stop, &b->stop, sizeof a->stop) == 0 &&
-           memcmp(&a->video_raster, &b->video_raster,
-                  sizeof a->video_raster) == 0 &&
-           memcmp(a->ram, b->ram, sizeof a->ram) == 0 &&
-           memcmp(a->video_memory, b->video_memory,
-                  sizeof a->video_memory) == 0 &&
-           memcmp(a->king_memory, b->king_memory,
-                  sizeof a->king_memory) == 0 &&
-           memcmp(a->sprite_table, b->sprite_table,
-                  sizeof a->sprite_table) == 0;
+    const size_t observation = offsetof(struct pcfx_machine,
+                                        video_observation);
+    const size_t observation_size = sizeof(struct pcfx_video_observation);
+    const unsigned char *a_bytes = (const unsigned char *)a;
+    const unsigned char *b_bytes = (const unsigned char *)b;
+
+    return memcmp(a_bytes, b_bytes, observation) == 0 &&
+           memcmp(a_bytes + observation + observation_size,
+                  b_bytes + observation + observation_size,
+                  sizeof(struct pcfx_machine) - observation -
+                      observation_size) == 0;
 }
 
 /* Steps with the probe's attempt bookkeeping until the frame latches or the
