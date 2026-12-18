@@ -67,11 +67,17 @@ enum output_format {
     FORMAT_RAW
 };
 
+/* --run captures the first completed frame, which for a stock boot predates
+ * the first VCE layer enable and is honestly black. --run-vce latches on the
+ * first non-zero layer field of the retained picture mode and then captures the
+ * first completed frame after it, so the backdrop the guest enabled is what is
+ * written. The bounds, refusal order and record shape are shared. */
 struct run_spec {
     uint32_t attempts;
     uint32_t milliseconds;
     const char *output;
     enum output_format format;
+    bool wait_for_vce;
 };
 
 static uint32_t rotate_right(uint32_t word, unsigned count)
@@ -620,6 +626,12 @@ static int run_capture(struct pcfx_machine *machine, const uint8_t *bytes,
     struct timespec start;
     uint32_t attempts = 0;
     const char *limit = "attempts";
+    /* Set once the retained picture mode first names any layer; target is the
+     * next frame to complete after that moment. A frame that was already valid
+     * when the guest enabled a layer is never the one captured, because its
+     * counter is at or below the baseline the latch recorded. */
+    bool enabled_seen = false;
+    uint64_t target = 0;
 
     if (clock_gettime(CLOCK_MONOTONIC, &start) != 0 ||
         !pcfx_machine_reset(machine, bytes, PCFX_ROM_SIZE)) {
@@ -647,7 +659,16 @@ static int run_capture(struct pcfx_machine *machine, const uint8_t *bytes,
             print_guest_stop(&machine->stop, attempts);
             return EXIT_GUEST_STOP;
         }
-        if (machine->video_frame.valid) {
+        if (spec->wait_for_vce && !enabled_seen &&
+            (machine->video_frame.compositor_control & PCFX_VCE_LAYER_BITS) !=
+                0U) {
+            enabled_seen = true;
+            target = machine->video_frame.counter + 1;
+        }
+        if (spec->wait_for_vce
+                ? enabled_seen && machine->video_frame.valid &&
+                      machine->video_frame.counter >= target
+                : machine->video_frame.valid) {
             struct pcfx_video_frame_view view;
             uint32_t *pixels = (uint32_t *)malloc(
                 (size_t)PCFX_VIDEO_FRAME_MAX_PIXELS * sizeof(uint32_t));
@@ -689,7 +710,9 @@ int main(int argc, char **argv)
     struct run_spec spec = {0};
     struct sigaction action = {.sa_handler = watchdog};
     bool qualify = argc == 3 && strcmp(argv[1], "--qualify") == 0;
-    bool run = argc == 6 && strcmp(argv[1], "--run") == 0 &&
+    bool run = argc == 6 &&
+               (strcmp(argv[1], "--run") == 0 ||
+                strcmp(argv[1], "--run-vce") == 0) &&
                parse_run(argv + 3, &spec);
     uint8_t *bytes;
     const char *refusal;
@@ -701,6 +724,7 @@ int main(int argc, char **argv)
     }
     if (run) {
         spec.output = argv[5];
+        spec.wait_for_vce = strcmp(argv[1], "--run-vce") == 0;
         /* The extension and the containment refusal come before admission. */
         if (!parse_extension(spec.output, &spec.format)) {
             puts("outcome=host-error reason=usage");
