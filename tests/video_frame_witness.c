@@ -268,6 +268,45 @@ static bool guest_state_matches(const struct pcfx_machine *a,
                   sizeof(struct pcfx_machine) - end) == 0;
 }
 
+/* The sentinel byte and pixel a refused capture must leave untouched. */
+#define SENTINEL_BYTE UINT8_C(0xa5)
+#define SENTINEL_PIXEL UINT32_C(0xa5a5a5a5)
+
+static uint32_t *new_pixels(void)
+{
+    return (uint32_t *)malloc((size_t)PCFX_VIDEO_FRAME_MAX_PIXELS *
+                              sizeof(uint32_t));
+}
+
+static void fill_pixels(uint32_t *pixels)
+{
+    for (size_t i = 0U; i < (size_t)PCFX_VIDEO_FRAME_MAX_PIXELS; ++i) {
+        pixels[i] = SENTINEL_PIXEL;
+    }
+}
+
+static bool pixels_unchanged(const uint32_t *pixels)
+{
+    for (size_t i = 0U; i < (size_t)PCFX_VIDEO_FRAME_MAX_PIXELS; ++i) {
+        if (pixels[i] != SENTINEL_PIXEL) {
+            return false;
+        }
+    }
+    return true;
+}
+
+static void fill_view(struct pcfx_video_frame_view *view)
+{
+    memset(view, SENTINEL_BYTE, sizeof(*view));
+}
+
+static bool view_unchanged(const struct pcfx_video_frame_view *view)
+{
+    struct pcfx_video_frame_view sentinel;
+    fill_view(&sentinel);
+    return memcmp(view, &sentinel, sizeof(sentinel)) == 0;
+}
+
 static void test_reset_clears_frame(void)
 {
     uint8_t *rom = new_rom();
@@ -508,6 +547,255 @@ static void test_disabled_seam_never_validates(void)
     free(rom);
 }
 
+static void test_capture_without_frame_refuses(void)
+{
+    uint8_t *rom = new_rom();
+    struct pcfx_machine *machine = new_machine();
+    uint32_t *pixels = new_pixels();
+    struct pcfx_video_frame_view view;
+    fill_view(&view);
+    bool passed = rom != NULL && machine != NULL && pixels != NULL &&
+                  pcfx_machine_reset(machine, rom, PCFX_ROM_SIZE);
+    if (passed) {
+        machine->video_frame.enabled = true;
+        fill_pixels(pixels);
+        fill_view(&view);
+        passed = !pcfx_machine_capture_frame(machine, pixels,
+                                             PCFX_VIDEO_FRAME_MAX_PIXELS,
+                                             &view) &&
+                 pixels_unchanged(pixels) && view_unchanged(&view);
+    }
+    report_test("a capture without a completed frame refuses and writes nothing",
+                passed, NULL);
+    free(pixels);
+    free(machine);
+    free(rom);
+}
+
+static void test_capture_copies_the_frame(void)
+{
+    uint8_t *rom = new_rom();
+    struct pcfx_machine *machine = new_machine();
+    uint32_t *pixels = new_pixels();
+    struct pcfx_video_frame_view view;
+    bool passed = rom != NULL && machine != NULL && pixels != NULL &&
+                  build_loop(rom) &&
+                  pcfx_machine_reset(machine, rom, PCFX_ROM_SIZE);
+    if (passed) {
+        machine->video_frame.enabled = true;
+        (void)run_until_valid(machine, ONE_WRAP_BUDGET);
+        passed = machine->video_frame.valid &&
+                 pcfx_machine_capture_frame(machine, pixels,
+                                            PCFX_VIDEO_FRAME_MAX_PIXELS,
+                                            &view) &&
+                 view.width == (size_t)PCFX_VIDEO_FRAME_MAX_WIDTH &&
+                 view.height == (size_t)PCFX_VIDEO_FRAME_MAX_HEIGHT &&
+                 view.pixel_count ==
+                     (size_t)PCFX_VIDEO_FRAME_MAX_PIXELS &&
+                 view.counter == machine->video_frame.counter &&
+                 memcmp(pixels, machine->video_frame.pixels,
+                        sizeof(machine->video_frame.pixels)) == 0;
+    }
+    report_test("a composed frame copies out with its view and every pixel",
+                passed, NULL);
+    free(pixels);
+    free(machine);
+    free(rom);
+}
+
+static void test_capture_changes_no_byte(void)
+{
+    uint8_t *rom = new_rom();
+    struct pcfx_machine *machine = new_machine();
+    struct pcfx_machine *snapshot =
+        (struct pcfx_machine *)malloc(sizeof(struct pcfx_machine));
+    uint32_t *pixels = new_pixels();
+    struct pcfx_video_frame_view view;
+    bool passed = rom != NULL && machine != NULL && snapshot != NULL &&
+                  pixels != NULL && build_loop(rom) &&
+                  pcfx_machine_reset(machine, rom, PCFX_ROM_SIZE);
+    if (passed) {
+        machine->video_frame.enabled = true;
+        (void)run_until_valid(machine, ONE_WRAP_BUDGET);
+        memcpy(snapshot, machine, sizeof(*machine));
+        passed = machine->video_frame.valid &&
+                 pcfx_machine_capture_frame(machine, pixels,
+                                            PCFX_VIDEO_FRAME_MAX_PIXELS,
+                                            &view) &&
+                 memcmp(snapshot, machine, sizeof(*machine)) == 0;
+        /* Liveness: one more frame boundary makes the same comparison differ. */
+        passed = passed && run_until_wrap(machine, TWO_WRAP_BUDGET) != 0U &&
+                 memcmp(snapshot, machine, sizeof(*machine)) != 0;
+    }
+    report_test("a capture changes no byte of the machine, and the compare is live",
+                passed, NULL);
+    free(pixels);
+    free(snapshot);
+    free(machine);
+    free(rom);
+}
+
+static void test_capture_does_not_consume_the_frame(void)
+{
+    uint8_t *rom = new_rom();
+    struct pcfx_machine *machine = new_machine();
+    uint32_t *first_pixels = new_pixels();
+    uint32_t *second_pixels = new_pixels();
+    struct pcfx_video_frame_view first_view;
+    struct pcfx_video_frame_view second_view;
+    bool passed = rom != NULL && machine != NULL && first_pixels != NULL &&
+                  second_pixels != NULL && build_loop(rom) &&
+                  pcfx_machine_reset(machine, rom, PCFX_ROM_SIZE);
+    if (passed) {
+        machine->video_frame.enabled = true;
+        (void)run_until_valid(machine, ONE_WRAP_BUDGET);
+        passed = machine->video_frame.valid &&
+                 pcfx_machine_capture_frame(machine, first_pixels,
+                                            PCFX_VIDEO_FRAME_MAX_PIXELS,
+                                            &first_view) &&
+                 pcfx_machine_capture_frame(machine, second_pixels,
+                                            PCFX_VIDEO_FRAME_MAX_PIXELS,
+                                            &second_view) &&
+                 memcmp(&first_view, &second_view, sizeof(first_view)) == 0 &&
+                 memcmp(first_pixels, second_pixels,
+                        sizeof(machine->video_frame.pixels)) == 0;
+    }
+    report_test("two consecutive captures return the same counter and pixels",
+                passed, NULL);
+    free(second_pixels);
+    free(first_pixels);
+    free(machine);
+    free(rom);
+}
+
+static void test_disabled_seam_refuses_capture(void)
+{
+    uint8_t *rom = new_rom();
+    struct pcfx_machine *machine = new_machine();
+    uint32_t *pixels = new_pixels();
+    struct pcfx_video_frame_view view;
+    bool passed = rom != NULL && machine != NULL && pixels != NULL &&
+                  build_loop(rom) &&
+                  pcfx_machine_reset(machine, rom, PCFX_ROM_SIZE);
+    if (passed) {
+        machine->video_frame.enabled = true;
+        (void)run_until_valid(machine, ONE_WRAP_BUDGET);
+        machine->video_frame.enabled = false;
+        fill_pixels(pixels);
+        fill_view(&view);
+        passed = machine->video_frame.valid &&
+                 !pcfx_machine_capture_frame(machine, pixels,
+                                             PCFX_VIDEO_FRAME_MAX_PIXELS,
+                                             &view) &&
+                 pixels_unchanged(pixels) && view_unchanged(&view);
+    }
+    report_test("a seam disabled after composition refuses and writes nothing",
+                passed, NULL);
+    free(pixels);
+    free(machine);
+    free(rom);
+}
+
+static void test_null_arguments_refuse_capture(void)
+{
+    uint8_t *rom = new_rom();
+    struct pcfx_machine *machine = new_machine();
+    uint32_t *pixels = new_pixels();
+    struct pcfx_video_frame_view view;
+    bool passed = rom != NULL && machine != NULL && pixels != NULL &&
+                  build_loop(rom) &&
+                  pcfx_machine_reset(machine, rom, PCFX_ROM_SIZE);
+    if (passed) {
+        machine->video_frame.enabled = true;
+        (void)run_until_valid(machine, ONE_WRAP_BUDGET);
+        fill_pixels(pixels);
+        fill_view(&view);
+        passed = machine->video_frame.valid &&
+                 !pcfx_machine_capture_frame(NULL, pixels,
+                                             PCFX_VIDEO_FRAME_MAX_PIXELS,
+                                             &view) &&
+                 !pcfx_machine_capture_frame(machine, NULL,
+                                             PCFX_VIDEO_FRAME_MAX_PIXELS,
+                                             &view) &&
+                 !pcfx_machine_capture_frame(machine, pixels,
+                                             PCFX_VIDEO_FRAME_MAX_PIXELS,
+                                             NULL) &&
+                 pixels_unchanged(pixels) && view_unchanged(&view);
+    }
+    report_test("a null machine, pixels or view refuses and writes nothing",
+                passed, NULL);
+    free(pixels);
+    free(machine);
+    free(rom);
+}
+
+static void test_short_capacity_refuses_capture(void)
+{
+    uint8_t *rom = new_rom();
+    struct pcfx_machine *machine = new_machine();
+    uint32_t *pixels = new_pixels();
+    struct pcfx_video_frame_view view;
+    bool passed = rom != NULL && machine != NULL && pixels != NULL &&
+                  build_loop(rom) &&
+                  pcfx_machine_reset(machine, rom, PCFX_ROM_SIZE);
+    if (passed) {
+        machine->video_frame.enabled = true;
+        (void)run_until_valid(machine, ONE_WRAP_BUDGET);
+        fill_pixels(pixels);
+        fill_view(&view);
+        passed = machine->video_frame.valid &&
+                 !pcfx_machine_capture_frame(machine, pixels, 0U, &view) &&
+                 pixels_unchanged(pixels) && view_unchanged(&view);
+        fill_pixels(pixels);
+        fill_view(&view);
+        passed = passed &&
+                 !pcfx_machine_capture_frame(
+                     machine, pixels,
+                     (size_t)PCFX_VIDEO_FRAME_MAX_PIXELS - 1U, &view) &&
+                 pixels_unchanged(pixels) && view_unchanged(&view);
+        passed = passed &&
+                 pcfx_machine_capture_frame(
+                     machine, pixels,
+                     (size_t)PCFX_VIDEO_FRAME_MAX_PIXELS, &view) &&
+                 view.pixel_count ==
+                     (size_t)PCFX_VIDEO_FRAME_MAX_PIXELS;
+    }
+    report_test("capacity 0 and one short refuse, the exact capacity succeeds",
+                passed, NULL);
+    free(pixels);
+    free(machine);
+    free(rom);
+}
+
+static void test_post_second_reset_refuses_capture(void)
+{
+    uint8_t *rom = new_rom();
+    struct pcfx_machine *machine = new_machine();
+    uint32_t *pixels = new_pixels();
+    struct pcfx_video_frame_view view;
+    bool passed = rom != NULL && machine != NULL && pixels != NULL &&
+                  build_loop(rom) &&
+                  pcfx_machine_reset(machine, rom, PCFX_ROM_SIZE);
+    if (passed) {
+        machine->video_frame.enabled = true;
+        (void)run_until_valid(machine, ONE_WRAP_BUDGET);
+        passed = machine->video_frame.valid &&
+                 pcfx_machine_reset(machine, rom, PCFX_ROM_SIZE);
+        fill_pixels(pixels);
+        fill_view(&view);
+        passed = passed &&
+                 !pcfx_machine_capture_frame(machine, pixels,
+                                             PCFX_VIDEO_FRAME_MAX_PIXELS,
+                                             &view) &&
+                 pixels_unchanged(pixels) && view_unchanged(&view);
+    }
+    report_test("a second cold reset refuses capture and leaves the output untouched",
+                passed, NULL);
+    free(pixels);
+    free(machine);
+    free(rom);
+}
+
 int main(int argc, char **argv)
 {
     if (argc == 2 && strcmp(argv[1], "--quiet") == 0) {
@@ -528,6 +816,14 @@ int main(int argc, char **argv)
     test_counter_liveness();
     test_enabled_seam_is_guest_invisible();
     test_disabled_seam_never_validates();
+    test_capture_without_frame_refuses();
+    test_capture_copies_the_frame();
+    test_capture_changes_no_byte();
+    test_capture_does_not_consume_the_frame();
+    test_disabled_seam_refuses_capture();
+    test_null_arguments_refuse_capture();
+    test_short_capacity_refuses_capture();
+    test_post_second_reset_refuses_capture();
     if (!quiet) {
         printf("1..%u\n", test_number);
     }

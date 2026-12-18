@@ -535,6 +535,44 @@ void pcfx_video_compose_frame(struct pcfx_machine *machine)
     ++frame->counter;
 }
 
+bool pcfx_machine_capture_frame(const struct pcfx_machine *machine,
+                                uint32_t *pixels,
+                                size_t capacity,
+                                struct pcfx_video_frame_view *view)
+{
+    const struct pcfx_video_frame *frame;
+    size_t width;
+    size_t height;
+    size_t count;
+
+    if (machine == NULL || pixels == NULL || view == NULL) {
+        return false;
+    }
+    frame = &machine->video_frame;
+    if (!frame->enabled || !frame->valid) {
+        return false;
+    }
+    width = frame->width;
+    height = frame->height;
+    if (width == 0U || height == 0U ||
+        width > (size_t)PCFX_VIDEO_FRAME_MAX_WIDTH ||
+        height > (size_t)PCFX_VIDEO_FRAME_MAX_HEIGHT) {
+        return false;
+    }
+    /* Bounded by the fixed maxima, so the product cannot overflow. */
+    count = width * height;
+    if (count > capacity) {
+        return false;
+    }
+    memcpy(pixels, frame->pixels, count * sizeof(*pixels));
+    /* The view is written last, after every pixel, like the publish order. */
+    view->width = width;
+    view->height = height;
+    view->pixel_count = count;
+    view->counter = frame->counter;
+    return true;
+}
+
 /* A video controller data write at the low port. The port carries only the
  * access width, so a byte write sets the whole register to the byte. */
 bool pcfx_video_write_vdc(struct pcfx_machine *machine,

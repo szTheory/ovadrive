@@ -178,6 +178,15 @@ struct pcfx_video_frame {
     uint32_t pixels[PCFX_VIDEO_FRAME_MAX_PIXELS];
 };
 
+/* What a successful frame copy-out reports. All four fields describe the same
+ * completed frame the pixels came from. */
+struct pcfx_video_frame_view {
+    size_t width;
+    size_t height;
+    size_t pixel_count;
+    uint64_t counter;
+};
+
 struct pcfx_stop {
     enum pcfx_fault_cause cause;
     uint32_t pc;
@@ -475,5 +484,18 @@ uint16_t pcfx_video_status(struct pcfx_video_raster *raster, uint64_t clock);
 bool pcfx_machine_read_ram_word(const struct pcfx_machine *machine,
                                 uint32_t address,
                                 uint32_t *value);
+/* Copies the last completed frame into the caller's buffer as XRGB8888,
+ * 0x00RRGGBB row-major with no padding, exactly width * height pixels.
+ * capacity is in pixels. Returns false and writes neither pixels nor view when
+ * machine, pixels or view is null, the seam is disabled, no frame is valid, a
+ * dimension is zero or past the fixed maxima, or capacity is smaller than
+ * width * height. It changes no byte of the machine: it advances no raster,
+ * reads no port or status path and does not touch guest memory. It neither
+ * consumes nor clears the frame, so two calls return the same pixels; detect a
+ * new frame by comparing view->counter with the previous successful call. */
+bool pcfx_machine_capture_frame(const struct pcfx_machine *machine,
+                                uint32_t *pixels,
+                                size_t capacity,
+                                struct pcfx_video_frame_view *view);
 
 #endif
