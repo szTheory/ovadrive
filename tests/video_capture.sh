@@ -11,6 +11,10 @@ set -eu
 cc=$1
 clang=$2
 scratch=$3
+# One count per case the harness runs, including the cold-boot, runtime-limit
+# and liveness blocks that bypass the shared check helper, so the gate's pass
+# set changes if a case is dropped.
+cases=0
 sources='src/pcfx_machine.c src/pcfx_adpcm.c src/pcfx_video.c tools/video-capture.c'
 loop_image="$scratch/looping image"
 vce_image="$scratch/vce image"
@@ -537,6 +541,7 @@ dd if=/dev/zero of="$expected_raw" bs=983040 count=1 2>/dev/null
 # check_in DIRECTORY WANT_STATUS WANT_OUTPUT COMMAND...: exact status, empty
 # stderr and exact stdout, with the command run from DIRECTORY.
 check_in() {
+    cases=$((cases + 1))
     directory=$1
     want_status=$2
     want_output=$3
@@ -566,6 +571,7 @@ check() {
 # byte-equal records prove the same guest attempt; the PPM comparison proves
 # every frame byte equal.
 check_two_cold_boots() {
+    cases=$((cases + 1))
     boot_tool=$1
     boot_image=$2
     boot_output1=$3
@@ -884,6 +890,7 @@ cp "$root/.local/bg0.ppm" "$root/.local/bg0-corrupt.ppm" &&
     exit 1
 }
 rm -f "$root/.local/bg0-corrupt.ppm"
+cases=$((cases + 1))
 
 # The toggle fixture clears the layer bits before the first wrap. The frame
 # that completes after the latch is therefore composed without a layer and must
@@ -928,6 +935,7 @@ if [ "$got_status" -ne 4 ] || [ -s "$scratch/capture.stderr" ] ||
     cat "$scratch/capture.stdout" "$scratch/capture.stderr" >&2
     exit 1
 fi
+cases=$((cases + 1))
 
 # A guest stop prints the probe's path-free record and creates no file.
 check_in "$root" 3 \
@@ -1029,4 +1037,5 @@ check_in "$root" 3 \
     'outcome=guest-stop fault=unsupported-opcode pc=0xffffff00 address=0xffffff00 opcode=0x1b attempts=2' \
     asan "$sanitized_stop" --run "$stop_image" 10 5000 .local/stop.ppm
 
+printf 'pass video-capture cases=%s\n' "$cases"
 printf '%s\n' '# authored video capture admission, bounds, containment and output passed'

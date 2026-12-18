@@ -62,10 +62,16 @@ public_check=$PWD/tools/check-public-tree.sh
                 cat "$scratch/planted.log" >&2
                 exit 1
             fi
+            pass public-tree-ordinary
         elif [ "$status" -eq 0 ] ||
             ! grep -Fq 'reserved private path' "$scratch/planted.log"; then
             printf 'The public tree check did not reject %s/x.\n' "$private" >&2
             exit 1
+        else
+            case $private in
+                .planning) pass public-tree-planning-rejected ;;
+                .local) pass public-tree-local-rejected ;;
+            esac
         fi
     done
 )
@@ -104,6 +110,7 @@ stage_begin hygiene
                 "$1" >&2
             exit 1
         fi
+        pass "hygiene-$1"
     }
 
     repo=$(hygiene_repo staged-image)
@@ -204,6 +211,7 @@ stage_begin hygiene
         printf '%s\n' 'The history check did not reject a committed image.' >&2
         exit 1
     fi
+    pass hygiene-history-committed-image
 
     # Added history also rejects a committed derived record by suffix.
     repo=$(hygiene_repo committed-record)
@@ -220,6 +228,7 @@ stage_begin hygiene
         printf '%s\n' 'The history check did not reject a committed record.' >&2
         exit 1
     fi
+    pass hygiene-history-committed-record
 )
 stage_end
 
@@ -374,15 +383,18 @@ grep -qE '#include[[:space:]]*"[^"]*\.c"' "$scratch/planted-include.c" &&
     printf '%s\n' 'The stock observer static controls did not match their planted copies.' >&2
     exit 1
 }
+pass stock-observer-planted-controls
 ! grep -qE '#include[[:space:]]*"[^"]*\.c"' tools/stock-observer.c ||
     {
         printf '%s\n' 'tools/stock-observer.c includes a .c file.' >&2
         exit 1
     }
+pass stock-observer-no-c-include
 ! grep -qE '[0-9a-f]{64}' tools/stock-observer.c || {
     printf '%s\n' 'tools/stock-observer.c embeds a firmware digest-like literal.' >&2
     exit 1
 }
+pass stock-observer-no-digest
 "$cc_command" -std=c11 -O2 -Wall -Wextra -Wpedantic -Werror -Isrc \
     src/pcfx_machine.c src/pcfx_adpcm.c src/pcfx_video.c tools/stock-observer.c \
     -o "$scratch/stock-observer"
@@ -421,6 +433,7 @@ for quiet_case in 'reached 0x1234 0' 'wrong-result 0x1235 2'; do
         cat "$scratch/quiet.log" >&2
         exit 1
     fi
+    pass "quiet-runner-$1"
 done
 stage_end
 
@@ -434,16 +447,22 @@ if ! grep -q '^machine-speed guest-seconds=0.010 ' "$scratch/speed.log"; then
     printf '%s\n' 'The speed tool did not report its run.' >&2
     exit 1
 fi
-for planted in '0 bad-duration' '10x bad-duration' \
-    '600001 bad-duration' '10 guest-stopped --plant-stop' \
-    '10 no-progress --plant-idle'; do
-    # shellcheck disable=SC2086 # split into duration, message and option
-    set -- $planted
-    if "$scratch/machine-speed" "$1" ${3:+"$3"} >"$scratch/speed.log" ||
-        [ "$(cat "$scratch/speed.log")" != "machine-speed=$2" ]; then
-        printf 'The speed tool did not fail as %s.\n' "$2" >&2
+pass machine-speed-good
+for planted in 'zero:0:bad-duration:' 'non-numeric:10x:bad-duration:' \
+    'too-long:600001:bad-duration:' 'planted-stop:10:guest-stopped:--plant-stop' \
+    'planted-idle:10:no-progress:--plant-idle'; do
+    speed_name=${planted%%:*}
+    rest=${planted#*:}
+    duration=${rest%%:*}
+    rest=${rest#*:}
+    message=${rest%%:*}
+    option=${rest#*:}
+    if "$scratch/machine-speed" "$duration" ${option:+"$option"} >"$scratch/speed.log" ||
+        [ "$(cat "$scratch/speed.log")" != "machine-speed=$message" ]; then
+        printf 'The speed tool did not fail as %s.\n' "$message" >&2
         exit 1
     fi
+    pass "machine-speed-$speed_name"
 done
 stage_end
 
@@ -484,6 +503,7 @@ stage_begin publish
             printf 'Publish control failed: %s (%s)\n' "$1" "$got" >&2
             exit 1
         fi
+        pass "publish-$1"
     }
     main=refs/heads/main
     publish_case dry-run true refs/heads/topic publish=dry-run "$good"
@@ -535,6 +555,7 @@ if analyze "$scratch/planted.c"; then
     printf '%s\n' 'The static analyzer accepted a planted null dereference.' >&2
     exit 1
 fi
+pass analyzer-planted-control
 
 analyzed='src/pcfx_machine.c src/pcfx_adpcm.c src/pcfx_video.c src/pcfx_diagnostic.c
     src/ovadrive_libretro.c tests/reset_witness.c tests/v810_witness.c
@@ -549,6 +570,7 @@ for source in $analyzed; do
         exit 1
     fi
 done
+pass analysis
 stage_end
 
 stage_begin sanitizers
@@ -679,6 +701,7 @@ ASAN_OPTIONS=detect_leaks=0:halt_on_error=1 UBSAN_OPTIONS=halt_on_error=1 \
     "$scratch/king-runner-sanitized" "$scratch/other-stop-runner-sanitized" \
     "$scratch/drive-runner-sanitized" "$scratch/irq-runner-sanitized" "$scratch/atn-runner-sanitized"
 fi
+pass sanitizers
 stage_end
 
 gate_stop=$(now_us)

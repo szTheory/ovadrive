@@ -1,0 +1,678 @@
+ADD carry to zero
+ADD imm5 sign-extends
+ADD into r0 sets flags and keeps r0 zero
+ADD signed overflow
+ADDI overflow
+ADDI sign-extends
+ADDTRE drops bit 0
+AND
+ANDI zero-extends
+ATN and writes of registers 04 to 06 stop
+BAT bank 0 selects palette entry 1
+BAT bank 1 selects palette entry 17
+BG0 pixel index 0 is transparent and shows the backdrop
+BGSize main not equal to sub declines
+CAXI is unsupported
+CHCW clear command does not stop
+CHCW dump and restore stop without a change
+CHCW keeps the enable bit
+CMP imm5 sign-extends
+CMP leaves reg2
+DI is unsupported
+DIV by non-zero takes no exception
+DIV by r0 with NP set stops
+DIV by zero enters the handler
+DIV by zero with NP set stops
+DIV most negative by minus one
+DIV retries after RETI
+DIV truncates toward zero
+DIVU
+DIVU by non-zero takes no exception
+DIVU by zero enters the handler
+DIVU by zero with NP set stops
+DIVU retries after RETI
+DMA registers are per instance and reset to zero
+DMA registers read zero after reset
+ECR ignores writes
+EI is unsupported
+EIPC drops bit 0
+EIPSW is masked
+FEPC drops bit 0
+FEPSW is masked
+HALT is not decoded as a port read
+HALT itself costs one clock and moves on
+HALT waits through the blank for the transfer interrupt
+HALT waits to the next expiry and is interrupted
+HALT waits to the pad scan and is interrupted
+HALT waits to the raster line and is interrupted
+HALT waits to the sound end and is interrupted
+HALT waits to the vertical blank and is interrupted
+HALT with I above the level stops
+HALT with ID set stops
+HALT with a masked pending request stops
+HALT with the source masked stops
+HALT with the timer interrupt disabled stops
+HALT with the timer stopped stops
+HALT with the vertical blank masked stops
+IN.B zero-extends
+IN.H reads a port at opcode 0x39
+IN.H zero-extends and masks bit 0
+IN.W reads two halfwords, low first
+JAL links r31 and jumps
+JMP clears target bit 0 and keeps registers and flags
+JMP takes its target from the reg1 field
+JMP through r0 goes to address zero
+JMP to an unmapped target stops on the next fetch
+KING 0x0B with nothing enabled is counted
+KING 0x0f, 0x10 and 0x15 keep their read-back values
+KING data neighbours and reads still stop
+KING latch-only registers take data writes
+KING memory byte reads and odd byte writes stop
+KING memory halfword writes advance by the step
+KING memory reads what was written, by either port
+KING mode acknowledgement deasserts IRQ line
+KING reads with nothing to report are zero
+KING select neighbours and reads still stop
+KING status neighbours still stop
+KING status reads the selection with nothing pending
+LD.B reads an odd address
+LD.B reads the last ROM byte
+LD.B sign-extends
+LD.H masks address bit 0
+LD.H of 0x8000
+LD.H sign-extends
+LD.W masks two address bits
+LD.W reads ROM
+MOV copies and keeps flags
+MOV imm5 sign-extends
+MOVEA sign-extends and keeps flags
+MOVHI keeps flags
+MUL high half
+MUL most negative by minus one
+MUL small negative fits
+MULU full width
+NOT
+NP and EP set stop at a zero divide
+NP set stops at a zero divide
+NP, EP and ID each refuse the interrupt
+OR
+ORI zero-extends
+OUT.B writes the low byte
+OUT.H writes a port at opcode 0x3d
+OUT.H writes the low half and masks bit 0
+OUT.W writes two halfwords, low first
+PIR ignores writes
+PSW write is masked and sets all four flags
+PSW write sets Z and OV and clears CY and S
+RAM is mapped for fetch before unsupported decode
+RETI returns from it through FEPC
+RETI with NP clear restores EIPC and EIPSW
+RETI with NP set restores FEPC and FEPSW
+ROM admission accepts only exact one-megabyte span
+SAR imm5 by 16
+SAR imm5 of a positive value
+SAR register by 1
+SAR register by 31
+SETF ignores the top immediate bit
+SHL imm5 by 0 clears carry
+SHL imm5 by 31
+SHL register by 1
+SHL register by 31
+SHL register count 32 is zero
+SHR imm5 by 16
+SHR register by 1
+SHR register count 32 is zero
+ST.B changes one byte
+ST.H changes two bytes and masks bit 0
+ST.W masks two address bits
+STSR PSW reports the live flags
+SUB borrow
+SUB signed overflow
+TKCW ignores writes
+TRAP is unsupported
+VCE 0x08 keeps 0x0777 and 0x09 keeps 0x7777
+VCE bit 14 with the KING 0x40 transfer bit latches rainbow
+VCE bits 10-13 and a retained KING window latch bg0
+VCE picture-mode bits 8 and 9 fill the composition booleans
+VDC-A enable and first non-uniform frame carry attempt and PC
+VDC-B control bits latch the vdc-b layer
+XOR
+XORI zero-extends
+a 0xF VCE priority nibble hides BG0
+a 0xF VCE priority nibble hides the mode-5 branch
+a 262 line mode applies at the next line
+a BG relying on the default base is sampled, not skipped
+a BG0 sub-base write leaves the observed main window intact
+a BGSize nibble of 2 declines the mode-5 branch
+a BGSize width nibble of 2 is out of range
+a KING BG0 affine master enable declines the mode-5 branch
+a KING memory byte read stops and names it
+a KING memory byte write is zero extended
+a KING memory word read takes two halfwords
+a KING memory word write stores two halfwords
+a RAINBOW port write is counted
+a RAM store is not counted
+a borrowed case with one flag flipped is rejected
+a borrowed case with one register changed is rejected
+a bounded 1x1 BAT covers exactly a 16x16 output block
+a bounded mode-5 bitmap covers exactly a 16x16 output block
+a bus reset write is counted
+a byte store above RAM is counted
+a byte write sets the whole register to the byte
+a capture changes no byte of the machine, and the compare is live
+a capture without a completed frame refuses and writes nothing
+a channel flags its end once, stops there and the read clears the flag
+a channel that is not enabled raises nothing
+a clear KING 0x15 bit 0 declines the mode-5 branch
+a clear KING 0x15 bit 0 stops the microprogram
+a clear VCE BG0 enable declines the mode-5 branch
+a clear VCE BG0 enable leaves only the backdrop
+a clear enable never sets the vertical blank status
+a clear enable or a line past the frame raises nothing
+a cleared run bit freezes the count
+a composed frame copies out with its view and every pixel
+a control write without the start bit scans nothing
+a copy runs in order, counts either way and wraps
+a device refusal names no KING register
+a drive reset clears what the registers read
+a drive reset drops a partial command
+a drive reset drops the receive
+a drive reset frees the bus and ignores writes
+a fetch from backup memory stops
+a guest VCE palette write composes an entry-0 backdrop
+a halfword port write keeps only its halfword
+a kept KING register is not counted
+a kept video register is not counted
+a later load releases the previous content and leaves one path active
+a later step keeps the first named register
+a layer over an unwritten palette is 0x00007C00, not black
+a level below I is refused and an equal one taken
+a load into r0 still accesses memory
+a load sign-extends its displacement
+a long display window ends on the next frame or never
+a looping channel returns to its start and flags each end
+a magic-less 1 MiB image is refused and keeps the seam session
+a masked pad scan interrupt is not taken
+a masked timer interrupt is not taken
+a microprogram with no BAT fetch declines
+a mode write leaves the line and tick in place
+a negative step wraps inside 17 bits
+a new period applies at the next reload
+a null machine, pixels or view refuses and writes nothing
+a one-byte frame mutation is detected, so the compare is live
+a one-pixel change to the settled frame flips the predicate back
+a pad scan latches after 1536 clocks and a low read acknowledges it
+a pending request does not nest while EP is set
+a port callback without a context is not called
+a port read into r0 still reads the port
+a press shows in its own call, and a late host is caught
+a priority write while unmasked is counted
+a read of each retained BG0 register returns zero and keeps it
+a refused ATN write reports ATN
+a refused KING data access names the register
+a refused second half keeps the first OUT.W write
+a refused second half leaves the IN.W destination
+a refused write is not counted
+a request outside the expected phase interrupts
+a request raised during HALT wakes with no clock change
+a seam disabled after composition refuses and writes nothing
+a seam left disabled never validates across a frame boundary
+a second cold reset clears every BG0 field and both priorities
+a second cold reset clears the KING and BG observation
+a second cold reset clears the composed frame block
+a second cold reset clears the control, palette and offsets
+a second cold reset clears the observation block
+a second cold reset refuses capture and leaves the output untouched
+a second held write ends the transfers at once
+a select-0 write keeps all 16 bits and still derives the raster
+a select-1 write masks the palette offset to nine bits
+a single mutated pixel fails the full-frame comparison
+a skewed CG fetch order declines
+a sound port write is counted
+a sprite table transfer does not wrap its source
+a sprite table transfer lasts 1024 video clocks
+a stopped instruction advances no time
+a timer interrupt enters its handler and RETI returns
+a video memory copy takes 4 video clocks a halfword
+a video register with no storage is counted
+a word port write counts twice
+a word read of pad data takes both halves
+a word store to the ignored window counts once
+a write at 511 wraps to entry 0 with no out-of-bounds index
+a write during a copy lands when the copy ends
+a write during a sprite table transfer is held and busy shows it
+a write of register 0x40 acknowledges and the high half of the line does nothing
+a write to attached ports is not counted
+a wrong flag expectation is rejected
+a zero KING 0x12 BG0 priority is never drawn
+a zero divide with EP set is duplexed
+a zero palette offset uses palette entry 1
+a zero step rewrites one halfword
+accesses beside backup memory still stop
+accesses past the range above RAM still stop
+admitted sector mutation changes guest sum and backdrop
+admitted sector mutation changes guest-derived output
+all 16 SETF conditions
+all 16 branch conditions, taken and not taken
+all 65536 first halfwords step or stop cleanly
+all 768 diagnostic pixels are pinned at three pad states
+an already pending request wakes a halted machine
+an attached device owns a read with nothing to report
+an attached device owns the DMA status read
+an attached device owns the pad data read
+an attached device owns the video status with blank set
+an attached port device owns the decoder ports
+an attached port device owns the drive lines
+an attached port device owns the encoder data write
+an attached port device owns the sound write
+an attached port device owns the status read
+an attached port device owns the video controller ports
+an attached port device owns the video status read
+an attached port device takes precedence
+an eligible BG0 state composes the converted tile colour
+an eligible mode-5 non-BAT state composes the 16M colour
+an enabled bg0 with identical content never latches a frame
+an enabled copy wakes HALT and an unreachable one stops
+an endless mode-5 bitmap repeats across the whole frame
+an endless sub-base mismatch declines
+an event enable stops before the status could change
+an unacknowledged request is taken again after RETI
+an unhandled port read reports its opcode
+an unkept KING register is counted
+an unkept encoder register is counted
+an unmapped load stops with its own cause
+an unmasked pad scan interrupt is taken
+an unmasked vertical blank interrupt is taken and a masked one is not
+an unmodeled drive command reports its command byte
+an unmodeled drive command stops
+an untouched drive reads its idle values
+an unwritten CG base is not scanned as a default-0 window
+analysis
+analyzer-planted-control
+another instance keeps its own KING memory
+another instance keeps its own encoder select
+authored reset reaches independent RAM marker
+authored seam content delivers 512x480 at pitch 2048
+backup control neighbours and reads still stop
+backup memory belongs to one instance
+backup memory round trips at each width
+bit strings are unsupported
+branch into unmapped bus range stops on second attempt
+bus reset neighbours and reads still stop
+byte DMA reads and a transfer start stop
+byte KING reads with nothing to report stop
+byte accesses to controller and timer ports stop
+byte and halfword stores outside RAM stop
+capacity 0 and one short refuse, the exact capacity succeeds
+clearing the host bg0 mask composes the layer
+cold reset clears and disables the frame block
+cold reset clears and disables the observation block
+composition writes no palette or compositor content
+conditional branch sign-extends nine bits
+conditional branch takes a forward byte offset
+content load names the buttons the core reads
+controller and timer reset values
+cost 0, halfword 0x0041
+cost 1, halfword 0xa041
+cost 10, halfword 0xa800
+cost 11, halfword 0xac00
+cost 12, halfword 0x6800
+cost 13, halfword 0x8404
+cost 14, halfword 0x8404
+cost 15, halfword 0x8a04
+cost 16, halfword 0x9a00
+cost 17, halfword 0xc041
+cost 18, halfword 0xc441
+cost 19, halfword 0xcc41
+cost 2, halfword 0x2041
+cost 20, halfword 0xcc41
+cost 21, halfword 0xd041
+cost 22, halfword 0xd441
+cost 23, halfword 0xdc41
+cost 24, halfword 0xe041
+cost 25, halfword 0xe441
+cost 26, halfword 0xec41
+cost 27, halfword 0xf041
+cost 28, halfword 0xf441
+cost 29, halfword 0xfc41
+cost 3, halfword 0x2841
+cost 4, halfword 0x2441
+cost 5, halfword 0x2c41
+cost 6, halfword 0x1801
+cost 7, halfword 0x6400
+cost 8, halfword 0x7040
+cost 9, halfword 0x7440
+decoder neighbours, mirrors and reads still stop
+disabled backup memory still reads
+disabled observation records nothing from VDC, VCE or KING
+disabling the seam and observation still retains every write
+divide into r30 keeps the quotient
+drive console, mode and expected phase read back
+drive high halves and idle mode values are ignored
+each video controller keeps a five-bit register select
+enabling observation leaves guest-visible state identical
+enabling the seam leaves guest-visible state identical
+encoder selects 0x03 and 0x16 still refuse the write
+entry 0x0000 converts to 0x00007C00
+entry 0x0088 converts to 0x00000000
+entry 0x1234 converts to 0x00005600
+entry 0x8008 converts to 0x0080B200
+entry 0x8018 converts to 0x0080AC00
+entry 0x8088 converts to 0x00808080
+entry 0x80A8 converts to 0x008074C1
+entry 0x80C8 converts to 0x008067FF
+entry 0xFF88 converts to 0x00FFFFFF
+entry 0xFFFF converts to 0x00FF92FF
+entry saves PC and PSW and sets ECR, EP, ID and I
+equal interrupted runs give equal state
+equal runs from reset give the same clock
+every BG0 register stores its reference mask
+every backup memory byte is zero after reset
+every other KING register and enabling value stops
+every other video register and enabling value stops
+every port instruction stops on a refusal
+every port instruction stops without a callback
+extended fetch at top of ROM stops before wraparound
+firmware-runner cases=55
+floating point is unsupported
+fresh KING memory reads zero
+guest reads authored sector and drives independent pad A/V
+hygiene-authored-fixture
+hygiene-bare-base64
+hygiene-clean-source-docs
+hygiene-history-committed-image
+hygiene-history-committed-record
+hygiene-near-miss-fixture
+hygiene-ordinary-CMakeLists-txt
+hygiene-ordinary-LICENSE-txt
+hygiene-ordinary-notes-log
+hygiene-short-base64
+hygiene-staged-avif
+hygiene-staged-base64
+hygiene-staged-data-uri
+hygiene-staged-dump-pal
+hygiene-staged-frame-vram
+hygiene-staged-image
+hygiene-staged-record-txt
+hygiene-staged-stock-observer-record-txt
+hygiene-staged-stock-run-log
+hygiene-threshold-base64
+identical retained halfwords never latch a non-uniform frame
+idle pad status and data read zero
+idle sub-channel control writes are accepted
+invalid tracks preserve and resume active guest
+kept KING registers are per instance and reset to zero
+kept KING registers read back
+kept KING registers read zero after reset
+leaving transfer mode ends the receive
+level 15 leaves I at 15
+loads above RAM read all ones
+loads above backup memory read all ones
+loop-only guest exhausts exact budget
+machine-speed-good
+machine-speed-non-numeric
+machine-speed-planted-idle
+machine-speed-planted-stop
+machine-speed-too-long
+machine-speed-zero
+malformed replacements preserve the running diagnostic
+mask and priorities keep their widths
+medium commands report no disc through sense
+memory load routes neutral and pressed A/V through callbacks
+mode 1 declines to the backdrop
+mode 2 without BAT bit 3 declines to the backdrop
+mode 5 with BAT bit 3 set declines to the backdrop
+mode-5 Y 0 is transparent and keeps the shared U/V
+mode-5 pair packing takes Y high/low bytes and shares U/V
+multiply into r30 keeps the low product
+multiply reads r30 before writing it
+neighbouring KING data reads stop
+no layer bit composes 0x00000000 with a non-zero palette
+odd external backup bytes reach the even byte
+odd fetch address stops before reading
+odd internal backup bytes read ones and keep nothing
+offsets 0x04-0x06 keep 16 bits and 0x07 keeps eight
+one 0x14 data write at address 15 wraps the address to 0
+one guest program retains the BG0 and VCE priority registers
+one half of a kept KING register is replaced alone
+one half of the DMA size is replaced alone
+one more frame boundary advances the counter by exactly one
+only an enabled backup memory changes
+only the halfwords whose time has passed are copied
+other encoder registers change no status
+other interrupt enables, the read address and undefined registers still stop
+other refused KING writes report no drive command
+other stops name no KING register
+pad neighbours, byte reads and data writes stop
+pad scan state is per instance and reset to zero
+palette offset 1 shifts the composed index to entry 3
+partial audio batch writes deliver every frame in order
+pending shows a masked request
+period 0 counts 65536 ticks
+picture mode bit 0 selects 262 lines, else 263
+playback state is per instance and reset to zero
+port 0x300 keeps five select bits in the status
+port 0x300 reads the status before its own cost
+prevent or allow removal is an illegal request
+priorities are ignored unless every source is masked
+public-tree-local-rejected
+public-tree-ordinary
+public-tree-planning-rejected
+publish-checksum-names-other-file
+publish-digest-mismatch
+publish-dry-run
+publish-empty-dry-run
+publish-evidence-digest-mismatch
+publish-evidence-revision-mismatch
+publish-main
+publish-missing-archive
+publish-missing-checksum
+publish-missing-evidence
+publish-odd-dry-run
+publish-other-ref
+quiet-runner-reached
+quiet-runner-wrong-result
+r0 ignores destination writes and reads as zero
+raster interrupt state is per instance and reset to zero
+read address bit 31 picks the KING memory page
+register 05 reports ACK and a phase match
+rejected ROM admission preserves an active instance
+request sense clears the pending sense
+reserved halfword 0x6c00 is unsupported
+reserved register 31 reads zero
+reserved register 8 reads zero
+reset blanks KING memory and its write address
+reset clears the KING read address
+reset clears the KING select latch
+reset clears the named register
+reset detaches every port callback
+reset replay is deterministic and instances remain independent
+reset replays guest and output deterministically
+reset returns the picture mode to zero
+reset selects encoder register zero
+restarting loads a full period
+sanitizers
+select 0x0a is still discarded while select 0x01 is kept
+select-2 writes land at consecutive entries from offset 0
+serialize stays unimplemented until a real state predicate
+single operand mutation yields wrong-result
+sixteen 0x14 writes fill every entry and a high half does nothing
+sound port neighbours and reads still stop
+sound register writes are accepted
+stock-observer-no-c-include
+stock-observer-no-digest
+stock-observer-planted-controls
+store to ROM faults without changing guest state
+stores above RAM keep nothing
+stores below the ignored window and to ROM still stop
+stores of each width to the ignored window keep nothing
+stores there and loads past it still stop
+sub-channel data reads as empty
+sub-channel read neighbours still stop
+sub-channel start and interrupt bits stop
+system contract and XRGB8888 refusal
+system registers reset to their stated values
+taking a byte that is not there stops
+the DMA address and size read back masked
+the KING read step is signed and wraps inside 17 bits
+the KING select latch keeps seven bits
+the RAINBOW transfer enable is accepted and raises nothing
+the VCE layer enable alone never attributes rainbow
+the accessors decode the layer, dot-clock, interlace and combine bits
+the affine master enable declines
+the backdrop is entry 0, not the distinct entry 1
+the backup memory control port takes writes
+the bg3 budget of VCE bits 10-13 and a distinct window latch bg3
+the counter reads in ticks rounded up, low 16 bits
+the decoder register ports take writes
+the drive bus is free after reset
+the drive is per instance and reset frees its bus
+the end interrupt follows the rate and only the sound status read acknowledges it
+the external bus reset port takes writes
+the first display line cancels a running copy
+the first wrap composes one black 512x480 frame
+the host bg0 mask composes only the entry-0 backdrop
+the host bg0 mask suppresses the mode-5 branch alone
+the interrupt mask is not counted
+the kept KING BG0 BAT base register is not counted
+the kept KING BG0 X scroll register is not counted
+the kept KING BG0 priority register is not counted
+the kept encoder mode is not counted
+the kept encoder offset register 0x04 is not counted
+the kept encoder offset register 0x05 is not counted
+the kept encoder offset register 0x06 is not counted
+the kept encoder offset register 0x07 is not counted
+the kept encoder palette data is not counted
+the kept encoder palette offset is not counted
+the kept encoder priority register 0x08 is not counted
+the kept encoder priority register 0x09 is not counted
+the last KING memory index keeps the upper bits
+the lines read at register 4 and by byte
+the next wrap advances the counter to 2 and stays valid
+the odd field follows two interlaced frame starts
+the one mirrored unused halfword loads zero; neighbours, other widths and stores stop
+the one unused port word reads zero; its neighbours and writes stop
+the pending register follows the status until the read
+the priority register selects the level
+the raster interrupt is raised on its line each frame and a status read acknowledges it
+the repeat bit transfers again each frame
+the request appears after period times 15 clocks
+the request bit is raised and acknowledged by writes
+the second channel flags its midpoint in bit 3
+the stable predicate flips unstable to stable at frame 3
+the stable predicate rejects null and reads exactly the given count
+the transfer enable alone never attributes rainbow
+the write address steps and wraps at 16 bits
+the wrong-palette variant changes exactly the backdrop
+transfer mode receives the sense bytes and interrupts at status
+two cold runs compose byte-identical frame state
+two consecutive captures return the same counter and pixels
+two mode-5 compositions are byte-identical
+undefined encoder registers stop
+unload suppresses later frame and audio callbacks
+unmodeled neighbours and read-only registers stop
+unsupported command reaches stable bounded guest stop
+unsupported opcode latches first stop at budget edge
+unsupported optional ABI capabilities fail honestly
+vbrecomp add imm5: sign-extended
+vbrecomp add: carry out
+vbrecomp add: signed overflow
+vbrecomp addi: sign-extended imm16
+vbrecomp and to r0: still sets Z
+vbrecomp and: clears OV, keeps CY
+vbrecomp andi to r0: still clears Z
+vbrecomp andi to r0: still sets Z
+vbrecomp andi: zero-extended imm16
+vbrecomp bcond: backward branch loops
+vbrecomp bcond: taken branch skips
+vbrecomp bcond: untaken branch falls through
+vbrecomp cmp imm5: sign-extended
+vbrecomp cmp: keeps only flags
+vbrecomp div: INT_MIN / -1
+vbrecomp div: negative truncates toward zero
+vbrecomp div: quotient and remainder
+vbrecomp divu: unsigned
+vbrecomp jal: calls and comes back
+vbrecomp jr: unconditional jump forward
+vbrecomp ld.b sign-extends
+vbrecomp ld.b sign-extends a negative byte
+vbrecomp ld.h sign-extends
+vbrecomp ld.w: negative displacement
+vbrecomp ldsr / stsr round-trip
+vbrecomp mov imm5: sign-extended
+vbrecomp mov: register to register
+vbrecomp movea: sign-extended, no flags
+vbrecomp movhi: shifts into the top
+vbrecomp mul: 64-bit result
+vbrecomp mul: negative
+vbrecomp mul: small positive
+vbrecomp mulu: high word
+vbrecomp mulu: no sign extension
+vbrecomp not: reg1 into reg2
+vbrecomp or: sets S from bit 31
+vbrecomp ori to r0: still sets S
+vbrecomp ori: zero-extended imm16
+vbrecomp r0 stays zero
+vbrecomp sar imm5: count is unsigned
+vbrecomp sar: keeps sign
+vbrecomp setf: bgt signed greater
+vbrecomp setf: bh unsigned >
+vbrecomp setf: bl unsigned less
+vbrecomp setf: blt across overflow
+vbrecomp setf: blt signed less
+vbrecomp setf: bnh unsigned <=
+vbrecomp setf: bnz after equal cmp
+vbrecomp setf: bz after equal cmp
+vbrecomp shl imm5: count is unsigned
+vbrecomp shl: amount masked to 5 bits
+vbrecomp shl: carry out
+vbrecomp shl: zero amount
+vbrecomp shr: carry out
+vbrecomp st.w / ld.w round-trip
+vbrecomp sub: borrow
+vbrecomp sub: no borrow, equal
+vbrecomp sub: signed overflow
+vbrecomp xor: to zero
+vbrecomp xori: zero-extended imm16
+vertical blank sets the status once a frame and a read clears it
+video controller latch-only registers take data writes
+video controller neighbours and reads still stop
+video controller state is per instance and reset to zero
+video controller status reads zero
+video controller status stays zero as time passes
+video data neighbours and reads still stop
+video data writes are kept and a sprite table transfer starts at the vertical blank
+video encoder neighbours stop
+video memory and transfer state are per instance and reset to zero
+video status at clock 0 mode 0
+video status at clock 0 mode 2
+video status at clock 1364 mode 0
+video status at clock 1365 mode 0
+video status at clock 28958 mode 0
+video status at clock 30322 mode 0
+video status at clock 30323 mode 0
+video status at clock 31346 mode 0
+video status at clock 31347 mode 0
+video status at clock 356558 mode 0
+video status at clock 357630 mode 1
+video status at clock 357923 mode 0
+video status at clock 358994 mode 0
+video status at clock 358995 mode 0
+video status at clock 358995 mode 2
+video status at clock 717990 mode 2
+video status neighbours still stop
+video-capture cases=58
+video-probe cases=26
+with display bits set a copy waits for a sprite table transfer
+with its enable clear a copy raises nothing
+with its enable clear a transfer raises nothing
+with no transfer a write lands at once and is not busy
+with the interrupt disabled the timer only counts
+without SEL the drive bus stays free
+without transfer mode a start receives nothing
+word accesses obey RAM edges and checked read helper
+write address bit 31 picks the KING memory page
+x scroll 0 maps tile 0 to columns 0-15 and tile 1 to 16-31
+x scroll 8 starts the window at tile 1
+y scroll 8 selects the second BAT row and stops at row 16
+zero budget performs no fetch

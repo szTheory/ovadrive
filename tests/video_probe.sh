@@ -10,6 +10,10 @@ set -eu
 cc=$1
 clang=$2
 scratch=$3
+# One count per case the harness runs, including the direct block below that
+# bypasses the shared check helper, so the gate's pass set changes if a case
+# is dropped.
+cases=0
 sources='src/pcfx_machine.c src/pcfx_adpcm.c src/pcfx_video.c tools/video-probe.c'
 positive="$scratch/vdc-a image"
 negative="$scratch/uniform image"
@@ -216,6 +220,7 @@ build "$sanitized_rainbow" "$rainbow_sha" "$clang" \
     -fsanitize=address,undefined -fno-sanitize-recover=all
 
 check() {
+    cases=$((cases + 1))
     want_status=$1
     want_output=$2
     shift 2
@@ -316,6 +321,7 @@ if [ "$got_status" -ne 4 ] || [ -s "$scratch/probe.stderr" ] ||
     cat "$scratch/probe.stdout" "$scratch/probe.stderr" >&2
     exit 1
 fi
+cases=$((cases + 1))
 
 check 3 'outcome=guest-stop fault=unsupported-opcode pc=0xffffff28 address=0xffffff28 opcode=0x1b attempts=12' \
     "$king_stop_probe" --run "$king_stop" 20 5000
@@ -338,4 +344,5 @@ check 0 "$rainbow_reached" env ASAN_OPTIONS=detect_leaks=0:halt_on_error=1 \
     UBSAN_OPTIONS=halt_on_error=1 "$sanitized_rainbow" \
     --run "$rainbow" 200000 5000
 
+printf 'pass video-probe cases=%s\n' "$cases"
 printf '%s\n' '# authored video probe admission and bounded observation passed'
