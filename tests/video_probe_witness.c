@@ -321,6 +321,31 @@ static bool observation_is_clear(const struct pcfx_video_observation *observed)
     return memcmp(observed, &zero, sizeof(zero)) == 0;
 }
 
+/* Every guest-visible field and byte except the observation block itself. A
+ * reset zeroes the whole machine, so struct padding compares equal too. */
+static bool guest_state_matches(const struct pcfx_machine *a,
+                                const struct pcfx_machine *b)
+{
+    return a->pc == b->pc && a->clock == b->clock &&
+           a->discarded_writes == b->discarded_writes &&
+           a->stopped == b->stopped && a->halted == b->halted &&
+           a->flag_cy == b->flag_cy && a->flag_ov == b->flag_ov &&
+           a->flag_sign == b->flag_sign && a->flag_zero == b->flag_zero &&
+           memcmp(a->gpr, b->gpr, sizeof a->gpr) == 0 &&
+           memcmp(a->system_register, b->system_register,
+                  sizeof a->system_register) == 0 &&
+           memcmp(&a->stop, &b->stop, sizeof a->stop) == 0 &&
+           memcmp(&a->video_raster, &b->video_raster,
+                  sizeof a->video_raster) == 0 &&
+           memcmp(a->ram, b->ram, sizeof a->ram) == 0 &&
+           memcmp(a->video_memory, b->video_memory,
+                  sizeof a->video_memory) == 0 &&
+           memcmp(a->king_memory, b->king_memory,
+                  sizeof a->king_memory) == 0 &&
+           memcmp(a->sprite_table, b->sprite_table,
+                  sizeof a->sprite_table) == 0;
+}
+
 /* Steps with the probe's attempt bookkeeping until the frame latches or the
  * budget runs out. Returns the attempts used. */
 static unsigned run_frame(struct pcfx_machine *machine, unsigned budget)
@@ -372,6 +397,37 @@ static void test_disabled_path_is_invisible(void)
     report_test("disabled observation records nothing from VDC, VCE or KING",
                 passed, NULL);
     free(machine);
+    free(rom);
+}
+
+static void test_enabled_path_is_guest_invisible(void)
+{
+    uint8_t *rom = new_rom();
+    struct pcfx_machine *baseline = new_machine();
+    struct pcfx_machine *observed = new_machine();
+    bool passed = rom != NULL && baseline != NULL && observed != NULL &&
+                  build_disabled_path(rom) &&
+                  pcfx_machine_reset(baseline, rom, PCFX_ROM_SIZE) &&
+                  pcfx_machine_reset(observed, rom, PCFX_ROM_SIZE);
+    if (passed) {
+        /* The same program twice: observation disabled, then enabled. */
+        observed->video_observation.enabled = true;
+        for (unsigned attempts = 0U; attempts < FRAME_BUDGET; ++attempts) {
+            observed->video_observation.attempt = attempts + 1U;
+            if (pcfx_machine_step(baseline) != PCFX_STEP_OK ||
+                pcfx_machine_step(observed) != PCFX_STEP_OK) {
+                passed = false;
+                break;
+            }
+        }
+        /* The control is vacuous if the enabled path never observed. */
+        passed = passed && observed->video_observation.enable_seen &&
+                 guest_state_matches(baseline, observed);
+    }
+    report_test("enabling observation leaves guest-visible state identical",
+                passed, NULL);
+    free(observed);
+    free(baseline);
     free(rom);
 }
 
@@ -676,6 +732,7 @@ int main(int argc, char **argv)
     }
     test_reset_clears_observation();
     test_disabled_path_is_invisible();
+    test_enabled_path_is_guest_invisible();
     test_vdc_a_latches_enable_and_frame();
     test_vdc_b_and_second_reset();
     test_vce_composition_and_uniform_content();
