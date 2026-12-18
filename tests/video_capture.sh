@@ -18,6 +18,8 @@ toggle_image="$scratch/vce toggle image"
 bg0_image="$scratch/bg0 image"
 bg0_off_image="$scratch/bg0 off image"
 bg0_mode5_image="$scratch/bg0 mode5 image"
+bg0_wrong_palette_image="$scratch/bg0 wrong palette image"
+vce_disabled_image="$scratch/vce disabled image"
 stop_image="$scratch/guest stop image"
 wrong="$scratch/modified image"
 short="$scratch/short image"
@@ -27,6 +29,7 @@ root="$scratch/capture root"
 expected_ppm="$scratch/expected black.ppm"
 expected_raw="$scratch/expected black.raw"
 expected_vce_ppm="$scratch/expected vce.ppm"
+expected_palette_ppm="$scratch/expected palette.ppm"
 
 # Authored instruction stream. Reset is JR -0xf0 to 0xffffff00.
 rom_bytes=
@@ -89,14 +92,29 @@ rom_write 0x0304 0x0000
 rom_jr_self
 new_image "$toggle_image"
 
+# The authored video-disabled fixture writes palette entry 0 = 0x8088 exactly as
+# the VCE fixture does, but the final picture-mode value is 0x0000. No layer bit
+# is ever enabled, so the composed frame is the all-zero no-layer backdrop even
+# though the palette holds a colour.
+rom_write 0x0300 0x0000
+rom_write 0x0304 0x0000
+rom_write 0x0300 0x0001
+rom_write 0x0304 0x0000
+rom_write 0x0300 0x0002
+rom_write 0x0304 0x8088
+rom_jr_self
+new_image "$vce_disabled_image"
+
 # The authored BG0 fixture sets every gate the reference's fast path requires:
 # KING memory holds one mode-2 4bpp BAT entry (palette bank 1, tile 0) and a tile
 # of sixteen halfwords of pixel index 1; the bases, priority, program control,
 # scroll mode, background mode, size, scroll offsets and microprogram are
-# written before the first raster wrap. The two images differ only in the final
-# VCE picture-mode write: 0x0500 enables VDC background and BG0, 0x0100 leaves
-# only the VDC background set, so BG0 is enabled in one and cleared in the other.
-bg0_sequence() {
+# written before the first raster wrap. The palette entry 17 word is the one
+# argument, so the correct and wrong-palette fixtures share this program. The
+# two images differ only in the final VCE picture-mode write: 0x0500 enables VDC
+# background and BG0, 0x0100 leaves only the VDC background set, so BG0 is
+# enabled in one and cleared in the other.
+bg0_sequence_palette() {
     # KING write address 0x4000 with a +1 halfword step (bits 18 to 27).
     rom_write 0x0600 0x000d
     rom_write 0x0604 0x4000
@@ -181,7 +199,7 @@ bg0_sequence() {
     rom_write 0x0300 0x0001
     rom_write 0x0304 0x0011
     rom_write 0x0300 0x0002
-    rom_write 0x0304 0x8088
+    rom_write 0x0304 "$1"
     rom_write 0x0300 0x0005
     rom_write 0x0304 0x0000
     rom_write 0x0300 0x0008
@@ -189,6 +207,8 @@ bg0_sequence() {
     rom_write 0x0300 0x0009
     rom_write 0x0304 0x0000
 }
+
+bg0_sequence() { bg0_sequence_palette 0x8088; }
 
 # The authored mode-5 fixture sets every gate the reference's non-BAT fast path
 # requires: KING memory holds a linear 8x8 direct-colour bitmap at 0x8000 whose
@@ -348,6 +368,15 @@ rom_write 0x0304 0x0500
 rom_jr_self
 new_bg0_image "$bg0_mode5_image"
 
+# The same eligible mode-2 program with palette entry 17 = 0xFF88 instead of
+# 0x8088: Y 0xFF with neutral U and V converts to white, so the composed frame
+# must differ from the correct all-0x80 one. It is the wrong-palette control.
+bg0_sequence_palette 0xFF88
+rom_write 0x0300 0x0000
+rom_write 0x0304 0x0500
+rom_jr_self
+new_bg0_image "$bg0_wrong_palette_image"
+
 # The reserved opcode alone stops the guest before any frame.
 rom_word 0x6c00
 new_image "$stop_image"
@@ -373,6 +402,8 @@ toggle_sha=$(digest "$toggle_image")
 bg0_sha=$(digest "$bg0_image")
 bg0_off_sha=$(digest "$bg0_off_image")
 bg0_mode5_sha=$(digest "$bg0_mode5_image")
+bg0_wrong_palette_sha=$(digest "$bg0_wrong_palette_image")
+vce_disabled_sha=$(digest "$vce_disabled_image")
 stop_sha=$(digest "$stop_image")
 
 build() {
@@ -391,6 +422,8 @@ toggle_tool="$scratch/video-capture-toggle"
 bg0_tool="$scratch/video-capture-bg0"
 bg0_off_tool="$scratch/video-capture-bg0-off"
 bg0_mode5_tool="$scratch/video-capture-bg0-mode5"
+bg0_wrong_palette_tool="$scratch/video-capture-bg0-wrong-palette"
+vce_disabled_tool="$scratch/video-capture-vce-disabled"
 stop_tool="$scratch/video-capture-stop"
 nofollow_tool="$scratch/video-capture-no-nofollow"
 escape_tool="$scratch/video-capture-descriptor-escape"
@@ -400,6 +433,8 @@ sanitized_vce="$scratch/video-capture-vce-sanitized"
 sanitized_bg0="$scratch/video-capture-bg0-sanitized"
 sanitized_bg0_off="$scratch/video-capture-bg0-off-sanitized"
 sanitized_bg0_mode5="$scratch/video-capture-bg0-mode5-sanitized"
+sanitized_bg0_wrong_palette="$scratch/video-capture-bg0-wrong-palette-sanitized"
+sanitized_vce_disabled="$scratch/video-capture-vce-disabled-sanitized"
 sanitized_stop="$scratch/video-capture-stop-sanitized"
 
 build "$loop_tool" "$loop_sha" "$cc"
@@ -408,6 +443,8 @@ build "$toggle_tool" "$toggle_sha" "$cc"
 build "$bg0_tool" "$bg0_sha" "$cc"
 build "$bg0_off_tool" "$bg0_off_sha" "$cc"
 build "$bg0_mode5_tool" "$bg0_mode5_sha" "$cc"
+build "$bg0_wrong_palette_tool" "$bg0_wrong_palette_sha" "$cc"
+build "$vce_disabled_tool" "$vce_disabled_sha" "$cc"
 build "$stop_tool" "$stop_sha" "$cc"
 build "$nofollow_tool" "$loop_sha" "$cc" -DOVADRIVE_TEST_NO_NOFOLLOW
 build "$escape_tool" "$loop_sha" "$cc" -DOVADRIVE_TEST_DESCRIPTOR_ESCAPE
@@ -421,6 +458,10 @@ build "$sanitized_bg0" "$bg0_sha" "$clang" \
 build "$sanitized_bg0_off" "$bg0_off_sha" "$clang" \
     -fsanitize=address,undefined -fno-sanitize-recover=all
 build "$sanitized_bg0_mode5" "$bg0_mode5_sha" "$clang" \
+    -fsanitize=address,undefined -fno-sanitize-recover=all
+build "$sanitized_bg0_wrong_palette" "$bg0_wrong_palette_sha" "$clang" \
+    -fsanitize=address,undefined -fno-sanitize-recover=all
+build "$sanitized_vce_disabled" "$vce_disabled_sha" "$clang" \
     -fsanitize=address,undefined -fno-sanitize-recover=all
 build "$sanitized_stop" "$stop_sha" "$clang" \
     -fsanitize=address,undefined -fno-sanitize-recover=all
@@ -444,6 +485,14 @@ dd if=/dev/zero of="$expected_raw" bs=983040 count=1 2>/dev/null
     printf 'P6\n512 480\n255\n'
     dd if=/dev/zero bs=737280 count=1 2>/dev/null | LC_ALL=C tr '\000' '\200'
 } >"$expected_vce_ppm"
+
+# Independently built white expected file for the wrong-palette control: the P6
+# header then 512x480x3 bytes of 0xFF (palette entry 0xFF88 converts to
+# 0x00FFFFFF). The byte pattern is authored here, never produced by the tool.
+{
+    printf 'P6\n512 480\n255\n'
+    dd if=/dev/zero bs=737280 count=1 2>/dev/null | LC_ALL=C tr '\000' '\377'
+} >"$expected_palette_ppm"
 
 # check_in DIRECTORY WANT_STATUS WANT_OUTPUT COMMAND...: exact status, empty
 # stderr and exact stdout, with the command run from DIRECTORY.
@@ -579,6 +628,20 @@ check_in "$root" 0 "$captured_vce" "$vce_tool" \
     exit 1
 }
 
+# The video-disabled control writes palette entry 0 = 0x8088 but never sets a
+# layer bit, so the frame is composed without any layer and is all-zero: a
+# non-zero palette cannot explain the black. --run captures it directly; no
+# layer bit ever latches, so --run-vce would wait out its budget instead.
+captured_vce_disabled='frame=captured counter=1 width=512 height=480 pixels=245760 nonblack=0
+outcome=captured format=ppm bytes=737295 attempts=119674'
+check_in "$root" 0 "$captured_vce_disabled" "$vce_disabled_tool" \
+    --run "$vce_disabled_image" 200000 5000 .local/vce-disabled.ppm
+[ "$(wc -c <"$root/.local/vce-disabled.ppm" | tr -d ' ')" -eq 737295 ] &&
+    cmp -s "$root/.local/vce-disabled.ppm" "$expected_ppm" || {
+    printf '%s\n' 'The video-disabled PPM was not the all-zero frame.' >&2
+    exit 1
+}
+
 # The authored BG0 fixture sets every fast-path gate before the first wrap, so
 # the unchanged --run captures the tile drawn over the entry-0 backdrop: every
 # pixel is entry 17, byte-identical to the independently built all-0x80 PPM.
@@ -614,6 +677,26 @@ check_in "$root" 0 "$captured_bg0_mode5" "$bg0_mode5_tool" \
 [ "$(wc -c <"$root/.local/bg0-mode5.ppm" | tr -d ' ')" -eq 737295 ] &&
     cmp -s "$root/.local/bg0-mode5.ppm" "$expected_vce_ppm" || {
     printf '%s\n' 'The mode-5 BG0 PPM did not match the expected file.' >&2
+    exit 1
+}
+
+# The wrong-palette control runs the same eligible mode-2 program with entry 17
+# = 0xFF88. The composed frame must match the independently built all-0xFF PPM
+# and differ from the correct all-0x80 one: if the two frames were equal the
+# composition would not be reading the palette, so the comparison would be
+# dead.
+captured_bg0_wrong_palette='frame=captured counter=1 width=512 height=480 pixels=245760 nonblack=245760
+outcome=captured format=ppm bytes=737295 attempts=119776'
+check_in "$root" 0 "$captured_bg0_wrong_palette" "$bg0_wrong_palette_tool" \
+    --run "$bg0_wrong_palette_image" 200000 5000 .local/bg0-wrong-palette.ppm
+[ "$(wc -c <"$root/.local/bg0-wrong-palette.ppm" | tr -d ' ')" -eq 737295 ] &&
+    cmp -s "$root/.local/bg0-wrong-palette.ppm" "$expected_palette_ppm" ||
+    {
+    printf '%s\n' 'The wrong-palette PPM did not match the white expected file.' >&2
+    exit 1
+}
+! cmp -s "$root/.local/bg0-wrong-palette.ppm" "$expected_vce_ppm" || {
+    printf '%s\n' 'The wrong-palette PPM did not differ from the correct one.' >&2
     exit 1
 }
 
@@ -718,6 +801,19 @@ check_in "$root" 0 "$captured_bg0_mode5" asan "$sanitized_bg0_mode5" \
     --run "$bg0_mode5_image" 200000 5000 .local/bg0-mode5.ppm
 cmp -s "$root/.local/bg0-mode5.ppm" "$expected_vce_ppm" || {
     printf '%s\n' 'The sanitized mode-5 BG0 capture did not match.' >&2
+    exit 1
+}
+check_in "$root" 0 "$captured_bg0_wrong_palette" \
+    asan "$sanitized_bg0_wrong_palette" \
+    --run "$bg0_wrong_palette_image" 200000 5000 .local/bg0-wrong-palette.ppm
+cmp -s "$root/.local/bg0-wrong-palette.ppm" "$expected_palette_ppm" || {
+    printf '%s\n' 'The sanitized wrong-palette capture did not match.' >&2
+    exit 1
+}
+check_in "$root" 0 "$captured_vce_disabled" asan "$sanitized_vce_disabled" \
+    --run "$vce_disabled_image" 200000 5000 .local/vce-disabled.ppm
+cmp -s "$root/.local/vce-disabled.ppm" "$expected_ppm" || {
+    printf '%s\n' 'The sanitized video-disabled capture did not match.' >&2
     exit 1
 }
 check_in "$root" 4 'outcome=budget-exhausted limit=attempts attempts=1000' \
