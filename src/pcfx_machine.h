@@ -176,13 +176,19 @@ struct pcfx_video_observation {
  * padding. palette, compositor_control, compositor_priority, palette_offsets
  * and palette_write_offset are populated only by guest VCE writes to encoder
  * registers 0x00 to 0x02 and 0x04 to 0x09, so all zero is exactly the cold
- * reset state. The machine is single-threaded: composition publishes valid and
+ * reset state. bg0_masked is host-only: it is never guest-writable, changes no
+ * guest state, and zero at cold reset means a KING BG0 layer is composed. The
+ * machine is single-threaded: composition publishes valid and
  * counter after the pixels, so a consumer that sees them sees a complete
  * frame. sizeof(struct pcfx_machine) grows by about 984 KB (about 28 percent),
  * so machines stay heap-allocated and are never declared on the stack. */
 struct pcfx_video_frame {
     bool enabled;
     bool valid;       /* A frame has been composed since enable/reset. */
+    /* Host-only stock-ablation mask for the composed KING BG0 layer: a host may
+     * set it to suppress the layer without changing any guest state or the
+     * retained registers. Zero at cold reset means the layer is composed. */
+    bool bg0_masked;
     uint64_t counter; /* Completed frames; monotonic. */
     uint16_t width;   /* Pixels per row in the last completed frame. */
     uint16_t height;  /* Rows in the last completed frame. */

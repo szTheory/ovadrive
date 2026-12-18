@@ -604,6 +604,194 @@ void pcfx_video_observe_frame(struct pcfx_machine *machine)
     }
 }
 
+/* Reference-derived KING BG0 fast path. The pinned beetle-pcfx draws a BG only
+ * through DrawBG_Fast, and only when CanDrawBG_Fast accepts it
+ * (king-bgfast.inc:9-131); these helpers reproduce that gate for BG0 and the
+ * mode-2 BAT-tiled blit (king-bgfast-blit.inc:25-39, king.cpp:1597-1608,
+ * 1671-1702, 1792-1802). An unconventional mode, size, base relationship or
+ * microprogram therefore declines to the backdrop instead of being guessed at.
+ * All of this reads retained state only: no port, no status, no host call, no
+ * allocation and no floating point. */
+static const uint32_t cg_per_mode[8] = {0U, 1U, 2U, 4U, 8U, 8U, 8U, 8U};
+
+/* The scroll registers are eleven bits and are sign-extended as the
+ * reference's sign_x_to_s32(11, ...) (math_ops.h:37). */
+static uint32_t sign_extend_11(uint32_t value)
+{
+    uint32_t v = value & UINT32_C(0x7ff);
+    return (v & UINT32_C(0x400)) != 0U ? v | UINT32_C(0xfffff800) : v;
+}
+
+/* CanDrawBG_Fast's microprogram scan for BG0: every non-NOP entry selecting
+ * this BG must fetch either the matching BAT page or the next CG entry in the
+ * canonical order, with the count and the BAT requirement mode 2 demands. */
+static bool pcfx_bg0_microprogram_is_conventional(
+    const struct pcfx_machine *machine)
+{
+    const struct pcfx_king_bg0 *bg = &machine->king_bg0;
+    uint32_t mode = machine->king_background_mode & UINT32_C(0xf);
+    uint32_t bat_offset = bg->bat_base * UINT32_C(1024);
+    uint32_t cg_offset = bg->cg_base * UINT32_C(1024);
+    uint32_t remap = 0U;
+    bool bat_fetch = false;
+
+    for (unsigned x = 0U; x < 16U; ++x) {
+        uint32_t mpd = bg->microprogram[x];
+        if (((mpd >> 6) & UINT32_C(3)) != 0U ||
+            (mpd & UINT32_C(0x100)) != 0U) {
+            continue; /* another BG's entry, or a NOP */
+        }
+        if ((mpd & UINT32_C(0x20)) != 0U) {
+            return false; /* affine fetch: not the simple mapping */
+        }
+        if ((mpd & UINT32_C(0x10)) != 0U) {
+            if (((bat_offset & UINT32_C(0x20000)) >> 14) != (x & 8U)) {
+                return false;
+            }
+            bat_fetch = true;
+            continue;
+        }
+        if (((cg_offset & UINT32_C(0x20000)) >> 14) != (x & 8U) ||
+            (mpd & UINT32_C(0x8)) != (mode & UINT32_C(0x8)) ||
+            (mpd & UINT32_C(0x7)) != remap) {
+            return false;
+        }
+        ++remap;
+    }
+    if (remap != cg_per_mode[mode & UINT32_C(0x7)]) {
+        return false;
+    }
+    /* Mode 2 with bit 3 reads a BAT; without one there is no tile to fetch. */
+    return (mode & UINT32_C(0x8)) == 0U || bat_fetch;
+}
+
+/* The three reference gates plus every CanDrawBG_Fast condition for BG0. The
+ * layer is drawn only when all of them hold; anything else is the backdrop,
+ * never an approximation. */
+static bool pcfx_bg0_simple_eligible(const struct pcfx_machine *machine)
+{
+    const struct pcfx_video_frame *frame = &machine->video_frame;
+    const struct pcfx_king_bg0 *bg = &machine->king_bg0;
+    uint32_t mode = machine->king_background_mode & UINT32_C(0xf);
+    uint32_t width = (bg->size >> 4) & UINT32_C(0xf);
+    uint32_t height = bg->size & UINT32_C(0xf);
+
+    /* VCE picture-mode bit 10 enables the layer; a 0xF VCE priority nibble
+     * hides it; KING 0x15 bit 0 and a non-zero KING 0x12 BG0 nibble gate the
+     * draw. */
+    if ((frame->compositor_control & (uint16_t)PCFX_VCE_BG0_ENABLE) == 0U ||
+        (frame->compositor_priority[1] & UINT16_C(0xf)) == UINT16_C(0xf) ||
+        (bg->priority & UINT32_C(0x7)) == 0U ||
+        (machine->king_program_control & UINT32_C(1)) == 0U) {
+        return false;
+    }
+    /* This draw is a mode-2 4bpp BAT decode, so a bare 1..5 mode range would
+     * mis-decode modes 1, 3, 4 and 5. */
+    if ((mode & UINT32_C(0x7)) != UINT32_C(0x2) ||
+        (mode & UINT32_C(0x8)) == 0U) {
+        return false;
+    }
+    /* Both BGSize nibbles stay in CanDrawBG_Fast's 3..10 range, so every shift
+     * below is bounded. */
+    if (width < 3U || width > 10U || height < 3U || height > 10U) {
+        return false;
+    }
+    if ((bg->priority & UINT32_C(0x1000)) != 0U) {
+        return false; /* affine master enable */
+    }
+    if ((bg->size & UINT32_C(0xff)) != (bg->size >> 8)) {
+        return false; /* main and sub sizes must agree */
+    }
+    /* An endless scroll reads main and sub bases as one map. */
+    if ((bg->scroll_mode & UINT32_C(1)) != 0U &&
+        (bg->cg_base != bg->sub_cg_base ||
+         ((mode & UINT32_C(0x8)) != 0U &&
+          bg->bat_base != bg->sub_bat_base))) {
+        return false;
+    }
+    return pcfx_bg0_microprogram_is_conventional(machine);
+}
+
+/* Draws mode-2 4bpp BG0 from the retained main-page BAT/CG windows: 240 source
+ * lines by 256 source columns, each source pixel covering a 2x2 output block
+ * because the 512x480 seam is exactly twice the reference's 256x240 window.
+ * Palette index 0 is transparent. Every guest-derived index is masked before
+ * the access: the 17-bit base-plus-index form and 0x3ffff into KING memory, the
+ * 12-bit tile, ysmall * 2 and the 0x1ff palette index. */
+static void pcfx_bg0_draw(struct pcfx_machine *machine)
+{
+    struct pcfx_video_frame *frame = &machine->video_frame;
+    const struct pcfx_king_bg0 *bg = &machine->king_bg0;
+    uint32_t xs = sign_extend_11(bg->x_scroll);
+    uint32_t ys = sign_extend_11(bg->y_scroll);
+    bool endless = (bg->scroll_mode & UINT32_C(1)) != 0U;
+    uint32_t wshift = (bg->size >> 4) & UINT32_C(0xf);
+    uint32_t hshift = bg->size & UINT32_C(0xf);
+    uint32_t bwidth = (UINT32_C(1) << wshift) >> 3;
+    uint32_t bheight = (UINT32_C(1) << hshift) >> 3;
+    uint32_t wmask = endless ? bwidth - 1U : UINT32_C(255);
+    uint32_t hmask = endless ? bheight - 1U : UINT32_C(255);
+    uint32_t bat_offset = bg->bat_base * UINT32_C(1024);
+    uint32_t cg_offset = bg->cg_base * UINT32_C(1024);
+    unsigned page =
+        (machine->king_page_setting & UINT32_C(0x10)) != 0U ? 1U : 0U;
+    uint32_t palette_offset =
+        ((uint32_t)frame->palette_offsets[1] << 1) & UINT32_C(0x1ff);
+
+    for (uint32_t sy = 0U; sy < 240U; ++sy) {
+        uint32_t yoff = (ys + sy) & UINT32_C(0xffff);
+        uint32_t ysmall = yoff & UINT32_C(7);
+        uint32_t bat_y = (yoff >> 3) & hmask;
+        uint32_t bat_row;
+        if (!endless && bat_y >= bheight) {
+            continue; /* this source line lies past the BAT */
+        }
+        bat_row = (bat_y << wshift) >> 3;
+        for (uint32_t sx = 0U; sx < 256U; ++sx) {
+            uint32_t ax = xs + sx;
+            uint32_t bx = (ax >> 3) & wmask;
+            uint32_t bat_addr;
+            uint32_t bank;
+            uint32_t tile;
+            uint32_t cg_addr;
+            uint32_t px;
+            uint32_t index;
+            uint16_t bat;
+            uint16_t word;
+            uint32_t pixel;
+            if (!endless && bx >= bwidth) {
+                continue; /* this source column lies past the BAT */
+            }
+            bat_addr = (bat_offset & UINT32_C(0x20000)) +
+                       ((bat_offset + bx + bat_row) & UINT32_C(0x1ffff));
+            bat = machine->king_memory[page][bat_addr & UINT32_C(0x3ffff)];
+            bank = ((uint32_t)(bat >> 12)) << 4;
+            tile = bat & UINT32_C(0xfff);
+            cg_addr = (cg_offset & UINT32_C(0x20000)) +
+                      ((cg_offset + tile * UINT32_C(16) +
+                        ysmall * UINT32_C(2)) & UINT32_C(0x1ffff));
+            px = ax & UINT32_C(7);
+            word = machine->king_memory[page]
+                [(cg_addr + (px >> 2)) & UINT32_C(0x3ffff)];
+            index = (word >> ((3U - (px & 3U)) * 4U)) & UINT32_C(0xf);
+            if (index == 0U) {
+                continue; /* palette index 0 is transparent */
+            }
+            pixel = pcfx_vce_entry_to_xrgb(
+                frame->palette[(palette_offset + bank + index) &
+                               UINT32_C(0x1ff)]);
+            frame->pixels[(2U * sy) * PCFX_VIDEO_FRAME_MAX_WIDTH +
+                          2U * sx] = pixel;
+            frame->pixels[(2U * sy) * PCFX_VIDEO_FRAME_MAX_WIDTH +
+                          2U * sx + 1U] = pixel;
+            frame->pixels[(2U * sy + 1U) * PCFX_VIDEO_FRAME_MAX_WIDTH +
+                          2U * sx] = pixel;
+            frame->pixels[(2U * sy + 1U) * PCFX_VIDEO_FRAME_MAX_WIDTH +
+                          2U * sx + 1U] = pixel;
+        }
+    }
+}
+
 void pcfx_video_compose_frame(struct pcfx_machine *machine)
 {
     struct pcfx_video_frame *frame = &machine->video_frame;
@@ -619,6 +807,11 @@ void pcfx_video_compose_frame(struct pcfx_machine *machine)
     }
     for (uint32_t i = 0U; i < count; ++i) {
         frame->pixels[i] = pixel;
+    }
+    /* KING BG0 over the backdrop, when the retained state passes every gate.
+     * The host mask suppresses it without changing any machine state. */
+    if (!frame->bg0_masked && pcfx_bg0_simple_eligible(machine)) {
+        pcfx_bg0_draw(machine);
     }
     frame->width = (uint16_t)width;
     frame->height = (uint16_t)height;

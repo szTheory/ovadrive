@@ -1071,6 +1071,66 @@ static void test_bg0_retention_ignores_host_flags(void)
     free(rom);
 }
 
+/* Sets retained BG0 state directly to one fully eligible authored fixture: a
+ * 1x1 endless BAT whose KING cell 0x4000 is bank 1, tile 0, and a CG tile at
+ * 0x8000 that is pixel index 1 everywhere. With no palette offset that composes
+ * palette entry 17 (0x8088, mid grey) over the entry-0 backdrop. The literals
+ * are the oracle; no firmware is involved. */
+static void build_bg0_fixture(struct pcfx_machine *machine)
+{
+    static const uint16_t microprogram[16] = {
+        UINT16_C(0x0008), UINT16_C(0x0009), UINT16_C(0x0010),
+        UINT16_C(0x0100), UINT16_C(0x0100), UINT16_C(0x0100),
+        UINT16_C(0x0100), UINT16_C(0x0100), UINT16_C(0x0100),
+        UINT16_C(0x0100), UINT16_C(0x0100), UINT16_C(0x0100),
+        UINT16_C(0x0100), UINT16_C(0x0100), UINT16_C(0x0100),
+        UINT16_C(0x0100)
+    };
+
+    machine->video_frame.compositor_control = UINT16_C(0x0500);
+    machine->video_frame.palette[0] = UINT16_C(0x0000);
+    machine->video_frame.palette[1] = UINT16_C(0x8088);
+    machine->video_frame.palette[17] = UINT16_C(0x8088);
+    machine->king_background_mode = UINT32_C(0x000a);
+    machine->king_program_control = UINT32_C(1);
+    machine->king_bg0.priority = UINT32_C(0x0001);
+    machine->king_bg0.size = UINT32_C(0x3333);
+    machine->king_bg0.scroll_mode = UINT32_C(1);
+    machine->king_bg0.bat_base = UINT32_C(0x10);
+    machine->king_bg0.cg_base = UINT32_C(0x20);
+    machine->king_bg0.sub_bat_base = UINT32_C(0x10);
+    machine->king_bg0.sub_cg_base = UINT32_C(0x20);
+    for (unsigned i = 0U; i < 16U; ++i) {
+        machine->king_bg0.microprogram[i] = microprogram[i];
+    }
+    machine->king_memory[0][0x4000] = UINT16_C(0x1000);
+    for (uint32_t i = 0U; i < 16U; ++i) {
+        machine->king_memory[0][0x8000U + i] = UINT16_C(0x1111);
+    }
+}
+
+/* One fully eligible authored BG0 state composes every pixel from the
+ * converted BG0 palette entry, proving the retained-state-to-pixels path end to
+ * end. */
+static void test_bg0_draws_end_to_end(void)
+{
+    struct pcfx_machine *machine = new_machine();
+    bool passed = machine != NULL;
+    if (passed) {
+        build_bg0_fixture(machine);
+        pcfx_video_compose_frame(machine);
+        passed = machine->video_frame.valid &&
+                 machine->video_frame.counter == 1U &&
+                 machine->video_frame.width == (uint16_t)512U &&
+                 machine->video_frame.height == (uint16_t)480U &&
+                 frame_pixels_equal(&machine->video_frame,
+                                    UINT32_C(0x00808080));
+    }
+    report_test("an eligible BG0 state composes the converted tile colour",
+                passed, NULL);
+    free(machine);
+}
+
 static void test_refused_encoder_selects_stop_the_guest(void)
 {
     static const struct authored_write refusal_03[] = {
@@ -1693,6 +1753,7 @@ int main(int argc, char **argv)
     test_previously_readable_king_registers_still_read();
     test_second_reset_clears_bg0_state();
     test_bg0_retention_ignores_host_flags();
+    test_bg0_draws_end_to_end();
     test_refused_encoder_selects_stop_the_guest();
     test_vce_decode_accessors();
     test_vce_frame_lines_accessor();
