@@ -13,6 +13,7 @@ clang=$2
 scratch=$3
 sources='src/pcfx_machine.c src/pcfx_adpcm.c src/pcfx_video.c tools/video-capture.c'
 loop_image="$scratch/looping image"
+vce_image="$scratch/vce image"
 stop_image="$scratch/guest stop image"
 wrong="$scratch/modified image"
 short="$scratch/short image"
@@ -21,12 +22,17 @@ pipe="$scratch/non-regular image"
 root="$scratch/capture root"
 expected_ppm="$scratch/expected black.ppm"
 expected_raw="$scratch/expected black.raw"
+expected_vce_ppm="$scratch/expected vce.ppm"
 
 # Authored instruction stream. Reset is JR -0xf0 to 0xffffff00.
 rom_bytes=
 rom_word() {
     rom_bytes="$rom_bytes$(printf '\\%03o\\%03o' $(($1 & 255)) $((($1 >> 8) & 255)))"
 }
+rom_movea() { rom_word $((0xa000 | ($1 << 5))); rom_word $2; }
+rom_out_h() { rom_word $((0xf400 | ($1 << 5))); rom_word $2; }
+# rom_write PORT VALUE: MOVEA imm16, r0, r1 then OUT.H r1, PORT.
+rom_write() { rom_movea 1 "$2"; rom_out_h 1 "$1"; }
 rom_jr_self() { rom_word 0xa800; rom_word 0x0000; }
 
 new_image() {
@@ -42,6 +48,18 @@ new_image() {
 # A tight loop, long enough to cross the first raster wrap.
 rom_jr_self
 new_image "$loop_image"
+
+# The authored VCE fixture: picture mode 0x0300 (VDC background and sprite
+# layers), palette write offset 0 and entry 0 = 0x8088, all before the first
+# wrap. It is the positive control for both --run and --run-vce.
+rom_write 0x0300 0x0000
+rom_write 0x0304 0x0300
+rom_write 0x0300 0x0001
+rom_write 0x0304 0x0000
+rom_write 0x0300 0x0002
+rom_write 0x0304 0x8088
+rom_jr_self
+new_image "$vce_image"
 
 # The reserved opcode alone stops the guest before any frame.
 rom_word 0x6c00
@@ -63,6 +81,7 @@ digest() {
 }
 
 loop_sha=$(digest "$loop_image")
+vce_sha=$(digest "$vce_image")
 stop_sha=$(digest "$stop_image")
 
 build() {
@@ -76,19 +95,24 @@ build() {
 }
 
 loop_tool="$scratch/video-capture-loop"
+vce_tool="$scratch/video-capture-vce"
 stop_tool="$scratch/video-capture-stop"
 nofollow_tool="$scratch/video-capture-no-nofollow"
 escape_tool="$scratch/video-capture-descriptor-escape"
 fail_tool="$scratch/video-capture-descriptor-fail"
 sanitized_loop="$scratch/video-capture-loop-sanitized"
+sanitized_vce="$scratch/video-capture-vce-sanitized"
 sanitized_stop="$scratch/video-capture-stop-sanitized"
 
 build "$loop_tool" "$loop_sha" "$cc"
+build "$vce_tool" "$vce_sha" "$cc"
 build "$stop_tool" "$stop_sha" "$cc"
 build "$nofollow_tool" "$loop_sha" "$cc" -DOVADRIVE_TEST_NO_NOFOLLOW
 build "$escape_tool" "$loop_sha" "$cc" -DOVADRIVE_TEST_DESCRIPTOR_ESCAPE
 build "$fail_tool" "$loop_sha" "$cc" -DOVADRIVE_TEST_DESCRIPTOR_PATH_FAIL
 build "$sanitized_loop" "$loop_sha" "$clang" \
+    -fsanitize=address,undefined -fno-sanitize-recover=all
+build "$sanitized_vce" "$vce_sha" "$clang" \
     -fsanitize=address,undefined -fno-sanitize-recover=all
 build "$sanitized_stop" "$stop_sha" "$clang" \
     -fsanitize=address,undefined -fno-sanitize-recover=all
@@ -102,6 +126,16 @@ mkdir "$root" "$root/.local"
     dd if=/dev/zero bs=737280 count=1 2>/dev/null
 } >"$expected_ppm"
 dd if=/dev/zero of="$expected_raw" bs=983040 count=1 2>/dev/null
+
+# Independently built non-black expected file for the VCE fixture: the P6
+# header then 512x480x3 bytes of 0x80 (palette entry 0x8088 converts to
+# 0x00808080). The byte pattern is authored here, never produced by the tool.
+# LC_ALL=C keeps tr byte-oriented: in a UTF-8 locale it would emit the
+# two-byte multibyte form of U+0080.
+{
+    printf 'P6\n512 480\n255\n'
+    dd if=/dev/zero bs=737280 count=1 2>/dev/null | LC_ALL=C tr '\000' '\200'
+} >"$expected_vce_ppm"
 
 # check_in DIRECTORY WANT_STATUS WANT_OUTPUT COMMAND...: exact status, empty
 # stderr and exact stdout, with the command run from DIRECTORY.
@@ -146,6 +180,8 @@ check 5 'outcome=host-error reason=usage' "$loop_tool" --run "$loop_image" 4 0 .
 check 5 'outcome=host-error reason=usage' "$loop_tool" --run "$loop_image" 4 120001 .local/x.ppm
 check 5 'outcome=host-error reason=usage' "$loop_tool" --run "$loop_image" 4 5000
 check 5 'outcome=host-error reason=usage' "$loop_tool" --run "$loop_image" 4 5000 .local/x.png
+check 5 'outcome=host-error reason=usage' "$loop_tool" --run-vce "$loop_image" 4 5000
+check 5 'outcome=host-error reason=usage' "$loop_tool" --run-vce "$loop_image" 200000001 5000 .local/x.ppm
 
 # Containment: accepted only at or under <cwd>/.local. Every other path is a
 # path refusal with no file, before the image is read.
@@ -214,6 +250,36 @@ check_in "$root" 0 "$captured_raw" "$loop_tool" \
     exit 1
 }
 
+# The authored VCE fixture writes a layer bit and a palette entry before the
+# first wrap, so the first completed frame is the converted entry-0 backdrop.
+# Both the unchanged --run and the waiting --run-vce capture that same frame,
+# byte-identical to the independently built all-0x80 PPM.
+captured_vce='frame=captured counter=1 width=512 height=480 pixels=245760 nonblack=245760
+outcome=captured format=ppm bytes=737295 attempts=119674'
+check_in "$root" 0 "$captured_vce" "$vce_tool" \
+    --run "$vce_image" 200000 5000 .local/vce-run.ppm
+[ "$(wc -c <"$root/.local/vce-run.ppm" | tr -d ' ')" -eq 737295 ] &&
+    cmp -s "$root/.local/vce-run.ppm" "$expected_vce_ppm" || {
+    printf '%s\n' 'The VCE --run PPM did not match the expected file.' >&2
+    exit 1
+}
+check_in "$root" 0 "$captured_vce" "$vce_tool" \
+    --run-vce "$vce_image" 200000 5000 .local/vce-wait.ppm
+[ "$(wc -c <"$root/.local/vce-wait.ppm" | tr -d ' ')" -eq 737295 ] &&
+    cmp -s "$root/.local/vce-wait.ppm" "$expected_vce_ppm" || {
+    printf '%s\n' 'The VCE --run-vce PPM did not match the expected file.' >&2
+    exit 1
+}
+
+# Without any VCE layer write the wait flag never latches, so a full attempt
+# budget ends the run with no file (the anchor frame stays black).
+check_in "$root" 4 'outcome=budget-exhausted limit=attempts attempts=200000' \
+    "$loop_tool" --run-vce "$loop_image" 200000 5000 .local/vce-none.ppm
+[ ! -e "$root/.local/vce-none.ppm" ] || {
+    printf '%s\n' 'The no-enable --run-vce capture created its output file.' >&2
+    exit 1
+}
+
 # A budget below the first frame leaves no file.
 check_in "$root" 4 'outcome=budget-exhausted limit=attempts attempts=1000' \
     "$loop_tool" --run "$loop_image" 1000 5000 .local/budget.ppm
@@ -269,6 +335,12 @@ check_in "$root" 0 "$captured_raw" asan "$sanitized_loop" \
     --run "$loop_image" 200000 5000 .local/out.raw
 cmp -s "$root/.local/out.raw" "$expected_raw" || {
     printf '%s\n' 'The sanitized raw capture did not match.' >&2
+    exit 1
+}
+check_in "$root" 0 "$captured_vce" asan "$sanitized_vce" \
+    --run-vce "$vce_image" 200000 5000 .local/vce-wait.ppm
+cmp -s "$root/.local/vce-wait.ppm" "$expected_vce_ppm" || {
+    printf '%s\n' 'The sanitized VCE capture did not match.' >&2
     exit 1
 }
 check_in "$root" 4 'outcome=budget-exhausted limit=attempts attempts=1000' \
