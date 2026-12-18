@@ -669,6 +669,20 @@ check_in "$root" 0 "$captured_vce" "$vce_tool" \
     exit 1
 }
 
+# The authored VCE entry-0 frame must also be reproducible across two separate
+# cold-boot processes: identical complete records at the same guest attempt and
+# identical 737295-byte PPMs, each matching the independently authored all-0x80
+# file.
+check_two_cold_boots "$vce_tool" "$vce_image" \
+    cold-vce-a.ppm cold-vce-b.ppm "$captured_vce"
+for cold_vce in "$root/.local/cold-vce-a.ppm" "$root/.local/cold-vce-b.ppm"; do
+    [ "$(wc -c <"$cold_vce" | tr -d ' ')" -eq 737295 ] &&
+        cmp -s "$cold_vce" "$expected_vce_ppm" || {
+        printf '%s\n' 'A VCE cold-boot PPM did not match the expected file.' >&2
+        exit 1
+    }
+done
+
 # The video-disabled control writes palette entry 0 = 0x8088 but never sets a
 # layer bit, so the frame is composed without any layer and is all-zero: a
 # non-zero palette cannot explain the black. --run captures it directly; no
@@ -752,6 +766,19 @@ check_in "$root" 0 "$captured_bg0_wrong_palette" "$bg0_wrong_palette_tool" \
 }
 ! cmp -s "$root/.local/bg0-wrong-palette.ppm" "$expected_vce_ppm" || {
     printf '%s\n' 'The wrong-palette PPM did not differ from the correct one.' >&2
+    exit 1
+}
+
+# Liveness of the agreement comparator: the correct mode-2 BG0 frame and the
+# wrong-palette frame captured in this run carry the same counter, attempt and
+# nonblack record, so only the pixel bytes distinguish them. A comparator that
+# treated these two frames as equal would pass the cold-boot checks vacuously;
+# the non-equality assertion must see them differ.
+[ -s "$root/.local/bg0.ppm" ] && [ -s "$root/.local/bg0-wrong-palette.ppm" ] &&
+    [ "$(wc -c <"$root/.local/bg0.ppm" | tr -d ' ')" -eq 737295 ] &&
+    [ "$(wc -c <"$root/.local/bg0-wrong-palette.ppm" | tr -d ' ')" -eq 737295 ] &&
+    ! cmp -s "$root/.local/bg0.ppm" "$root/.local/bg0-wrong-palette.ppm" || {
+    printf '%s\n' 'The liveness control found the correct and wrong-palette frames equal.' >&2
     exit 1
 }
 
