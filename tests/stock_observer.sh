@@ -149,4 +149,116 @@ cmp -s "$root/.local/run-1.txt" "$root/.local/run-2.txt" || {
     exit 1
 }
 
+# refusal WANT_STATUS WANT_LINE RECORD COMMAND...: run from the scratch root,
+# require the exact status and the single-line stdout, and require RECORD (an
+# absolute path, empty for none) was not created.
+refusal() {
+    refusal_want_status=$1
+    refusal_line=$2
+    refusal_record=$3
+    shift 3
+    refusal_status=0
+    (cd "$root" && "$@") >"$scratch/stock-refusal.stdout" \
+        2>"$scratch/stock-refusal.stderr" || refusal_status=$?
+    if [ "$refusal_status" -ne "$refusal_want_status" ] ||
+        [ -s "$scratch/stock-refusal.stderr" ] ||
+        ! printf '%s\n' "$refusal_line" |
+            cmp -s - "$scratch/stock-refusal.stdout"; then
+        printf 'A stock observer refusal expected status %s and %s, got status %s\n' \
+            "$refusal_want_status" "$refusal_line" "$refusal_status" >&2
+        cat "$scratch/stock-refusal.stdout" "$scratch/stock-refusal.stderr" >&2
+        exit 1
+    fi
+    if [ -n "$refusal_record" ] && [ -e "$refusal_record" ]; then
+        printf 'A refused stock run created its record file.\n' >&2
+        exit 1
+    fi
+}
+
+# Fixtures that need no firmware bytes: the size and identity checks refuse
+# before a valid image is ever run.
+short_image="$scratch/short image"
+oversized_image="$scratch/oversized image"
+non_regular_image="$scratch/non-regular image"
+stranger_image="$scratch/stranger image"
+printf '\000' >"$short_image"
+dd if=/dev/zero of="$oversized_image" bs=1048577 count=1 2>/dev/null
+mkfifo "$non_regular_image"
+dd if=/dev/zero of="$stranger_image" bs=1048576 count=1 2>/dev/null
+
+# Containment: each record path is refused before the firmware is read, with no
+# file created. The final-component symlink points outside .local.
+ln -s "$scratch/outside-target.txt" "$root/.local/link.txt"
+refusal 2 'outcome=host-error reason=path' "$root/out.txt" \
+    "$observer" --expected-sha256 "$expected" --record "$root/out.txt" \
+    "$OVADRIVE_QUALIFIED_BIOS"
+refusal 2 'outcome=host-error reason=path' "$scratch/outside.txt" \
+    "$observer" --expected-sha256 "$expected" --record "$scratch/outside.txt" \
+    "$OVADRIVE_QUALIFIED_BIOS"
+refusal 2 'outcome=host-error reason=path' "$root/.local/missing/out.txt" \
+    "$observer" --expected-sha256 "$expected" \
+    --record .local/missing/out.txt "$OVADRIVE_QUALIFIED_BIOS"
+refusal 2 'outcome=host-error reason=path' "$scratch/outside-target.txt" \
+    "$observer" --expected-sha256 "$expected" --record .local/link.txt \
+    "$OVADRIVE_QUALIFIED_BIOS"
+
+# Admission: the five refusal reasons, each with no record created.
+refusal 1 'outcome=rejected-admission reason=missing' \
+    "$root/.local/admission.txt" "$observer" --expected-sha256 "$expected" \
+    --record .local/admission.txt "$scratch/missing image"
+refusal 1 'outcome=rejected-admission reason=short' "$root/.local/admission.txt" \
+    "$observer" --expected-sha256 "$expected" \
+    --record .local/admission.txt "$short_image"
+refusal 1 'outcome=rejected-admission reason=oversized' \
+    "$root/.local/admission.txt" "$observer" --expected-sha256 "$expected" \
+    --record .local/admission.txt "$oversized_image"
+refusal 1 'outcome=rejected-admission reason=not-regular' \
+    "$root/.local/admission.txt" "$observer" --expected-sha256 "$expected" \
+    --record .local/admission.txt "$non_regular_image"
+refusal 1 'outcome=rejected-admission reason=wrong-identity' \
+    "$root/.local/admission.txt" "$observer" --expected-sha256 "$expected" \
+    --record .local/admission.txt "$stranger_image"
+
+# Usage: a missing digest, and digests of the wrong length or shape, refuse
+# before admission.
+digest63=$(printf '%s' "$expected" | cut -c1-63)
+digest65="${expected}0"
+digest_upper=$(printf '%64s' '' | tr ' ' 'A')
+digest_nonhex=$(printf '%64s' '' | tr ' ' 'z')
+refusal 2 'outcome=host-error reason=usage' "$root/.local/usage.txt" \
+    "$observer" --record .local/usage.txt "$OVADRIVE_QUALIFIED_BIOS"
+for bad_digest in "$digest63" "$digest65" "$digest_upper" "$digest_nonhex"; do
+    refusal 2 'outcome=host-error reason=usage' "$root/.local/usage.txt" \
+        "$observer" --expected-sha256 "$bad_digest" \
+        --record .local/usage.txt "$OVADRIVE_QUALIFIED_BIOS"
+done
+
+# The sanitized subset covers admission, containment and usage only; the real
+# stock boot stays unsanitized under its own 120-second bound.
+asan_observer="$scratch/stock-observer-sanitized"
+$clang -std=c11 -O2 -Wall -Wextra -Wpedantic -Werror -Isrc $sources \
+    -fsanitize=address,undefined -fno-sanitize-recover=all \
+    -fno-omit-frame-pointer -o "$asan_observer"
+asan() {
+    env ASAN_OPTIONS=detect_leaks=0:halt_on_error=1 \
+        UBSAN_OPTIONS=halt_on_error=1 "$@"
+}
+refusal 2 'outcome=host-error reason=usage' "$root/.local/asan.txt" \
+    asan "$asan_observer" --record .local/asan.txt "$OVADRIVE_QUALIFIED_BIOS"
+refusal 1 'outcome=rejected-admission reason=short' "$root/.local/asan.txt" \
+    asan "$asan_observer" --expected-sha256 "$expected" \
+    --record .local/asan.txt "$short_image"
+refusal 1 'outcome=rejected-admission reason=oversized' "$root/.local/asan.txt" \
+    asan "$asan_observer" --expected-sha256 "$expected" \
+    --record .local/asan.txt "$oversized_image"
+refusal 1 'outcome=rejected-admission reason=wrong-identity' \
+    "$root/.local/asan.txt" asan "$asan_observer" \
+    --expected-sha256 "$expected" --record .local/asan.txt "$stranger_image"
+refusal 2 'outcome=host-error reason=path' "$root/out.txt" \
+    asan "$asan_observer" --expected-sha256 "$expected" \
+    --record "$root/out.txt" "$OVADRIVE_QUALIFIED_BIOS"
+refusal 2 'outcome=host-error reason=path' "$root/.local/missing/out.txt" \
+    asan "$asan_observer" --expected-sha256 "$expected" \
+    --record .local/missing/out.txt "$OVADRIVE_QUALIFIED_BIOS"
+
 printf '%s\n' '# stock observer reproduced, mutated and bounded the derived record'
