@@ -17,6 +17,7 @@ vce_image="$scratch/vce image"
 toggle_image="$scratch/vce toggle image"
 bg0_image="$scratch/bg0 image"
 bg0_off_image="$scratch/bg0 off image"
+bg0_mode5_image="$scratch/bg0 mode5 image"
 stop_image="$scratch/guest stop image"
 wrong="$scratch/modified image"
 short="$scratch/short image"
@@ -189,6 +190,146 @@ bg0_sequence() {
     rom_write 0x0304 0x0000
 }
 
+# The authored mode-5 fixture sets every gate the reference's non-BAT fast path
+# requires: KING memory holds a linear 8x8 direct-colour bitmap at 0x8000 whose
+# every Y-pair and U/V halfword is 0x8080, and the bases, priority, program
+# control, scroll mode, background mode, size, scroll offsets and microprogram
+# are written before the first raster wrap. The microprogram fetches eight CG
+# entries in the canonical order and no BAT, so mode 5 without BAT bit 3 takes
+# the 16M linear branch. With palette entry 0 = 0x0088 (the all-zero backdrop)
+# the composed frame is the converted Y 0x80/U 0x80/V 0x80 colour everywhere.
+bg0_mode5_sequence() {
+    # KING write address 0x8000 (CG base 0x20 kilobytes) with a +1 halfword
+    # step (bits 18 to 27).
+    rom_write 0x0600 0x000d
+    rom_write 0x0604 0x8000
+    rom_write 0x0606 0x0004
+    # The linear bitmap: sixty-four halfwords, every Y pair 0x80/0x80 and every
+    # shared U/V halfword 0x8080.
+    rom_write 0x0600 0x000e
+    rom_write 0x0604 0x8080
+    rom_write 0x0604 0x8080
+    rom_write 0x0604 0x8080
+    rom_write 0x0604 0x8080
+    rom_write 0x0604 0x8080
+    rom_write 0x0604 0x8080
+    rom_write 0x0604 0x8080
+    rom_write 0x0604 0x8080
+    rom_write 0x0604 0x8080
+    rom_write 0x0604 0x8080
+    rom_write 0x0604 0x8080
+    rom_write 0x0604 0x8080
+    rom_write 0x0604 0x8080
+    rom_write 0x0604 0x8080
+    rom_write 0x0604 0x8080
+    rom_write 0x0604 0x8080
+    rom_write 0x0604 0x8080
+    rom_write 0x0604 0x8080
+    rom_write 0x0604 0x8080
+    rom_write 0x0604 0x8080
+    rom_write 0x0604 0x8080
+    rom_write 0x0604 0x8080
+    rom_write 0x0604 0x8080
+    rom_write 0x0604 0x8080
+    rom_write 0x0604 0x8080
+    rom_write 0x0604 0x8080
+    rom_write 0x0604 0x8080
+    rom_write 0x0604 0x8080
+    rom_write 0x0604 0x8080
+    rom_write 0x0604 0x8080
+    rom_write 0x0604 0x8080
+    rom_write 0x0604 0x8080
+    rom_write 0x0604 0x8080
+    rom_write 0x0604 0x8080
+    rom_write 0x0604 0x8080
+    rom_write 0x0604 0x8080
+    rom_write 0x0604 0x8080
+    rom_write 0x0604 0x8080
+    rom_write 0x0604 0x8080
+    rom_write 0x0604 0x8080
+    rom_write 0x0604 0x8080
+    rom_write 0x0604 0x8080
+    rom_write 0x0604 0x8080
+    rom_write 0x0604 0x8080
+    rom_write 0x0604 0x8080
+    rom_write 0x0604 0x8080
+    rom_write 0x0604 0x8080
+    rom_write 0x0604 0x8080
+    rom_write 0x0604 0x8080
+    rom_write 0x0604 0x8080
+    rom_write 0x0604 0x8080
+    rom_write 0x0604 0x8080
+    rom_write 0x0604 0x8080
+    rom_write 0x0604 0x8080
+    rom_write 0x0604 0x8080
+    rom_write 0x0604 0x8080
+    rom_write 0x0604 0x8080
+    rom_write 0x0604 0x8080
+    rom_write 0x0604 0x8080
+    rom_write 0x0604 0x8080
+    rom_write 0x0604 0x8080
+    rom_write 0x0604 0x8080
+    rom_write 0x0604 0x8080
+    rom_write 0x0604 0x8080
+    # BG0 BAT base 0, CG base 0x20, matching sub bases, draw priority 1,
+    # microprogram control on, endless scroll, mode 5 with BAT bit 3 clear, a
+    # 1x1 tile map (size nibbles 3) and no scroll.
+    rom_write 0x0600 0x0020
+    rom_write 0x0604 0x0000
+    rom_write 0x0600 0x0021
+    rom_write 0x0604 0x0020
+    rom_write 0x0600 0x0022
+    rom_write 0x0604 0x0000
+    rom_write 0x0600 0x0023
+    rom_write 0x0604 0x0020
+    rom_write 0x0600 0x0012
+    rom_write 0x0604 0x0001
+    rom_write 0x0600 0x0015
+    rom_write 0x0604 0x0001
+    rom_write 0x0600 0x0016
+    rom_write 0x0604 0x0001
+    rom_write 0x0600 0x0010
+    rom_write 0x0604 0x0005
+    rom_write 0x0600 0x002c
+    rom_write 0x0604 0x3333
+    rom_write 0x0600 0x0030
+    rom_write 0x0604 0x0000
+    rom_write 0x0600 0x0031
+    rom_write 0x0604 0x0000
+    rom_write 0x0600 0x0013
+    rom_write 0x0604 0x0000
+    # Microprogram: eight canonical CG fetches, then NOPs.
+    rom_write 0x0600 0x0014
+    rom_write 0x0604 0x0000
+    rom_write 0x0604 0x0001
+    rom_write 0x0604 0x0002
+    rom_write 0x0604 0x0003
+    rom_write 0x0604 0x0004
+    rom_write 0x0604 0x0005
+    rom_write 0x0604 0x0006
+    rom_write 0x0604 0x0007
+    rom_write 0x0604 0x0100
+    rom_write 0x0604 0x0100
+    rom_write 0x0604 0x0100
+    rom_write 0x0604 0x0100
+    rom_write 0x0604 0x0100
+    rom_write 0x0604 0x0100
+    rom_write 0x0604 0x0100
+    rom_write 0x0604 0x0100
+    # Palette entry 0 = 0x0088 (the all-zero backdrop), palette offset register
+    # 0x05 clear, and both VCE priority registers clear.
+    rom_write 0x0300 0x0001
+    rom_write 0x0304 0x0000
+    rom_write 0x0300 0x0002
+    rom_write 0x0304 0x0088
+    rom_write 0x0300 0x0005
+    rom_write 0x0304 0x0000
+    rom_write 0x0300 0x0008
+    rom_write 0x0304 0x0000
+    rom_write 0x0300 0x0009
+    rom_write 0x0304 0x0000
+}
+
 bg0_sequence
 rom_write 0x0300 0x0000
 rom_write 0x0304 0x0500
@@ -200,6 +341,12 @@ rom_write 0x0300 0x0000
 rom_write 0x0304 0x0100
 rom_jr_self
 new_bg0_image "$bg0_off_image"
+
+bg0_mode5_sequence
+rom_write 0x0300 0x0000
+rom_write 0x0304 0x0500
+rom_jr_self
+new_bg0_image "$bg0_mode5_image"
 
 # The reserved opcode alone stops the guest before any frame.
 rom_word 0x6c00
@@ -225,6 +372,7 @@ vce_sha=$(digest "$vce_image")
 toggle_sha=$(digest "$toggle_image")
 bg0_sha=$(digest "$bg0_image")
 bg0_off_sha=$(digest "$bg0_off_image")
+bg0_mode5_sha=$(digest "$bg0_mode5_image")
 stop_sha=$(digest "$stop_image")
 
 build() {
@@ -242,6 +390,7 @@ vce_tool="$scratch/video-capture-vce"
 toggle_tool="$scratch/video-capture-toggle"
 bg0_tool="$scratch/video-capture-bg0"
 bg0_off_tool="$scratch/video-capture-bg0-off"
+bg0_mode5_tool="$scratch/video-capture-bg0-mode5"
 stop_tool="$scratch/video-capture-stop"
 nofollow_tool="$scratch/video-capture-no-nofollow"
 escape_tool="$scratch/video-capture-descriptor-escape"
@@ -250,6 +399,7 @@ sanitized_loop="$scratch/video-capture-loop-sanitized"
 sanitized_vce="$scratch/video-capture-vce-sanitized"
 sanitized_bg0="$scratch/video-capture-bg0-sanitized"
 sanitized_bg0_off="$scratch/video-capture-bg0-off-sanitized"
+sanitized_bg0_mode5="$scratch/video-capture-bg0-mode5-sanitized"
 sanitized_stop="$scratch/video-capture-stop-sanitized"
 
 build "$loop_tool" "$loop_sha" "$cc"
@@ -257,6 +407,7 @@ build "$vce_tool" "$vce_sha" "$cc"
 build "$toggle_tool" "$toggle_sha" "$cc"
 build "$bg0_tool" "$bg0_sha" "$cc"
 build "$bg0_off_tool" "$bg0_off_sha" "$cc"
+build "$bg0_mode5_tool" "$bg0_mode5_sha" "$cc"
 build "$stop_tool" "$stop_sha" "$cc"
 build "$nofollow_tool" "$loop_sha" "$cc" -DOVADRIVE_TEST_NO_NOFOLLOW
 build "$escape_tool" "$loop_sha" "$cc" -DOVADRIVE_TEST_DESCRIPTOR_ESCAPE
@@ -268,6 +419,8 @@ build "$sanitized_vce" "$vce_sha" "$clang" \
 build "$sanitized_bg0" "$bg0_sha" "$clang" \
     -fsanitize=address,undefined -fno-sanitize-recover=all
 build "$sanitized_bg0_off" "$bg0_off_sha" "$clang" \
+    -fsanitize=address,undefined -fno-sanitize-recover=all
+build "$sanitized_bg0_mode5" "$bg0_mode5_sha" "$clang" \
     -fsanitize=address,undefined -fno-sanitize-recover=all
 build "$sanitized_stop" "$stop_sha" "$clang" \
     -fsanitize=address,undefined -fno-sanitize-recover=all
@@ -450,6 +603,20 @@ check_in "$root" 0 "$captured_bg0_off" "$bg0_off_tool" \
     exit 1
 }
 
+# The authored mode-5 fixture writes an eligible non-BAT 16M BG0 state before
+# the first wrap, so the unchanged --run captures the linear bitmap over the
+# entry-0 backdrop: every pixel is the direct-colour Y 0x80/U 0x80/V 0x80,
+# byte-identical to the independently built all-0x80 PPM.
+captured_bg0_mode5='frame=captured counter=1 width=512 height=480 pixels=245760 nonblack=245760
+outcome=captured format=ppm bytes=737295 attempts=119828'
+check_in "$root" 0 "$captured_bg0_mode5" "$bg0_mode5_tool" \
+    --run "$bg0_mode5_image" 200000 5000 .local/bg0-mode5.ppm
+[ "$(wc -c <"$root/.local/bg0-mode5.ppm" | tr -d ' ')" -eq 737295 ] &&
+    cmp -s "$root/.local/bg0-mode5.ppm" "$expected_vce_ppm" || {
+    printf '%s\n' 'The mode-5 BG0 PPM did not match the expected file.' >&2
+    exit 1
+}
+
 # The toggle fixture clears the layer bits before the first wrap. The frame
 # that completes after the latch is therefore composed without a layer and must
 # not be written as a misleading black capture: the wait continues to the
@@ -545,6 +712,12 @@ check_in "$root" 0 "$captured_bg0_off" asan "$sanitized_bg0_off" \
     --run "$bg0_off_image" 200000 5000 .local/bg0-off.ppm
 cmp -s "$root/.local/bg0-off.ppm" "$expected_ppm" || {
     printf '%s\n' 'The sanitized BG0-cleared capture did not match.' >&2
+    exit 1
+}
+check_in "$root" 0 "$captured_bg0_mode5" asan "$sanitized_bg0_mode5" \
+    --run "$bg0_mode5_image" 200000 5000 .local/bg0-mode5.ppm
+cmp -s "$root/.local/bg0-mode5.ppm" "$expected_vce_ppm" || {
+    printf '%s\n' 'The sanitized mode-5 BG0 capture did not match.' >&2
     exit 1
 }
 check_in "$root" 4 'outcome=budget-exhausted limit=attempts attempts=1000' \
