@@ -141,7 +141,8 @@ struct pcfx_video_observation {
     uint32_t rainbow_nonzero;
     uint32_t rainbow_distinct;
     bool rainbow_counts_valid;
-    bool king_bg_base_seen[4];
+    bool king_bg_bat_seen[4];
+    bool king_bg_cg_seen[4];
     uint32_t king_bg_bat[4];
     uint32_t king_bg_cg[4];
     uint32_t king_writes_since_sample;

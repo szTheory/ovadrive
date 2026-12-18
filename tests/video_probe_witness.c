@@ -158,6 +158,50 @@ static bool build_bg(uint8_t *rom, unsigned index, uint16_t second)
            emit_jr_self(rom, at);
 }
 
+/* Two distinct halfwords in both the base-0 window and the base-1 window,
+ * but only the BAT base of BG3 written. The unwritten CG base must not be
+ * scanned as an extra default-0 window. */
+static bool build_bg_bat_only(uint8_t *rom)
+{
+    uint32_t at = WITNESS_PC;
+    return emit_reset_jump(rom) &&
+           emit_write(rom, &at, KING_SELECT, 0x000dU) &&
+           emit_write(rom, &at, KING_DATA, 0x0000U) &&
+           emit_write(rom, &at, KING_DATA_HIGH, 0x0004U) &&
+           emit_write(rom, &at, KING_SELECT, 0x000eU) &&
+           emit_write(rom, &at, KING_DATA, UINT16_C(0x3333)) &&
+           emit_write(rom, &at, KING_DATA, UINT16_C(0x4444)) &&
+           emit_write(rom, &at, KING_SELECT, 0x000dU) &&
+           emit_write(rom, &at, KING_DATA, UINT16_C(0x0200)) &&
+           emit_write(rom, &at, KING_DATA_HIGH, 0x0004U) &&
+           emit_write(rom, &at, KING_SELECT, 0x000eU) &&
+           emit_write(rom, &at, KING_DATA, UINT16_C(0x1111)) &&
+           emit_write(rom, &at, KING_DATA, UINT16_C(0x2222)) &&
+           emit_write(rom, &at, KING_SELECT, 0x002aU) &&
+           emit_write(rom, &at, KING_DATA, UINT16_C(1)) &&
+           emit_write(rom, &at, VCE_SELECT, 0x0000U) &&
+           emit_write(rom, &at, VCE_DATA, UINT16_C(0x2000)) &&
+           emit_jr_self(rom, at);
+}
+
+/* Two distinct halfwords at the default base-0 window, with no BG base
+ * register written at all: the BG the hardware would display from offset 0
+ * must still be sampled. */
+static bool build_bg_default_base(uint8_t *rom)
+{
+    uint32_t at = WITNESS_PC;
+    return emit_reset_jump(rom) &&
+           emit_write(rom, &at, KING_SELECT, 0x000dU) &&
+           emit_write(rom, &at, KING_DATA, 0x0000U) &&
+           emit_write(rom, &at, KING_DATA_HIGH, 0x0004U) &&
+           emit_write(rom, &at, KING_SELECT, 0x000eU) &&
+           emit_write(rom, &at, KING_DATA, UINT16_C(0x1111)) &&
+           emit_write(rom, &at, KING_DATA, UINT16_C(0x2222)) &&
+           emit_write(rom, &at, VCE_SELECT, 0x0000U) &&
+           emit_write(rom, &at, VCE_DATA, UINT16_C(0x0400)) &&
+           emit_jr_self(rom, at);
+}
+
 /* Two distinct KING halfwords, then either RAINBOW enable alone or together. */
 static bool build_rainbow(uint8_t *rom, bool transfer, bool layer)
 {
@@ -429,7 +473,9 @@ static void test_bg_window_and_enable(void)
         (void)run_frame(machine, FRAME_BUDGET);
         passed = observed->enable_seen &&
                  observed->enable_layers == PCFX_OBSERVE_BG0 &&
-                 observed->bg_enabled[0] && observed->king_bg_base_seen[0] &&
+                 observed->bg_enabled[0] &&
+                 observed->king_bg_bat_seen[0] &&
+                 observed->king_bg_cg_seen[0] &&
                  observed->bg_nonzero[0] == 2U &&
                  observed->bg_distinct[0] == 1U &&
                  observed->nonuniform_seen &&
@@ -456,7 +502,9 @@ static void test_bg3_window_and_second_reset(void)
         (void)run_frame(machine, FRAME_BUDGET);
         passed = observed->enable_seen &&
                  observed->enable_layers == PCFX_OBSERVE_BG3 &&
-                 observed->bg_enabled[3] && observed->king_bg_base_seen[3] &&
+                 observed->bg_enabled[3] &&
+                 observed->king_bg_bat_seen[3] &&
+                 observed->king_bg_cg_seen[3] &&
                  observed->bg_nonzero[3] == 2U &&
                  observed->bg_distinct[3] == 1U &&
                  observed->nonuniform_seen &&
@@ -563,6 +611,59 @@ static void test_bg_identical_content_is_enabled_but_empty(void)
     free(rom);
 }
 
+static void test_bg_only_written_base_is_scanned(void)
+{
+    uint8_t *rom = new_rom();
+    struct pcfx_machine *machine = new_machine();
+    struct pcfx_video_observation *observed =
+        machine == NULL ? NULL : &machine->video_observation;
+    bool passed = rom != NULL && machine != NULL &&
+                  build_bg_bat_only(rom) &&
+                  pcfx_machine_reset(machine, rom, PCFX_ROM_SIZE);
+    if (passed) {
+        observed->enabled = true;
+        (void)run_frame(machine, FRAME_BUDGET);
+        /* Only the base-1 BAT window counts: 2/1, not the base-0 window too. */
+        passed = observed->bg_enabled[3] &&
+                 observed->king_bg_bat_seen[3] &&
+                 !observed->king_bg_cg_seen[3] &&
+                 observed->bg_nonzero[3] == 2U &&
+                 observed->bg_distinct[3] == 1U &&
+                 observed->nonuniform_seen &&
+                 (observed->nonuniform_layers & PCFX_OBSERVE_BG3) != 0U;
+    }
+    report_test("an unwritten CG base is not scanned as a default-0 window",
+                passed, NULL);
+    free(machine);
+    free(rom);
+}
+
+static void test_bg_default_base_is_sampled(void)
+{
+    uint8_t *rom = new_rom();
+    struct pcfx_machine *machine = new_machine();
+    struct pcfx_video_observation *observed =
+        machine == NULL ? NULL : &machine->video_observation;
+    bool passed = rom != NULL && machine != NULL &&
+                  build_bg_default_base(rom) &&
+                  pcfx_machine_reset(machine, rom, PCFX_ROM_SIZE);
+    if (passed) {
+        observed->enabled = true;
+        (void)run_frame(machine, FRAME_BUDGET);
+        passed = observed->bg_enabled[0] &&
+                 !observed->king_bg_bat_seen[0] &&
+                 !observed->king_bg_cg_seen[0] &&
+                 observed->bg_nonzero[0] == 2U &&
+                 observed->bg_distinct[0] == 1U &&
+                 observed->nonuniform_seen &&
+                 (observed->nonuniform_layers & PCFX_OBSERVE_BG0) != 0U;
+    }
+    report_test("a BG relying on the default base is sampled, not skipped",
+                passed, NULL);
+    free(machine);
+    free(rom);
+}
+
 int main(int argc, char **argv)
 {
     if (argc == 2 && strcmp(argv[1], "--quiet") == 0) {
@@ -583,6 +684,8 @@ int main(int argc, char **argv)
     test_rainbow_booleans_and_counts();
     test_rainbow_requires_both_enables();
     test_bg_identical_content_is_enabled_but_empty();
+    test_bg_only_written_base_is_scanned();
+    test_bg_default_base_is_sampled();
     if (!quiet) {
         printf("1..%u\n", test_number);
     }

@@ -438,19 +438,33 @@ void pcfx_video_observe_frame(struct pcfx_machine *machine)
         uint32_t distinct = 0U;
         uint16_t first = 0U;
         bool have_first = false;
-        if (observation->bg_enabled[n] && observation->king_bg_base_seen[n]) {
-            scan_king_window(machine, observation->king_bg_bat[n],
-                             &nonzero, &distinct, &first, &have_first);
-            /* One window counted twice would double the counts. */
-            if (observation->king_bg_cg[n] != observation->king_bg_bat[n]) {
-                scan_king_window(machine, observation->king_bg_cg[n],
-                                 &nonzero, &distinct, &first, &have_first);
+        if (observation->bg_enabled[n]) {
+            /* A BG whose bases were never written displays from the reset
+             * default of 0, so it is sampled once at that default and not
+             * skipped. A register that was never written must not be scanned
+             * at 0 as if it were its own window, so each seen flag gates only
+             * the window it recorded. */
+            bool bat_seen = observation->king_bg_bat_seen[n];
+            bool cg_seen = observation->king_bg_cg_seen[n];
+            if (!bat_seen && !cg_seen) {
+                scan_king_window(machine, 0U, &nonzero, &distinct, &first,
+                                 &have_first);
+            } else {
+                if (bat_seen) {
+                    scan_king_window(machine, observation->king_bg_bat[n],
+                                     &nonzero, &distinct, &first, &have_first);
+                }
+                if (cg_seen &&
+                    (!bat_seen ||
+                     observation->king_bg_cg[n] != observation->king_bg_bat[n])) {
+                    scan_king_window(machine, observation->king_bg_cg[n],
+                                     &nonzero, &distinct, &first, &have_first);
+                }
             }
         }
         observation->bg_nonzero[n] = nonzero;
         observation->bg_distinct[n] = distinct;
-        if (observation->bg_enabled[n] && observation->king_bg_base_seen[n] &&
-            nonzero >= 2U && distinct != 0U) {
+        if (observation->bg_enabled[n] && nonzero >= 2U && distinct != 0U) {
             layers |= PCFX_OBSERVE_BG0 << n;
         }
     }

@@ -1174,10 +1174,11 @@ static void observe_king_write(struct pcfx_machine *machine,
         }
         if ((select & 1U) != 0U) {
             observation->king_bg_cg[index] = base;
+            observation->king_bg_cg_seen[index] = true;
         } else {
             observation->king_bg_bat[index] = base;
+            observation->king_bg_bat_seen[index] = true;
         }
-        observation->king_bg_base_seen[index] = true;
     }
 }
 
