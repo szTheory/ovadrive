@@ -183,6 +183,28 @@ static uint32_t pcfx_vce_entry_to_xrgb(uint16_t entry)
     return ((uint32_t)r << 16) | ((uint32_t)g << 8) | (uint32_t)b;
 }
 
+/* Reference-derived YUV888 to 0x00RRGGBB: Y, U and V are full bytes, U and V
+ * are biased by 128, and each output channel uses the same fixed-point terms
+ * and truncation as the palette converter above. Integer only, no floating
+ * point, deterministic. Pinned beetle-pcfx 16M blit assembly and UVLUT
+ * (king.cpp:1634-1644, 2045-2073, 2094-2104): the low halfword of each pair is
+ * U in the high byte and V in the low byte. */
+static uint32_t pcfx_yuv888_to_xrgb(uint32_t y_u8,
+                                    uint32_t u_u8,
+                                    uint32_t v_u8)
+{
+    int32_t y = (int32_t)(y_u8 & UINT32_C(0xff));
+    int32_t u = (int32_t)(u_u8 & UINT32_C(0xff)) - 128;
+    int32_t v = (int32_t)(v_u8 & UINT32_C(0xff)) - 128;
+    uint8_t r = clamp_channel(y + yuv_channel_offset(PCFX_YUV_R_U,
+                                                     PCFX_YUV_R_V, u, v));
+    uint8_t g = clamp_channel(y + yuv_channel_offset(PCFX_YUV_G_U,
+                                                     PCFX_YUV_G_V, u, v));
+    uint8_t b = clamp_channel(y + yuv_channel_offset(PCFX_YUV_B_U,
+                                                     PCFX_YUV_B_V, u, v));
+    return ((uint32_t)r << 16) | ((uint32_t)g << 8) | (uint32_t)b;
+}
+
 bool pcfx_vce_any_layer(uint16_t control)
 {
     return (control & PCFX_VCE_LAYER_BITS) != 0U;
@@ -672,12 +694,17 @@ static bool pcfx_bg0_microprogram_is_conventional(
 
 /* The three reference gates plus every CanDrawBG_Fast condition for BG0. The
  * layer is drawn only when all of them hold; anything else is the backdrop,
- * never an approximation. */
+ * never an approximation. This reproduces CanDrawBG_Fast for the two branches
+ * this renderer decodes: mode 2 with BAT bit 3 and mode 5 without it. A mode-5
+ * state with BAT bit 3 set still declines. */
 static bool pcfx_bg0_simple_eligible(const struct pcfx_machine *machine)
 {
     const struct pcfx_video_frame *frame = &machine->video_frame;
     const struct pcfx_king_bg0 *bg = &machine->king_bg0;
     uint32_t mode = machine->king_background_mode & UINT32_C(0xf);
+    bool mode2_bat = (mode & UINT32_C(0x7)) == UINT32_C(0x2) &&
+                     (mode & UINT32_C(0x8)) != 0U;
+    bool mode5_linear = mode == UINT32_C(0x5);
     uint32_t width = (bg->size >> 4) & UINT32_C(0xf);
     uint32_t height = bg->size & UINT32_C(0xf);
 
@@ -690,10 +717,9 @@ static bool pcfx_bg0_simple_eligible(const struct pcfx_machine *machine)
         (machine->king_program_control & UINT32_C(1)) == 0U) {
         return false;
     }
-    /* This draw is a mode-2 4bpp BAT decode, so a bare 1..5 mode range would
-     * mis-decode modes 1, 3, 4 and 5. */
-    if ((mode & UINT32_C(0x7)) != UINT32_C(0x2) ||
-        (mode & UINT32_C(0x8)) == 0U) {
+    /* Both decoded branches are conventional fast paths: mode 2 4bpp BAT and
+     * mode 5 16M linear. A bare 1..5 mode range would mis-decode the others. */
+    if (!mode2_bat && !mode5_linear) {
         return false;
     }
     /* Both BGSize nibbles stay in CanDrawBG_Fast's 3..10 range, so every shift
@@ -717,6 +743,87 @@ static bool pcfx_bg0_simple_eligible(const struct pcfx_machine *machine)
     return pcfx_bg0_microprogram_is_conventional(machine);
 }
 
+/* Draws mode-5 16M direct-colour BG0 from the retained main-page CG window on
+ * the reference's non-BAT fast path: 240 source lines by 256 source columns,
+ * each source pixel covering a 2x2 output block, exactly as the mode-2 draw.
+ * The bitmap is linear: eight source pixels per group read eight halfwords at
+ * cg_offset + group * 8 + row_base, packed as four Y-pair/U-V pairs. The pair
+ * halfword's high byte is the even pixel's Y and its low byte the odd pixel's;
+ * the next halfword is U in the high byte and V in the low byte, shared by the
+ * pair. Y 0 is transparent. Reproduces DrawBG_Fast case 0x05 with
+ * BGFAST_BATMODE 0 (king-bgfast.inc:134-195, king-bgfast-blit.inc:86-102) and
+ * DRAWBG8x1_16M (king.cpp:1634-1644). Every guest-derived index is masked
+ * before the access: the 17-bit base-plus-index form, 0x3ffff into KING
+ * memory, the group mask, the row mask and the pair 0..3. No palette lookup, no
+ * allocation, no host call and no floating point. */
+static void pcfx_bg0_draw_16m_linear(struct pcfx_machine *machine)
+{
+    struct pcfx_video_frame *frame = &machine->video_frame;
+    const struct pcfx_king_bg0 *bg = &machine->king_bg0;
+    uint32_t xs = sign_extend_11(bg->x_scroll);
+    uint32_t ys = sign_extend_11(bg->y_scroll);
+    bool endless = (bg->scroll_mode & UINT32_C(1)) != 0U;
+    uint32_t width_shift = (bg->size >> 4) & UINT32_C(0xf);
+    uint32_t height_shift = bg->size & UINT32_C(0xf);
+    uint32_t width_pixels = UINT32_C(1) << width_shift;
+    uint32_t height_pixels = UINT32_C(1) << height_shift;
+    uint32_t group_mask = endless ? (width_pixels >> 3) - 1U : UINT32_C(255);
+    uint32_t row_mask = height_pixels - 1U;
+    uint32_t cg_offset = bg->cg_base * UINT32_C(1024);
+    unsigned page =
+        (machine->king_page_setting & UINT32_C(0x10)) != 0U ? 1U : 0U;
+
+    for (uint32_t sy = 0U; sy < 240U; ++sy) {
+        uint32_t yoff = (ys + sy) & UINT32_C(0xffff);
+        uint32_t bat_y =
+            (yoff >> 3) & (endless ? (height_pixels >> 3) - 1U
+                                   : UINT32_C(255));
+        uint32_t row;
+        uint32_t row_base;
+        if (!endless && bat_y >= (height_pixels >> 3)) {
+            continue; /* this source line lies past the bitmap */
+        }
+        row = yoff & row_mask;
+        row_base = row * width_pixels;
+        for (uint32_t sx = 0U; sx < 256U; ++sx) {
+            uint32_t ax = xs + sx;
+            uint32_t group;
+            uint32_t cg_addr;
+            uint32_t pair;
+            uint32_t y;
+            uint16_t y_pair;
+            uint16_t uv;
+            uint32_t pixel;
+            if (!endless && ((ax >> 3) & group_mask) >= (width_pixels >> 3)) {
+                continue; /* this source column lies past the bitmap */
+            }
+            group = (ax >> 3) & group_mask;
+            cg_addr = (cg_offset & UINT32_C(0x20000)) +
+                      ((cg_offset + group * UINT32_C(8) + row_base) &
+                       UINT32_C(0x1ffff));
+            pair = (ax & UINT32_C(7)) >> 1;
+            y_pair = machine->king_memory[page]
+                [(cg_addr + pair * UINT32_C(2)) & UINT32_C(0x3ffff)];
+            uv = machine->king_memory[page]
+                [(cg_addr + pair * UINT32_C(2) + 1U) & UINT32_C(0x3ffff)];
+            y = (ax & UINT32_C(1)) != 0U ? (y_pair & UINT32_C(0xff))
+                                         : (y_pair >> 8);
+            if (y == 0U) {
+                continue; /* Y 0 is transparent */
+            }
+            pixel = pcfx_yuv888_to_xrgb(y, uv >> 8, uv & UINT32_C(0xff));
+            frame->pixels[(2U * sy) * PCFX_VIDEO_FRAME_MAX_WIDTH +
+                          2U * sx] = pixel;
+            frame->pixels[(2U * sy) * PCFX_VIDEO_FRAME_MAX_WIDTH +
+                          2U * sx + 1U] = pixel;
+            frame->pixels[(2U * sy + 1U) * PCFX_VIDEO_FRAME_MAX_WIDTH +
+                          2U * sx] = pixel;
+            frame->pixels[(2U * sy + 1U) * PCFX_VIDEO_FRAME_MAX_WIDTH +
+                          2U * sx + 1U] = pixel;
+        }
+    }
+}
+
 /* Draws mode-2 4bpp BG0 from the retained main-page BAT/CG windows: 240 source
  * lines by 256 source columns, each source pixel covering a 2x2 output block
  * because the 512x480 seam is exactly twice the reference's 256x240 window.
@@ -727,6 +834,7 @@ static void pcfx_bg0_draw(struct pcfx_machine *machine)
 {
     struct pcfx_video_frame *frame = &machine->video_frame;
     const struct pcfx_king_bg0 *bg = &machine->king_bg0;
+    uint32_t mode = machine->king_background_mode & UINT32_C(0x7);
     uint32_t xs = sign_extend_11(bg->x_scroll);
     uint32_t ys = sign_extend_11(bg->y_scroll);
     bool endless = (bg->scroll_mode & UINT32_C(1)) != 0U;
@@ -742,6 +850,12 @@ static void pcfx_bg0_draw(struct pcfx_machine *machine)
         (machine->king_page_setting & UINT32_C(0x10)) != 0U ? 1U : 0U;
     uint32_t palette_offset =
         ((uint32_t)frame->palette_offsets[1] << 1) & UINT32_C(0x1ff);
+
+    /* Additive branch dispatch: the proven mode-2 body below is unchanged. */
+    if (mode == UINT32_C(0x5)) {
+        pcfx_bg0_draw_16m_linear(machine);
+        return;
+    }
 
     for (uint32_t sy = 0U; sy < 240U; ++sy) {
         uint32_t yoff = (ys + sy) & UINT32_C(0xffff);

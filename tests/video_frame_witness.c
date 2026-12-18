@@ -1172,6 +1172,63 @@ static void test_bg0_draws_end_to_end(void)
     free(machine);
 }
 
+/* Sets retained BG0 state directly to one fully eligible mode-5 (16M direct
+ * colour, BAT bit 3 clear) authored fixture: an 8x8 linear CG bitmap at 0x8000
+ * whose every pair halfword is Y 0x80/0x80 and every U/V halfword is 0x8080.
+ * With no palette offset that composes 0x00808080 everywhere over the entry-0
+ * backdrop. The literals are the oracle; no firmware is involved. */
+static void build_bg0_16m_fixture(struct pcfx_machine *machine)
+{
+    static const uint16_t microprogram[16] = {
+        UINT16_C(0x0000), UINT16_C(0x0001), UINT16_C(0x0002),
+        UINT16_C(0x0003), UINT16_C(0x0004), UINT16_C(0x0005),
+        UINT16_C(0x0006), UINT16_C(0x0007), UINT16_C(0x0100),
+        UINT16_C(0x0100), UINT16_C(0x0100), UINT16_C(0x0100),
+        UINT16_C(0x0100), UINT16_C(0x0100), UINT16_C(0x0100),
+        UINT16_C(0x0100)
+    };
+
+    machine->video_frame.compositor_control = UINT16_C(0x0500);
+    machine->video_frame.palette[0] = UINT16_C(0x0000);
+    machine->king_background_mode = UINT32_C(0x0005);
+    machine->king_program_control = UINT32_C(1);
+    machine->king_bg0.priority = UINT32_C(0x0001);
+    machine->king_bg0.size = UINT32_C(0x3333);
+    machine->king_bg0.scroll_mode = UINT32_C(1);
+    machine->king_bg0.bat_base = UINT32_C(0);
+    machine->king_bg0.cg_base = UINT32_C(0x20);
+    machine->king_bg0.sub_bat_base = UINT32_C(0);
+    machine->king_bg0.sub_cg_base = UINT32_C(0x20);
+    for (unsigned i = 0U; i < 16U; ++i) {
+        machine->king_bg0.microprogram[i] = microprogram[i];
+    }
+    for (uint32_t i = 0U; i < 64U; ++i) {
+        machine->king_memory[0][0x8000U + i] = UINT16_C(0x8080);
+    }
+}
+
+/* One fully eligible authored mode-5 non-BAT state composes every pixel from
+ * the converted 16M YUV colour, proving the retained-state-to-pixels path end
+ * to end. */
+static void test_bg0_16m_draws_end_to_end(void)
+{
+    struct pcfx_machine *machine = new_machine();
+    bool passed = machine != NULL;
+    if (passed) {
+        build_bg0_16m_fixture(machine);
+        pcfx_video_compose_frame(machine);
+        passed = machine->video_frame.valid &&
+                 machine->video_frame.counter == 1U &&
+                 machine->video_frame.width == (uint16_t)512U &&
+                 machine->video_frame.height == (uint16_t)480U &&
+                 frame_pixels_equal(&machine->video_frame,
+                                    UINT32_C(0x00808080));
+    }
+    report_test("an eligible mode-5 non-BAT state composes the 16M colour",
+                passed, NULL);
+    free(machine);
+}
+
 static void test_refused_encoder_selects_stop_the_guest(void)
 {
     static const struct authored_write refusal_03[] = {
@@ -2116,6 +2173,7 @@ int main(int argc, char **argv)
     test_second_reset_clears_bg0_state();
     test_bg0_retention_ignores_host_flags();
     test_bg0_draws_end_to_end();
+    test_bg0_16m_draws_end_to_end();
     test_bg0_bounded_geometry();
     test_bg0_transparency();
     test_bg0_scroll_window();

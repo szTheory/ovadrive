@@ -70,9 +70,10 @@ void pcfx_video_observe_frame(struct pcfx_machine *machine);
  * port or status path, advances no raster or clock, and makes no host call. It
  * fills the frame with the converted entry-0 backdrop and may draw KING BG0
  * over it from retained state when the reference's conventional fast-path gate
- * accepts; a frame that gate declines is the backdrop alone. The host-only
- * bg0_masked field inside the frame block can suppress that layer without
- * changing any guest state or retained register. */
+ * accepts either decoded branch: mode 2 with BAT bit 3, or mode 5 without it. A
+ * frame that gate declines is the backdrop alone. The host-only bg0_masked
+ * field inside the frame block can suppress either branch without changing any
+ * guest state or retained register. */
 void pcfx_video_compose_frame(struct pcfx_machine *machine);
 
 #endif
