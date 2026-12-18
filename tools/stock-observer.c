@@ -69,8 +69,15 @@ static uint32_t rotate_right(uint32_t word, unsigned count)
     return (word >> count) | (word << (32U - count));
 }
 
-/* SHA-256 compression per FIPS 180-4 sections 4.2.2 and 6.2.2. Copied from
- * tools/video-capture.c; the observer must not carry a second hash. */
+/* SHA-256 compression per FIPS 180-4 sections 4.2.2 and 6.2.2. This is a
+ * character-for-character inline copy of tools/video-capture.c, per this
+ * project's one-file tool pattern (each tool compiles as a single translation
+ * unit, with no shared hash header or .c include). It is deliberately the same
+ * routine, not a second implementation: any fix to the block loop, padding or
+ * endianness must be applied to both copies, or the observer would compute a
+ * different digest than the admission tool for the same image. What the
+ * observer must never carry is a second *admission path*: the expected digest
+ * is always the caller's --expected-sha256 argument, never a compiled default. */
 static void sha256_block(uint32_t state[8], const uint8_t block[64])
 {
     static const uint32_t constants[64] = {
