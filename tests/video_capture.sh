@@ -15,6 +15,8 @@ sources='src/pcfx_machine.c src/pcfx_adpcm.c src/pcfx_video.c tools/video-captur
 loop_image="$scratch/looping image"
 vce_image="$scratch/vce image"
 toggle_image="$scratch/vce toggle image"
+bg0_image="$scratch/bg0 image"
+bg0_off_image="$scratch/bg0 off image"
 stop_image="$scratch/guest stop image"
 wrong="$scratch/modified image"
 short="$scratch/short image"
@@ -46,6 +48,19 @@ new_image() {
     rom_bytes=
 }
 
+# The same 1 MiB image, but the reset vector jumps to code at 0xffff8000 so the
+# write program can be longer than 0x100 bytes: JR -0x7ff0 (halfwords 0xabff and
+# 0x8010) at file offset 0xfffffff0, program at file offset 0xffff8000.
+new_bg0_image() {
+    image=$1
+    dd if=/dev/zero of="$image" bs=1048576 count=1 2>/dev/null
+    printf '\377\253\020\200' |
+        dd of="$image" bs=1 seek=1048560 conv=notrunc 2>/dev/null
+    printf '%b' "$rom_bytes" |
+        dd of="$image" bs=1 seek=1015808 conv=notrunc 2>/dev/null
+    rom_bytes=
+}
+
 # A tight loop, long enough to cross the first raster wrap.
 rom_jr_self
 new_image "$loop_image"
@@ -73,6 +88,119 @@ rom_write 0x0304 0x0000
 rom_jr_self
 new_image "$toggle_image"
 
+# The authored BG0 fixture sets every gate the reference's fast path requires:
+# KING memory holds one mode-2 4bpp BAT entry (palette bank 1, tile 0) and a tile
+# of sixteen halfwords of pixel index 1; the bases, priority, program control,
+# scroll mode, background mode, size, scroll offsets and microprogram are
+# written before the first raster wrap. The two images differ only in the final
+# VCE picture-mode write: 0x0500 enables VDC background and BG0, 0x0100 leaves
+# only the VDC background set, so BG0 is enabled in one and cleared in the other.
+bg0_sequence() {
+    # KING write address 0x4000 with a +1 halfword step (bits 18 to 27).
+    rom_write 0x0600 0x000d
+    rom_write 0x0604 0x4000
+    rom_write 0x0606 0x0004
+    # One BAT halfword: palette bank 1, tile 0.
+    rom_write 0x0600 0x000e
+    rom_write 0x0604 0x1000
+    # KING write address 0x8000, still stepping forward one halfword.
+    rom_write 0x0600 0x000d
+    rom_write 0x0604 0x8000
+    rom_write 0x0606 0x0004
+    # Tile 0: sixteen halfwords, every 4-bit pixel index 1.
+    rom_write 0x0600 0x000e
+    rom_write 0x0604 0x1111
+    rom_write 0x0604 0x1111
+    rom_write 0x0604 0x1111
+    rom_write 0x0604 0x1111
+    rom_write 0x0604 0x1111
+    rom_write 0x0604 0x1111
+    rom_write 0x0604 0x1111
+    rom_write 0x0604 0x1111
+    rom_write 0x0604 0x1111
+    rom_write 0x0604 0x1111
+    rom_write 0x0604 0x1111
+    rom_write 0x0604 0x1111
+    rom_write 0x0604 0x1111
+    rom_write 0x0604 0x1111
+    rom_write 0x0604 0x1111
+    rom_write 0x0604 0x1111
+    # BG0 BAT base 0x10, CG base 0x20, matching sub bases, draw priority 1,
+    # microprogram control on, endless scroll, mode 2 with BAT bit 3, a 1x1
+    # tile maps (size nibbles 3) and no scroll.
+    rom_write 0x0600 0x0020
+    rom_write 0x0604 0x0010
+    rom_write 0x0600 0x0021
+    rom_write 0x0604 0x0020
+    rom_write 0x0600 0x0022
+    rom_write 0x0604 0x0010
+    rom_write 0x0600 0x0023
+    rom_write 0x0604 0x0020
+    rom_write 0x0600 0x0012
+    rom_write 0x0604 0x0001
+    rom_write 0x0600 0x0015
+    rom_write 0x0604 0x0001
+    rom_write 0x0600 0x0016
+    rom_write 0x0604 0x0001
+    rom_write 0x0600 0x0010
+    rom_write 0x0604 0x000a
+    rom_write 0x0600 0x002c
+    rom_write 0x0604 0x3333
+    rom_write 0x0600 0x0030
+    rom_write 0x0604 0x0000
+    rom_write 0x0600 0x0031
+    rom_write 0x0604 0x0000
+    rom_write 0x0600 0x0013
+    rom_write 0x0604 0x0000
+    # Microprogram: two canonical CG fetches, then the BAT fetch, then NOPs.
+    rom_write 0x0600 0x0014
+    rom_write 0x0604 0x0008
+    rom_write 0x0604 0x0009
+    rom_write 0x0604 0x0010
+    rom_write 0x0604 0x0100
+    rom_write 0x0604 0x0100
+    rom_write 0x0604 0x0100
+    rom_write 0x0604 0x0100
+    rom_write 0x0604 0x0100
+    rom_write 0x0604 0x0100
+    rom_write 0x0604 0x0100
+    rom_write 0x0604 0x0100
+    rom_write 0x0604 0x0100
+    rom_write 0x0604 0x0100
+    rom_write 0x0604 0x0100
+    rom_write 0x0604 0x0100
+    rom_write 0x0604 0x0100
+    # Palette entry 0 = 0x0088 (the all-zero backdrop) and entry 17 = 0x8088
+    # (the all-0x80 tile), palette offset register 0x05 clear, and both VCE
+    # priority registers clear (BG0's nibble is not 0xF).
+    rom_write 0x0300 0x0001
+    rom_write 0x0304 0x0000
+    rom_write 0x0300 0x0002
+    rom_write 0x0304 0x0088
+    rom_write 0x0300 0x0001
+    rom_write 0x0304 0x0011
+    rom_write 0x0300 0x0002
+    rom_write 0x0304 0x8088
+    rom_write 0x0300 0x0005
+    rom_write 0x0304 0x0000
+    rom_write 0x0300 0x0008
+    rom_write 0x0304 0x0000
+    rom_write 0x0300 0x0009
+    rom_write 0x0304 0x0000
+}
+
+bg0_sequence
+rom_write 0x0300 0x0000
+rom_write 0x0304 0x0500
+rom_jr_self
+new_bg0_image "$bg0_image"
+
+bg0_sequence
+rom_write 0x0300 0x0000
+rom_write 0x0304 0x0100
+rom_jr_self
+new_bg0_image "$bg0_off_image"
+
 # The reserved opcode alone stops the guest before any frame.
 rom_word 0x6c00
 new_image "$stop_image"
@@ -95,6 +223,8 @@ digest() {
 loop_sha=$(digest "$loop_image")
 vce_sha=$(digest "$vce_image")
 toggle_sha=$(digest "$toggle_image")
+bg0_sha=$(digest "$bg0_image")
+bg0_off_sha=$(digest "$bg0_off_image")
 stop_sha=$(digest "$stop_image")
 
 build() {
@@ -110,17 +240,23 @@ build() {
 loop_tool="$scratch/video-capture-loop"
 vce_tool="$scratch/video-capture-vce"
 toggle_tool="$scratch/video-capture-toggle"
+bg0_tool="$scratch/video-capture-bg0"
+bg0_off_tool="$scratch/video-capture-bg0-off"
 stop_tool="$scratch/video-capture-stop"
 nofollow_tool="$scratch/video-capture-no-nofollow"
 escape_tool="$scratch/video-capture-descriptor-escape"
 fail_tool="$scratch/video-capture-descriptor-fail"
 sanitized_loop="$scratch/video-capture-loop-sanitized"
 sanitized_vce="$scratch/video-capture-vce-sanitized"
+sanitized_bg0="$scratch/video-capture-bg0-sanitized"
+sanitized_bg0_off="$scratch/video-capture-bg0-off-sanitized"
 sanitized_stop="$scratch/video-capture-stop-sanitized"
 
 build "$loop_tool" "$loop_sha" "$cc"
 build "$vce_tool" "$vce_sha" "$cc"
 build "$toggle_tool" "$toggle_sha" "$cc"
+build "$bg0_tool" "$bg0_sha" "$cc"
+build "$bg0_off_tool" "$bg0_off_sha" "$cc"
 build "$stop_tool" "$stop_sha" "$cc"
 build "$nofollow_tool" "$loop_sha" "$cc" -DOVADRIVE_TEST_NO_NOFOLLOW
 build "$escape_tool" "$loop_sha" "$cc" -DOVADRIVE_TEST_DESCRIPTOR_ESCAPE
@@ -128,6 +264,10 @@ build "$fail_tool" "$loop_sha" "$cc" -DOVADRIVE_TEST_DESCRIPTOR_PATH_FAIL
 build "$sanitized_loop" "$loop_sha" "$clang" \
     -fsanitize=address,undefined -fno-sanitize-recover=all
 build "$sanitized_vce" "$vce_sha" "$clang" \
+    -fsanitize=address,undefined -fno-sanitize-recover=all
+build "$sanitized_bg0" "$bg0_sha" "$clang" \
+    -fsanitize=address,undefined -fno-sanitize-recover=all
+build "$sanitized_bg0_off" "$bg0_off_sha" "$clang" \
     -fsanitize=address,undefined -fno-sanitize-recover=all
 build "$sanitized_stop" "$stop_sha" "$clang" \
     -fsanitize=address,undefined -fno-sanitize-recover=all
@@ -286,6 +426,30 @@ check_in "$root" 0 "$captured_vce" "$vce_tool" \
     exit 1
 }
 
+# The authored BG0 fixture sets every fast-path gate before the first wrap, so
+# the unchanged --run captures the tile drawn over the entry-0 backdrop: every
+# pixel is entry 17, byte-identical to the independently built all-0x80 PPM.
+# The enable-cleared control leaves only the VDC background set, so BG0 declines
+# and every pixel is entry 0, byte-identical to the all-zero PPM.
+captured_bg0='frame=captured counter=1 width=512 height=480 pixels=245760 nonblack=245760
+outcome=captured format=ppm bytes=737295 attempts=119776'
+check_in "$root" 0 "$captured_bg0" "$bg0_tool" \
+    --run "$bg0_image" 200000 5000 .local/bg0.ppm
+[ "$(wc -c <"$root/.local/bg0.ppm" | tr -d ' ')" -eq 737295 ] &&
+    cmp -s "$root/.local/bg0.ppm" "$expected_vce_ppm" || {
+    printf '%s\n' 'The BG0 PPM did not match the expected file.' >&2
+    exit 1
+}
+captured_bg0_off='frame=captured counter=1 width=512 height=480 pixels=245760 nonblack=0
+outcome=captured format=ppm bytes=737295 attempts=119776'
+check_in "$root" 0 "$captured_bg0_off" "$bg0_off_tool" \
+    --run "$bg0_off_image" 200000 5000 .local/bg0-off.ppm
+[ "$(wc -c <"$root/.local/bg0-off.ppm" | tr -d ' ')" -eq 737295 ] &&
+    cmp -s "$root/.local/bg0-off.ppm" "$expected_ppm" || {
+    printf '%s\n' 'The BG0-cleared PPM did not match the expected file.' >&2
+    exit 1
+}
+
 # The toggle fixture clears the layer bits before the first wrap. The frame
 # that completes after the latch is therefore composed without a layer and must
 # not be written as a misleading black capture: the wait continues to the
@@ -369,6 +533,18 @@ check_in "$root" 0 "$captured_vce" asan "$sanitized_vce" \
     --run-vce "$vce_image" 200000 5000 .local/vce-wait.ppm
 cmp -s "$root/.local/vce-wait.ppm" "$expected_vce_ppm" || {
     printf '%s\n' 'The sanitized VCE capture did not match.' >&2
+    exit 1
+}
+check_in "$root" 0 "$captured_bg0" asan "$sanitized_bg0" \
+    --run "$bg0_image" 200000 5000 .local/bg0.ppm
+cmp -s "$root/.local/bg0.ppm" "$expected_vce_ppm" || {
+    printf '%s\n' 'The sanitized BG0 capture did not match.' >&2
+    exit 1
+}
+check_in "$root" 0 "$captured_bg0_off" asan "$sanitized_bg0_off" \
+    --run "$bg0_off_image" 200000 5000 .local/bg0-off.ppm
+cmp -s "$root/.local/bg0-off.ppm" "$expected_ppm" || {
+    printf '%s\n' 'The sanitized BG0-cleared capture did not match.' >&2
     exit 1
 }
 check_in "$root" 4 'outcome=budget-exhausted limit=attempts attempts=1000' \
