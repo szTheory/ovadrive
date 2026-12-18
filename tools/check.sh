@@ -1,8 +1,31 @@
 #!/bin/sh
 set -eu
 cd "$(git rev-parse --show-toplevel)"
-tools/check-public-tree.sh --index
-tools/check-public-tree.sh --history HEAD
+
+# Stage timing is a host concern: it lives only in this shell gate, never in
+# src/ or the machine. now_us prefers a monotonic counter; the date fallback is
+# wall clock and is used only where neither monotonic source exists.
+now_us() {
+    if [ -r /proc/uptime ]; then
+        awk '{ printf "%.0f\n", $1 * 1000000 }' /proc/uptime
+    elif sysctl -n kern.monotonicclock_usecs >/dev/null 2>&1; then
+        sysctl -n kern.monotonicclock_usecs | awk '{ print $1 }'
+    else
+        now_ns=$(date +%s%N 2>/dev/null || :)
+        case $now_ns in
+            '' | *[!0-9]*) printf '%s000000\n' "$(date +%s)" ;;
+            *) printf '%s\n' $((now_ns / 1000)) ;;
+        esac
+    fi
+}
+stage_begin() { stage_name=$1; stage_start=$(now_us); }
+stage_end() {
+    stage_stop=$(now_us)
+    printf 'stage=%s elapsed-ms=%s\n' "$stage_name" \
+        $(( (stage_stop - stage_start) / 1000 ))
+}
+pass() { printf 'pass %s\n' "$1"; }
+gate_start=$(now_us)
 
 scratch=$(mktemp -d "${TMPDIR:-/tmp}/ovadrive-check.XXXXXX")
 cleanup() {
@@ -14,6 +37,10 @@ trap cleanup EXIT
 trap 'cleanup; exit 129' HUP
 trap 'cleanup; exit 130' INT
 trap 'cleanup; exit 143' TERM
+
+stage_begin public-tree
+tools/check-public-tree.sh --index
+tools/check-public-tree.sh --history HEAD
 
 # Planted failures: the index check must reject a private path, and pass without.
 public_check=$PWD/tools/check-public-tree.sh
@@ -42,7 +69,9 @@ public_check=$PWD/tools/check-public-tree.sh
         fi
     done
 )
+stage_end
 
+stage_begin hygiene
 # Capture hygiene: every rule must reject its planted capture and accept the
 # clean or authored case, so a broken rule cannot pass silently. The data-URI
 # and base64 literals are split so this script does not trip its own scan.
@@ -192,6 +221,7 @@ public_check=$PWD/tools/check-public-tree.sh
         exit 1
     fi
 )
+stage_end
 
 # The firmware runner is a maintainer tool built on POSIX timers and signals.
 posix_runner=yes
@@ -213,6 +243,7 @@ if ! command -v "$clang_command" >/dev/null 2>&1; then
     exit 1
 fi
 
+stage_begin witnesses
 "$cc_command" -std=c11 -Wall -Wextra -Wpedantic -Werror \
     -Isrc src/pcfx_machine.c src/pcfx_adpcm.c src/pcfx_video.c tests/reset_witness.c \
     -o "$scratch/reset-witness"
@@ -263,8 +294,10 @@ done
     cat "$scratch/optimized.tap" >&2
     exit 1
 }
+stage_end
 
 if [ "$posix_runner" = yes ]; then
+stage_begin firmware
 # Independently computed SHA-256 of the 1 MiB image in tests/firmware_runner.sh.
 fixture_identity='-DOVADRIVE_TEST_FIRMWARE_SHA256="5e81aef53485ab4bf82a66b4946445e57e00a86a77ca5c5024ac26d38b4b0110"'
 jump_identity='-DOVADRIVE_TEST_FIRMWARE_SHA256="b633c60413eff5b331bd15aaaea8a6290122154ff78241935ecafb51888099fe"'
@@ -312,21 +345,27 @@ sh tests/firmware_runner.sh "$scratch/firmware-runner" "$scratch/authored-runner
     "$scratch/window-runner" "$scratch/backup-runner" "$scratch/raster-runner" \
     "$scratch/select-runner" "$scratch/king-runner" "$scratch/other-stop-runner" \
     "$scratch/drive-runner" "$scratch/irq-runner" "$scratch/atn-runner"
+stage_end
 
 # The video probe's authored fixtures, admission cases and per-layer records.
+stage_begin video-probe
 mkdir "$scratch/video-probe-harness"
 sh tests/video_probe.sh "$cc_command" "$clang_command" \
     "$scratch/video-probe-harness"
+stage_end
 
 # The private capture's authored fixtures, containment and output files.
+stage_begin video-capture
 mkdir "$scratch/video-capture-harness"
 sh tests/video_capture.sh "$cc_command" "$clang_command" \
     "$scratch/video-capture-harness"
+stage_end
 
 # The stock observer links the three machine sources behind the declared query:
 # that build needs no BIOS, so it proves the seam on every run. The two v0.3
 # debts the seam removes are a quoted .c include and an embedded digest; each
 # grep control is proven live on a planted file first.
+stage_begin stock-observer
 half=0123456789abcdef0123456789abcdef
 printf '%s\n' '#include "planted.c"' >"$scratch/planted-include.c"
 printf 'literal=%s%s\n' "$half" "$half" >"$scratch/planted-digest.txt"
@@ -364,8 +403,10 @@ if [ "$stock_status" -eq 6 ]; then
 else
     printf '%s\n' 'stock-observer=passed'
 fi
+stage_end
 
 # A build for real firmware reports whether the RAM word matched, never the word.
+stage_begin quiet-runner
 "$cc_command" -std=c11 -Wall -Wextra -Wpedantic -Werror "$fixture_identity" \
     -DOVADRIVE_TEST_HIDE_RAM_WORD -Isrc src/pcfx_machine.c src/pcfx_adpcm.c src/pcfx_video.c \
     tools/firmware-runner.c -o "$scratch/quiet-runner"
@@ -381,8 +422,10 @@ for quiet_case in 'reached 0x1234 0' 'wrong-result 0x1235 2'; do
         exit 1
     fi
 done
+stage_end
 
 # The speed tool: one good run, then each of its failures.
+stage_begin machine-speed
 "$cc_command" -std=c11 -O2 -Wall -Wextra -Wpedantic -Werror -Isrc \
     src/pcfx_machine.c src/pcfx_adpcm.c src/pcfx_video.c tools/machine-speed.c \
     -o "$scratch/machine-speed"
@@ -402,9 +445,11 @@ for planted in '0 bad-duration' '10x bad-duration' \
         exit 1
     fi
 done
+stage_end
 
 # The release publish step, with a stub in place of gh. The token and repository
 # are invalid so a broken script cannot create a release from any machine.
+stage_begin publish
 (
     good=$scratch/publish/good
     asset=ovadrive-preview-linux-x86_64.tar.gz
@@ -471,9 +516,11 @@ done
     publish_defect evidence-revision-mismatch \
         "printf 'Source revision: def456\nArchive SHA-256: $digest\n' >$asset.evidence.txt"
 )
+stage_end
 fi
 
 # -Werror does not cover analyzer findings; -analyzer-werror does.
+stage_begin analysis
 analyze() {
     "$clang_command" --analyze -std=c11 -Wall -Wextra -Wpedantic -Werror \
         -Xanalyzer -analyzer-werror -Xanalyzer -analyzer-output=text \
@@ -502,7 +549,9 @@ for source in $analyzed; do
         exit 1
     fi
 done
+stage_end
 
+stage_begin sanitizers
 "$clang_command" -std=c11 -Wall -Wextra -Wpedantic -Werror \
     -fsanitize=address,undefined -fno-sanitize-recover=all \
     -fno-omit-frame-pointer -Isrc src/pcfx_machine.c src/pcfx_adpcm.c src/pcfx_video.c tests/reset_witness.c \
@@ -630,4 +679,8 @@ ASAN_OPTIONS=detect_leaks=0:halt_on_error=1 UBSAN_OPTIONS=halt_on_error=1 \
     "$scratch/king-runner-sanitized" "$scratch/other-stop-runner-sanitized" \
     "$scratch/drive-runner-sanitized" "$scratch/irq-runner-sanitized" "$scratch/atn-runner-sanitized"
 fi
+stage_end
+
+gate_stop=$(now_us)
+printf 'stage=total elapsed-ms=%s\n' $(( (gate_stop - gate_start) / 1000 ))
 printf '%s\n' '# clang-static-analysis=passed asan-ubsan=passed'
