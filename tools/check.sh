@@ -252,57 +252,45 @@ if ! command -v "$clang_command" >/dev/null 2>&1; then
     exit 1
 fi
 
+stage_begin build
+# One object set per compiler and flag flavour. The three core sources are
+# compiled once into each set; every binary below links the matching set.
+# Identity defines stay on the runner or tool source, never on a core object.
+o0_flags='-std=c11 -Wall -Wextra -Wpedantic -Werror -Isrc'
+o2_flags="$o0_flags -O2"
+san_flags='-std=c11 -Wall -Wextra -Wpedantic -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -fno-omit-frame-pointer -Isrc'
+obj=$scratch/objects
+mkdir -p "$obj/o0" "$obj/o2" "$obj/san"
+for source in pcfx_machine pcfx_adpcm pcfx_video; do
+    "$cc_command" $o0_flags -c "src/$source.c" -o "$obj/o0/$source.o"
+    "$cc_command" $o2_flags -c "src/$source.c" -o "$obj/o2/$source.o"
+    "$clang_command" $san_flags -c "src/$source.c" -o "$obj/san/$source.o"
+done
+"$cc_command" $o2_flags -c src/pcfx_diagnostic.c -o "$obj/o2/pcfx_diagnostic.o"
+"$cc_command" $o2_flags -Itests -Ithird_party/libretro \
+    -c src/ovadrive_libretro.c -o "$obj/o2/ovadrive_libretro.o"
+"$clang_command" $san_flags -c src/pcfx_diagnostic.c -o "$obj/san/pcfx_diagnostic.o"
+"$clang_command" $san_flags -Itests -Ithird_party/libretro \
+    -c src/ovadrive_libretro.c -o "$obj/san/ovadrive_libretro.o"
+o0_objects="$obj/o0/pcfx_machine.o $obj/o0/pcfx_adpcm.o $obj/o0/pcfx_video.o"
+o2_objects="$obj/o2/pcfx_machine.o $obj/o2/pcfx_adpcm.o $obj/o2/pcfx_video.o"
+o2_link="$o2_objects $obj/o2/pcfx_diagnostic.o"
+san_objects="$obj/san/pcfx_machine.o $obj/san/pcfx_adpcm.o $obj/san/pcfx_video.o"
+san_link="$san_objects $obj/san/pcfx_diagnostic.o"
+stage_end
+
+# The shipped core is built with -O2, so each witness runs once that way with
+# its TAP on stdout. The sanitized pass below runs the same witnesses --quiet.
 stage_begin witnesses
-"$cc_command" -std=c11 -Wall -Wextra -Wpedantic -Werror \
-    -Isrc src/pcfx_machine.c src/pcfx_adpcm.c src/pcfx_video.c tests/reset_witness.c \
-    -o "$scratch/reset-witness"
-"$scratch/reset-witness"
-
-"$cc_command" -std=c11 -Wall -Wextra -Wpedantic -Werror \
-    -Isrc src/pcfx_machine.c src/pcfx_adpcm.c src/pcfx_video.c tests/video_probe_witness.c \
-    -o "$scratch/video-probe-witness"
-"$scratch/video-probe-witness"
-
-"$cc_command" -std=c11 -Wall -Wextra -Wpedantic -Werror \
-    -Isrc src/pcfx_machine.c src/pcfx_adpcm.c src/pcfx_video.c tests/video_frame_witness.c \
-    -o "$scratch/video-frame-witness"
-"$scratch/video-frame-witness"
-
-"$cc_command" -std=c11 -Wall -Wextra -Wpedantic -Werror \
-    -Isrc src/pcfx_machine.c src/pcfx_adpcm.c src/pcfx_video.c tests/v810_witness.c \
-    -o "$scratch/v810-witness"
-"$scratch/v810-witness"
-
-"$cc_command" -std=c11 -Wall -Wextra -Wpedantic -Werror \
-    -Isrc src/pcfx_machine.c src/pcfx_adpcm.c src/pcfx_video.c src/pcfx_diagnostic.c tests/data_disc_witness.c \
-    -o "$scratch/data-disc-witness"
-"$scratch/data-disc-witness"
-
-"$cc_command" -std=c11 -Wall -Wextra -Wpedantic -Werror \
-    -Isrc -Itests -Ithird_party/libretro src/pcfx_machine.c src/pcfx_adpcm.c src/pcfx_video.c \
-    src/pcfx_diagnostic.c src/ovadrive_libretro.c tests/libretro_witness.c \
+for witness in reset video_probe video_frame v810 data_disc; do
+    "$cc_command" $o2_flags $o2_link "tests/${witness}_witness.c" \
+        -o "$scratch/$witness-witness"
+    "$scratch/$witness-witness"
+done
+"$cc_command" $o2_flags -Itests -Ithird_party/libretro $o2_link \
+    "$obj/o2/ovadrive_libretro.o" tests/libretro_witness.c \
     -o "$scratch/libretro-witness"
 "$scratch/libretro-witness"
-
-# The shipped core is built with -O2, so run the witnesses that way too.
-for witness in reset v810 data_disc video_probe video_frame; do
-    "$cc_command" -std=c11 -O2 -Wall -Wextra -Wpedantic -Werror \
-        -Isrc src/pcfx_machine.c src/pcfx_adpcm.c src/pcfx_video.c src/pcfx_diagnostic.c \
-        "tests/${witness}_witness.c" \
-        -o "$scratch/$witness-witness-optimized"
-    "$scratch/$witness-witness-optimized" >"$scratch/optimized.tap" 2>&1 || {
-        cat "$scratch/optimized.tap" >&2
-        exit 1
-    }
-done
-"$cc_command" -std=c11 -O2 -Wall -Wextra -Wpedantic -Werror \
-    -Isrc -Itests -Ithird_party/libretro src/pcfx_machine.c src/pcfx_adpcm.c src/pcfx_video.c \
-    src/pcfx_diagnostic.c src/ovadrive_libretro.c tests/libretro_witness.c \
-    -o "$scratch/libretro-witness-optimized"
-"$scratch/libretro-witness-optimized" >"$scratch/optimized.tap" 2>&1 || {
-    cat "$scratch/optimized.tap" >&2
-    exit 1
-}
 stage_end
 
 if [ "$posix_runner" = yes ]; then
@@ -320,33 +308,31 @@ atn_identity='-DOVADRIVE_TEST_FIRMWARE_SHA256="9b5b29129af2e7fb2e54dacea32c27d14
 other_stop_identity='-DOVADRIVE_TEST_FIRMWARE_SHA256="ffc6fb3dd2ebe956e5d847d9618451701cb7d90efefa5f4e9fe3f01d6fd5c480"'
 drive_identity='-DOVADRIVE_TEST_FIRMWARE_SHA256="5d9cbccc34b14e85e4553b41c693f09bd0540b2d65274fc82a62c834a61bdb30"'
 irq_identity='-DOVADRIVE_TEST_FIRMWARE_SHA256="34049530c0458c32e56fc30e39dd33b7f488edff93fc9e146efd38614b5aff3c"'
-"$cc_command" -std=c11 -Wall -Wextra -Wpedantic -Werror \
-    -Isrc src/pcfx_machine.c src/pcfx_adpcm.c src/pcfx_video.c tools/firmware-runner.c -o "$scratch/firmware-runner"
-"$cc_command" -std=c11 -Wall -Wextra -Wpedantic -Werror "$fixture_identity" \
-    -Isrc src/pcfx_machine.c src/pcfx_adpcm.c src/pcfx_video.c tools/firmware-runner.c -o "$scratch/authored-runner"
-"$cc_command" -std=c11 -Wall -Wextra -Wpedantic -Werror "$jump_identity" \
-    -Isrc src/pcfx_machine.c src/pcfx_adpcm.c src/pcfx_video.c tools/firmware-runner.c -o "$scratch/jump-runner"
-"$cc_command" -std=c11 -Wall -Wextra -Wpedantic -Werror "$sysreg_identity" \
-    -Isrc src/pcfx_machine.c src/pcfx_adpcm.c src/pcfx_video.c tools/firmware-runner.c -o "$scratch/sysreg-runner"
-"$cc_command" -std=c11 -Wall -Wextra -Wpedantic -Werror "$window_identity" \
-    -Isrc src/pcfx_machine.c src/pcfx_adpcm.c src/pcfx_video.c tools/firmware-runner.c -o "$scratch/window-runner"
-"$cc_command" -std=c11 -Wall -Wextra -Wpedantic -Werror "$backup_identity" \
-    -Isrc src/pcfx_machine.c src/pcfx_adpcm.c src/pcfx_video.c tools/firmware-runner.c -o "$scratch/backup-runner"
-"$cc_command" -std=c11 -Wall -Wextra -Wpedantic -Werror "$raster_identity" \
-    -Isrc src/pcfx_machine.c src/pcfx_adpcm.c src/pcfx_video.c tools/firmware-runner.c -o "$scratch/raster-runner"
-"$cc_command" -std=c11 -Wall -Wextra -Wpedantic -Werror "$select_identity" \
-    -Isrc src/pcfx_machine.c src/pcfx_adpcm.c src/pcfx_video.c tools/firmware-runner.c -o "$scratch/select-runner"
-"$cc_command" -std=c11 -Wall -Wextra -Wpedantic -Werror "$king_identity" \
-    -Isrc src/pcfx_machine.c src/pcfx_adpcm.c src/pcfx_video.c tools/firmware-runner.c -o "$scratch/king-runner"
-"$cc_command" -std=c11 -Wall -Wextra -Wpedantic -Werror "$atn_identity" \
-    -Isrc src/pcfx_machine.c src/pcfx_adpcm.c src/pcfx_video.c tools/firmware-runner.c -o "$scratch/atn-runner"
-"$cc_command" -std=c11 -Wall -Wextra -Wpedantic -Werror "$other_stop_identity" \
-    -Isrc src/pcfx_machine.c src/pcfx_adpcm.c src/pcfx_video.c tools/firmware-runner.c \
-    -o "$scratch/other-stop-runner"
-"$cc_command" -std=c11 -Wall -Wextra -Wpedantic -Werror "$drive_identity" \
-    -Isrc src/pcfx_machine.c src/pcfx_adpcm.c src/pcfx_video.c tools/firmware-runner.c -o "$scratch/drive-runner"
-"$cc_command" -std=c11 -Wall -Wextra -Wpedantic -Werror "$irq_identity" \
-    -Isrc src/pcfx_machine.c src/pcfx_adpcm.c src/pcfx_video.c tools/firmware-runner.c -o "$scratch/irq-runner"
+"$cc_command" $o0_flags $o0_objects tools/firmware-runner.c -o "$scratch/firmware-runner"
+"$cc_command" $o0_flags "$fixture_identity" \
+    $o0_objects tools/firmware-runner.c -o "$scratch/authored-runner"
+"$cc_command" $o0_flags "$jump_identity" \
+    $o0_objects tools/firmware-runner.c -o "$scratch/jump-runner"
+"$cc_command" $o0_flags "$sysreg_identity" \
+    $o0_objects tools/firmware-runner.c -o "$scratch/sysreg-runner"
+"$cc_command" $o0_flags "$window_identity" \
+    $o0_objects tools/firmware-runner.c -o "$scratch/window-runner"
+"$cc_command" $o0_flags "$backup_identity" \
+    $o0_objects tools/firmware-runner.c -o "$scratch/backup-runner"
+"$cc_command" $o0_flags "$raster_identity" \
+    $o0_objects tools/firmware-runner.c -o "$scratch/raster-runner"
+"$cc_command" $o0_flags "$select_identity" \
+    $o0_objects tools/firmware-runner.c -o "$scratch/select-runner"
+"$cc_command" $o0_flags "$king_identity" \
+    $o0_objects tools/firmware-runner.c -o "$scratch/king-runner"
+"$cc_command" $o0_flags "$atn_identity" \
+    $o0_objects tools/firmware-runner.c -o "$scratch/atn-runner"
+"$cc_command" $o0_flags "$other_stop_identity" \
+    $o0_objects tools/firmware-runner.c -o "$scratch/other-stop-runner"
+"$cc_command" $o0_flags "$drive_identity" \
+    $o0_objects tools/firmware-runner.c -o "$scratch/drive-runner"
+"$cc_command" $o0_flags "$irq_identity" \
+    $o0_objects tools/firmware-runner.c -o "$scratch/irq-runner"
 # The private capture tool is built only by its own harness.
 mkdir "$scratch/firmware-controls" "$scratch/firmware-controls-sanitized"
 sh tests/firmware_runner.sh "$scratch/firmware-runner" "$scratch/authored-runner" \
@@ -395,8 +381,7 @@ pass stock-observer-no-c-include
     exit 1
 }
 pass stock-observer-no-digest
-"$cc_command" -std=c11 -O2 -Wall -Wextra -Wpedantic -Werror -Isrc \
-    src/pcfx_machine.c src/pcfx_adpcm.c src/pcfx_video.c tools/stock-observer.c \
+"$cc_command" $o2_flags $o2_objects tools/stock-observer.c \
     -o "$scratch/stock-observer"
 
 # The stock observer: a skip path, then the real two-cold-boot run when a
@@ -419,9 +404,8 @@ stage_end
 
 # A build for real firmware reports whether the RAM word matched, never the word.
 stage_begin quiet-runner
-"$cc_command" -std=c11 -Wall -Wextra -Wpedantic -Werror "$fixture_identity" \
-    -DOVADRIVE_TEST_HIDE_RAM_WORD -Isrc src/pcfx_machine.c src/pcfx_adpcm.c src/pcfx_video.c \
-    tools/firmware-runner.c -o "$scratch/quiet-runner"
+"$cc_command" $o0_flags "$fixture_identity" -DOVADRIVE_TEST_HIDE_RAM_WORD \
+    $o0_objects tools/firmware-runner.c -o "$scratch/quiet-runner"
 for quiet_case in 'reached 0x1234 0' 'wrong-result 0x1235 2'; do
     set -- $quiet_case
     quiet_status=0
@@ -439,8 +423,7 @@ stage_end
 
 # The speed tool: one good run, then each of its failures.
 stage_begin machine-speed
-"$cc_command" -std=c11 -O2 -Wall -Wextra -Wpedantic -Werror -Isrc \
-    src/pcfx_machine.c src/pcfx_adpcm.c src/pcfx_video.c tools/machine-speed.c \
+"$cc_command" $o2_flags $o2_objects tools/machine-speed.c \
     -o "$scratch/machine-speed"
 "$scratch/machine-speed" 10 >"$scratch/speed.log"
 if ! grep -q '^machine-speed guest-seconds=0.010 ' "$scratch/speed.log"; then
@@ -574,9 +557,7 @@ pass analysis
 stage_end
 
 stage_begin sanitizers
-"$clang_command" -std=c11 -Wall -Wextra -Wpedantic -Werror \
-    -fsanitize=address,undefined -fno-sanitize-recover=all \
-    -fno-omit-frame-pointer -Isrc src/pcfx_machine.c src/pcfx_adpcm.c src/pcfx_video.c tests/reset_witness.c \
+"$clang_command" $san_flags $san_link tests/reset_witness.c \
     -o "$scratch/reset-witness-sanitized"
 if ! ASAN_OPTIONS=detect_leaks=0:halt_on_error=1 \
     UBSAN_OPTIONS=halt_on_error=1 \
@@ -585,9 +566,7 @@ if ! ASAN_OPTIONS=detect_leaks=0:halt_on_error=1 \
     cat "$scratch/sanitized.tap" >&2
     exit 1
 fi
-"$clang_command" -std=c11 -Wall -Wextra -Wpedantic -Werror \
-    -fsanitize=address,undefined -fno-sanitize-recover=all \
-    -fno-omit-frame-pointer -Isrc src/pcfx_machine.c src/pcfx_adpcm.c src/pcfx_video.c tests/v810_witness.c \
+"$clang_command" $san_flags $san_link tests/v810_witness.c \
     -o "$scratch/v810-witness-sanitized"
 if ! ASAN_OPTIONS=detect_leaks=0:halt_on_error=1 \
     UBSAN_OPTIONS=halt_on_error=1 \
@@ -596,9 +575,7 @@ if ! ASAN_OPTIONS=detect_leaks=0:halt_on_error=1 \
     cat "$scratch/v810-sanitized.tap" >&2
     exit 1
 fi
-"$clang_command" -std=c11 -Wall -Wextra -Wpedantic -Werror \
-    -fsanitize=address,undefined -fno-sanitize-recover=all \
-    -fno-omit-frame-pointer -Isrc src/pcfx_machine.c src/pcfx_adpcm.c src/pcfx_video.c tests/video_probe_witness.c \
+"$clang_command" $san_flags $san_link tests/video_probe_witness.c \
     -o "$scratch/video-probe-witness-sanitized"
 if ! ASAN_OPTIONS=detect_leaks=0:halt_on_error=1 \
     UBSAN_OPTIONS=halt_on_error=1 \
@@ -607,9 +584,7 @@ if ! ASAN_OPTIONS=detect_leaks=0:halt_on_error=1 \
     cat "$scratch/video-probe-sanitized.tap" >&2
     exit 1
 fi
-"$clang_command" -std=c11 -Wall -Wextra -Wpedantic -Werror \
-    -fsanitize=address,undefined -fno-sanitize-recover=all \
-    -fno-omit-frame-pointer -Isrc src/pcfx_machine.c src/pcfx_adpcm.c src/pcfx_video.c tests/video_frame_witness.c \
+"$clang_command" $san_flags $san_link tests/video_frame_witness.c \
     -o "$scratch/video-frame-witness-sanitized"
 if ! ASAN_OPTIONS=detect_leaks=0:halt_on_error=1 \
     UBSAN_OPTIONS=halt_on_error=1 \
@@ -618,10 +593,7 @@ if ! ASAN_OPTIONS=detect_leaks=0:halt_on_error=1 \
     cat "$scratch/video-frame-sanitized.tap" >&2
     exit 1
 fi
-"$clang_command" -std=c11 -Wall -Wextra -Wpedantic -Werror \
-    -fsanitize=address,undefined -fno-sanitize-recover=all \
-    -fno-omit-frame-pointer -Isrc src/pcfx_machine.c src/pcfx_adpcm.c src/pcfx_video.c src/pcfx_diagnostic.c \
-    tests/data_disc_witness.c \
+"$clang_command" $san_flags $san_link tests/data_disc_witness.c \
     -o "$scratch/data-disc-witness-sanitized"
 if ! ASAN_OPTIONS=detect_leaks=0:halt_on_error=1 \
     UBSAN_OPTIONS=halt_on_error=1 \
@@ -630,11 +602,8 @@ if ! ASAN_OPTIONS=detect_leaks=0:halt_on_error=1 \
     cat "$scratch/data-disc-sanitized.tap" >&2
     exit 1
 fi
-"$clang_command" -std=c11 -Wall -Wextra -Wpedantic -Werror \
-    -fsanitize=address,undefined -fno-sanitize-recover=all \
-    -fno-omit-frame-pointer -Isrc -Itests -Ithird_party/libretro \
-    src/pcfx_machine.c src/pcfx_adpcm.c src/pcfx_video.c src/pcfx_diagnostic.c src/ovadrive_libretro.c \
-    tests/libretro_witness.c \
+"$clang_command" $san_flags -Itests -Ithird_party/libretro $san_link \
+    "$obj/san/ovadrive_libretro.o" tests/libretro_witness.c \
     -o "$scratch/libretro-witness-sanitized"
 if ! ASAN_OPTIONS=detect_leaks=0:halt_on_error=1 \
     UBSAN_OPTIONS=halt_on_error=1 \
@@ -644,54 +613,30 @@ if ! ASAN_OPTIONS=detect_leaks=0:halt_on_error=1 \
     exit 1
 fi
 if [ "$posix_runner" = yes ]; then
-"$clang_command" -std=c11 -Wall -Wextra -Wpedantic -Werror "$fixture_identity" \
-    -fsanitize=address,undefined -fno-sanitize-recover=all \
-    -fno-omit-frame-pointer -Isrc src/pcfx_machine.c src/pcfx_adpcm.c src/pcfx_video.c tools/firmware-runner.c \
-    -o "$scratch/authored-runner-sanitized"
-"$clang_command" -std=c11 -Wall -Wextra -Wpedantic -Werror "$jump_identity" \
-    -fsanitize=address,undefined -fno-sanitize-recover=all \
-    -fno-omit-frame-pointer -Isrc src/pcfx_machine.c src/pcfx_adpcm.c src/pcfx_video.c tools/firmware-runner.c \
-    -o "$scratch/jump-runner-sanitized"
-"$clang_command" -std=c11 -Wall -Wextra -Wpedantic -Werror "$sysreg_identity" \
-    -fsanitize=address,undefined -fno-sanitize-recover=all \
-    -fno-omit-frame-pointer -Isrc src/pcfx_machine.c src/pcfx_adpcm.c src/pcfx_video.c tools/firmware-runner.c \
-    -o "$scratch/sysreg-runner-sanitized"
-"$clang_command" -std=c11 -Wall -Wextra -Wpedantic -Werror "$window_identity" \
-    -fsanitize=address,undefined -fno-sanitize-recover=all \
-    -fno-omit-frame-pointer -Isrc src/pcfx_machine.c src/pcfx_adpcm.c src/pcfx_video.c tools/firmware-runner.c \
-    -o "$scratch/window-runner-sanitized"
-"$clang_command" -std=c11 -Wall -Wextra -Wpedantic -Werror "$backup_identity" \
-    -fsanitize=address,undefined -fno-sanitize-recover=all \
-    -fno-omit-frame-pointer -Isrc src/pcfx_machine.c src/pcfx_adpcm.c src/pcfx_video.c tools/firmware-runner.c \
-    -o "$scratch/backup-runner-sanitized"
-"$clang_command" -std=c11 -Wall -Wextra -Wpedantic -Werror "$raster_identity" \
-    -fsanitize=address,undefined -fno-sanitize-recover=all \
-    -fno-omit-frame-pointer -Isrc src/pcfx_machine.c src/pcfx_adpcm.c src/pcfx_video.c tools/firmware-runner.c \
-    -o "$scratch/raster-runner-sanitized"
-"$clang_command" -std=c11 -Wall -Wextra -Wpedantic -Werror "$select_identity" \
-    -fsanitize=address,undefined -fno-sanitize-recover=all \
-    -fno-omit-frame-pointer -Isrc src/pcfx_machine.c src/pcfx_adpcm.c src/pcfx_video.c tools/firmware-runner.c \
-    -o "$scratch/select-runner-sanitized"
-"$clang_command" -std=c11 -Wall -Wextra -Wpedantic -Werror "$king_identity" \
-    -fsanitize=address,undefined -fno-sanitize-recover=all \
-    -fno-omit-frame-pointer -Isrc src/pcfx_machine.c src/pcfx_adpcm.c src/pcfx_video.c tools/firmware-runner.c \
-    -o "$scratch/king-runner-sanitized"
-"$clang_command" -std=c11 -Wall -Wextra -Wpedantic -Werror "$atn_identity" \
-    -fsanitize=address,undefined -fno-sanitize-recover=all \
-    -fno-omit-frame-pointer -Isrc src/pcfx_machine.c src/pcfx_adpcm.c src/pcfx_video.c tools/firmware-runner.c \
-    -o "$scratch/atn-runner-sanitized"
-"$clang_command" -std=c11 -Wall -Wextra -Wpedantic -Werror "$other_stop_identity" \
-    -fsanitize=address,undefined -fno-sanitize-recover=all \
-    -fno-omit-frame-pointer -Isrc src/pcfx_machine.c src/pcfx_adpcm.c src/pcfx_video.c tools/firmware-runner.c \
-    -o "$scratch/other-stop-runner-sanitized"
-"$clang_command" -std=c11 -Wall -Wextra -Wpedantic -Werror "$drive_identity" \
-    -fsanitize=address,undefined -fno-sanitize-recover=all \
-    -fno-omit-frame-pointer -Isrc src/pcfx_machine.c src/pcfx_adpcm.c src/pcfx_video.c tools/firmware-runner.c \
-    -o "$scratch/drive-runner-sanitized"
-"$clang_command" -std=c11 -Wall -Wextra -Wpedantic -Werror "$irq_identity" \
-    -fsanitize=address,undefined -fno-sanitize-recover=all \
-    -fno-omit-frame-pointer -Isrc src/pcfx_machine.c src/pcfx_adpcm.c src/pcfx_video.c tools/firmware-runner.c \
-    -o "$scratch/irq-runner-sanitized"
+"$clang_command" $san_flags "$fixture_identity" \
+    $san_objects tools/firmware-runner.c -o "$scratch/authored-runner-sanitized"
+"$clang_command" $san_flags "$jump_identity" \
+    $san_objects tools/firmware-runner.c -o "$scratch/jump-runner-sanitized"
+"$clang_command" $san_flags "$sysreg_identity" \
+    $san_objects tools/firmware-runner.c -o "$scratch/sysreg-runner-sanitized"
+"$clang_command" $san_flags "$window_identity" \
+    $san_objects tools/firmware-runner.c -o "$scratch/window-runner-sanitized"
+"$clang_command" $san_flags "$backup_identity" \
+    $san_objects tools/firmware-runner.c -o "$scratch/backup-runner-sanitized"
+"$clang_command" $san_flags "$raster_identity" \
+    $san_objects tools/firmware-runner.c -o "$scratch/raster-runner-sanitized"
+"$clang_command" $san_flags "$select_identity" \
+    $san_objects tools/firmware-runner.c -o "$scratch/select-runner-sanitized"
+"$clang_command" $san_flags "$king_identity" \
+    $san_objects tools/firmware-runner.c -o "$scratch/king-runner-sanitized"
+"$clang_command" $san_flags "$atn_identity" \
+    $san_objects tools/firmware-runner.c -o "$scratch/atn-runner-sanitized"
+"$clang_command" $san_flags "$other_stop_identity" \
+    $san_objects tools/firmware-runner.c -o "$scratch/other-stop-runner-sanitized"
+"$clang_command" $san_flags "$drive_identity" \
+    $san_objects tools/firmware-runner.c -o "$scratch/drive-runner-sanitized"
+"$clang_command" $san_flags "$irq_identity" \
+    $san_objects tools/firmware-runner.c -o "$scratch/irq-runner-sanitized"
 ASAN_OPTIONS=detect_leaks=0:halt_on_error=1 UBSAN_OPTIONS=halt_on_error=1 \
     sh tests/firmware_runner.sh "$scratch/firmware-runner" \
     "$scratch/authored-runner-sanitized" "$scratch/firmware-controls-sanitized" \
