@@ -259,9 +259,8 @@ static void run_seam(void)
                                     &view)) {
         return;
     }
-    if (view.width > UINT_MAX || view.height > UINT_MAX) {
-        return;
-    }
+    /* The capture rejects any width or height above PCFX_VIDEO_FRAME_MAX_*,
+     * so both casts fit unsigned and the pitch fits size_t. */
     if (video_callback != NULL) {
         video_callback(active_frame, (unsigned)view.width,
                        (unsigned)view.height, view.width * sizeof(uint32_t));
