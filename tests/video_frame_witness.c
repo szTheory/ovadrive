@@ -2158,7 +2158,16 @@ static void test_stable_frame_predicate_contract(void)
         }
         passed = passed && !pcfx_video_frame_stable(NULL, right, 4U) &&
                  !pcfx_video_frame_stable(left, NULL, 4U);
+        /* Zero count is trivially stable: assert it while every word still
+         * differs, so an implementation that compares any word regardless of
+         * the count cannot pass. */
+        for (size_t i = 0U; i < 4U; ++i) {
+            right[i] ^= UINT32_C(0xffffffff);
+        }
         passed = passed && pcfx_video_frame_stable(left, right, 0U);
+        for (size_t i = 0U; i < 4U; ++i) {
+            right[i] ^= UINT32_C(0xffffffff);
+        }
     }
     report_test("the stable predicate rejects null and reads exactly the given count",
                 passed, NULL);
