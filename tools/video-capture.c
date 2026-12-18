@@ -335,6 +335,7 @@ static bool output_path_allowed(const char *path)
 #define OUTPUT_DESCRIPTOR_PATH_AVAILABLE 0
 #endif
 
+#if OUTPUT_DESCRIPTOR_PATH_AVAILABLE
 static bool descriptor_path(int fd, char resolved[PATH_BUFFER])
 {
 #if defined(OVADRIVE_TEST_DESCRIPTOR_ESCAPE)
@@ -367,6 +368,7 @@ static bool descriptor_path(int fd, char resolved[PATH_BUFFER])
     return false;
 #endif
 }
+#endif
 
 static const char *fault_name(enum pcfx_fault_cause cause)
 {
