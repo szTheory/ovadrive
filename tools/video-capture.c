@@ -454,6 +454,21 @@ static bool write_raw(FILE *out, const uint32_t *pixels, size_t width,
     return true;
 }
 
+/* Discard the partial output only when the path still names the object the
+ * descriptor opened (same device and inode). After a parent-component rename
+ * the path can resolve to a different file outside the root; unlinking it then
+ * would delete a file the tool never wrote. A mismatch leaves the partial file
+ * in place and the caller still reports the host error. */
+static void discard_output(const char *path, const struct stat *identity)
+{
+    struct stat now;
+
+    if (lstat(path, &now) == 0 && now.st_dev == identity->st_dev &&
+        now.st_ino == identity->st_ino) {
+        (void)remove(path);
+    }
+}
+
 /* Write after the copy-out: the file is opened only once a frame exists. The
  * descriptor is the object written, so it is re-checked after open: a regular
  * file whose resolved path is still under <cwd>/.local. */
@@ -493,20 +508,20 @@ static int write_capture(const struct run_spec *spec, const uint32_t *pixels,
      * never through the path. */
     if (ftruncate(fd, 0) != 0) {
         (void)close(fd);
-        (void)remove(spec->output);
+        discard_output(spec->output, &info);
         puts("outcome=host-error reason=host");
         return EXIT_HOST_ERROR;
     }
     out = fdopen(fd, "wb");
     if (out == NULL) {
         (void)close(fd);
-        (void)remove(spec->output);
+        discard_output(spec->output, &info);
         puts("outcome=host-error reason=host");
         return EXIT_HOST_ERROR;
     }
     if (view->pixel_count > (size_t)PCFX_VIDEO_FRAME_MAX_PIXELS) {
         (void)fclose(out);
-        (void)remove(spec->output);
+        discard_output(spec->output, &info);
         puts("outcome=host-error reason=host");
         return EXIT_HOST_ERROR;
     }
@@ -516,7 +531,7 @@ static int write_capture(const struct run_spec *spec, const uint32_t *pixels,
                                      view->height);
         if (header_length <= 0 || (size_t)header_length >= sizeof(header)) {
             (void)fclose(out);
-            (void)remove(spec->output);
+            discard_output(spec->output, &info);
             puts("outcome=host-error reason=host");
             return EXIT_HOST_ERROR;
         }
@@ -528,18 +543,18 @@ static int write_capture(const struct run_spec *spec, const uint32_t *pixels,
     }
     if (!written) {
         (void)fclose(out);
-        (void)remove(spec->output);
+        discard_output(spec->output, &info);
         puts("outcome=host-error reason=host");
         return EXIT_HOST_ERROR;
     }
     if (fflush(out) == EOF) {
         (void)fclose(out);
-        (void)remove(spec->output);
+        discard_output(spec->output, &info);
         puts("outcome=host-error reason=host");
         return EXIT_HOST_ERROR;
     }
     if (fclose(out) != 0) {
-        (void)remove(spec->output);
+        discard_output(spec->output, &info);
         puts("outcome=host-error reason=host");
         return EXIT_HOST_ERROR;
     }
