@@ -1168,6 +1168,10 @@ static void observe_king_write(struct pcfx_machine *machine,
                    select == 0x24U || select == 0x25U ||
                    select == 0x28U || select == 0x29U ||
                    select == 0x2aU || select == 0x2bU;
+    /* BG0's sub bases only feed the endless-scroll equality gate; the renderer
+     * draws from the main bases, so these are kept apart from the scanned
+     * window. */
+    bool bg0_sub_base = select == 0x22U || select == 0x23U;
 
     observation->write_pc = machine->pc;
     if (select == 0x0eU) { /* KING memory data: count the store's transition */
@@ -1196,13 +1200,21 @@ static void observe_king_write(struct pcfx_machine *machine,
         }
         return;
     }
-    if (bg_base && !high) {
+    if ((bg_base || bg0_sub_base) && !high) {
         unsigned index = select >= 0x2aU ? 3U : (select - 0x20U) / 4U;
         uint32_t base = (value & UINT32_C(0xff)) * UINT32_C(1024);
         if (base >= PCFX_KING_PAGE_HALFWORDS) {
             base = PCFX_KING_PAGE_HALFWORDS - 1U;
         }
-        if ((select & 1U) != 0U) {
+        if (bg0_sub_base) {
+            if ((select & 1U) != 0U) {
+                observation->king_bg_sub_cg = base;
+                observation->king_bg_sub_cg_seen = true;
+            } else {
+                observation->king_bg_sub_bat = base;
+                observation->king_bg_sub_bat_seen = true;
+            }
+        } else if ((select & 1U) != 0U) {
             observation->king_bg_cg[index] = base;
             observation->king_bg_cg_seen[index] = true;
         } else {

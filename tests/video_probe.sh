@@ -75,7 +75,7 @@ rom_jr_self
 new_image "$vdcb"
 
 # KING window helper: retain BAT and CG bases for one BG and write two
-# distinct halfwords at the base (KG units of 1024 halfwords).
+# distinct halfwords at the base (base units of 1024 halfwords, 2 KiB).
 king_bg() {
     bat=$1
     cg=$2

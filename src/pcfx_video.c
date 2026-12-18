@@ -470,7 +470,8 @@ void pcfx_video_observe_vce_mode(struct pcfx_machine *machine, uint32_t word)
 /* Counts the non-zero halfwords in one bounded KING window, and how many
  * differ from the first one seen. Bounds are the page's; no allocation. The
  * base is a halfword index into the page the retained page setting selects,
- * the same page the renderer draws from. */
+ * the same page the renderer draws from. It is always a main BG base; the BG0
+ * sub bases gate the endless-scroll path but are never scanned here. */
 static void scan_king_window(const struct pcfx_machine *machine,
                              uint32_t base,
                              uint32_t *nonzero,

@@ -164,12 +164,19 @@ struct pcfx_video_observation {
     bool rainbow_counts_valid;
     bool king_bg_bat_seen[4];
     bool king_bg_cg_seen[4];
-    /* Each base is a halfword index into the KING page the retained page
+    /* Each main base is a halfword index into the KING page the retained page
      * setting selects (page 1 when bit 0x10 is set), derived from the eight-bit
-     * register in KiB units: register * 1024 halfwords, as the reference and
-     * the renderer address it. */
+     * register at 1024 halfwords (2 KiB) per register unit, as the reference
+     * and the renderer address it. The BG0 sub bases (registers 0x22 and 0x23)
+     * are retained separately: the renderer draws from the main bases above
+     * and consults the sub bases only for the endless-scroll equality gate, so
+     * a sub write must never redirect the scanned main window. */
     uint32_t king_bg_bat[4];
     uint32_t king_bg_cg[4];
+    bool king_bg_sub_bat_seen;
+    bool king_bg_sub_cg_seen;
+    uint32_t king_bg_sub_bat;
+    uint32_t king_bg_sub_cg;
     uint32_t king_writes_since_sample;
 };
 

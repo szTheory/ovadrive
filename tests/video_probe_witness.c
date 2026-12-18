@@ -139,7 +139,7 @@ static bool build_bg(uint8_t *rom, unsigned index, uint16_t second)
         index < 3U ? (uint16_t)(0x20U + index * 4U) : UINT16_C(0x2a);
     uint16_t cg = (uint16_t)(bat + 1U);
     uint16_t enable = (uint16_t)(0x0400U << index);
-    /* Bases are retained in KiB units: index 1024 halfwords is one unit. */
+    /* Bases are retained at 1024 halfwords (2 KiB) per register unit. */
     uint16_t base = index == 3U ? UINT16_C(1) : UINT16_C(0);
     uint16_t address = (uint16_t)(base * 1024U);
 
@@ -156,6 +156,39 @@ static bool build_bg(uint8_t *rom, unsigned index, uint16_t second)
            emit_write(rom, &at, KING_DATA, base) &&
            emit_write(rom, &at, VCE_SELECT, 0x0000U) &&
            emit_write(rom, &at, VCE_DATA, enable) &&
+           emit_jr_self(rom, at);
+}
+
+/* Two distinct halfwords in the base-0 window and two identical halfwords in
+ * the base-1 window. The main BG0 bases (0x20/0x21) are written first, then the
+ * sub bases (0x22/0x23) point at base 1. The renderer draws the main window, so
+ * the observed counts must stay the base-0 window's. */
+static bool build_bg_main_then_sub(uint8_t *rom)
+{
+    uint32_t at = WITNESS_PC;
+    return emit_reset_jump(rom) &&
+           emit_write(rom, &at, KING_SELECT, 0x000dU) &&
+           emit_write(rom, &at, KING_DATA, 0x0000U) &&
+           emit_write(rom, &at, KING_DATA_HIGH, 0x0004U) &&
+           emit_write(rom, &at, KING_SELECT, 0x000eU) &&
+           emit_write(rom, &at, KING_DATA, UINT16_C(0x1111)) &&
+           emit_write(rom, &at, KING_DATA, UINT16_C(0x2222)) &&
+           emit_write(rom, &at, KING_SELECT, 0x000dU) &&
+           emit_write(rom, &at, KING_DATA, UINT16_C(0x0400)) &&
+           emit_write(rom, &at, KING_DATA_HIGH, 0x0004U) &&
+           emit_write(rom, &at, KING_SELECT, 0x000eU) &&
+           emit_write(rom, &at, KING_DATA, UINT16_C(0x3333)) &&
+           emit_write(rom, &at, KING_DATA, UINT16_C(0x3333)) &&
+           emit_write(rom, &at, KING_SELECT, 0x0020U) &&
+           emit_write(rom, &at, KING_DATA, UINT16_C(0)) &&
+           emit_write(rom, &at, KING_SELECT, 0x0021U) &&
+           emit_write(rom, &at, KING_DATA, UINT16_C(0)) &&
+           emit_write(rom, &at, KING_SELECT, 0x0022U) &&
+           emit_write(rom, &at, KING_DATA, UINT16_C(1)) &&
+           emit_write(rom, &at, KING_SELECT, 0x0023U) &&
+           emit_write(rom, &at, KING_DATA, UINT16_C(1)) &&
+           emit_write(rom, &at, VCE_SELECT, 0x0000U) &&
+           emit_write(rom, &at, VCE_DATA, UINT16_C(0x0400)) &&
            emit_jr_self(rom, at);
 }
 
@@ -540,6 +573,38 @@ static void test_bg_window_and_enable(void)
     free(rom);
 }
 
+static void test_bg0_sub_base_keeps_main_window(void)
+{
+    uint8_t *rom = new_rom();
+    struct pcfx_machine *machine = new_machine();
+    struct pcfx_video_observation *observed =
+        machine == NULL ? NULL : &machine->video_observation;
+    bool passed = rom != NULL && machine != NULL &&
+                  build_bg_main_then_sub(rom) &&
+                  pcfx_machine_reset(machine, rom, PCFX_ROM_SIZE);
+    if (passed) {
+        observed->enabled = true;
+        (void)run_frame(machine, FRAME_BUDGET);
+        /* Only the main base-0 window counts: 2/1. The sub bases are retained
+         * at 1024 but must not redirect the scan. */
+        passed = observed->bg_enabled[0] &&
+                 observed->king_bg_bat_seen[0] &&
+                 observed->king_bg_cg_seen[0] &&
+                 observed->king_bg_bat[0] == 0U &&
+                 observed->king_bg_cg[0] == 0U &&
+                 observed->king_bg_sub_bat_seen &&
+                 observed->king_bg_sub_cg_seen &&
+                 observed->king_bg_sub_bat == UINT32_C(1024) &&
+                 observed->king_bg_sub_cg == UINT32_C(1024) &&
+                 observed->bg_nonzero[0] == 2U &&
+                 observed->bg_distinct[0] == 1U;
+    }
+    report_test("a BG0 sub-base write leaves the observed main window intact",
+                passed, NULL);
+    free(machine);
+    free(rom);
+}
+
 static void test_bg3_window_and_second_reset(void)
 {
     uint8_t *rom = new_rom();
@@ -733,6 +798,7 @@ int main(int argc, char **argv)
     test_vdc_b_and_second_reset();
     test_vce_composition_and_uniform_content();
     test_bg_window_and_enable();
+    test_bg0_sub_base_keeps_main_window();
     test_bg3_window_and_second_reset();
     test_rainbow_booleans_and_counts();
     test_rainbow_requires_both_enables();
