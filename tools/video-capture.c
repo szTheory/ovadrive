@@ -71,7 +71,12 @@ enum output_format {
  * the first VCE layer enable and is honestly black. --run-vce latches on the
  * first non-zero layer field of the retained picture mode and then captures the
  * first completed frame whose composition used a control with a layer bit, so
- * the backdrop the guest enabled is what is written. A frame that completes
+ * the backdrop the guest enabled is what is written. --run-vce-masked uses the
+ * same VCE layer latch and additionally sets the host-only
+ * video_frame.bg0_masked field after the cold reset, so the compositor
+ * declines the KING BG0 layer and the composed frame is the uniform entry-0
+ * backdrop; the attempt and runtime bounds and the two-line record shape are
+ * unchanged. A frame that completes
  * after the guest has cleared the layer bits is not written: the wait carries
  * on for the next layer-enabled frame, bounded by the same attempt and runtime
  * ceilings, and ends budget-exhausted with no file if none completes. The
@@ -82,6 +87,7 @@ struct run_spec {
     const char *output;
     enum output_format format;
     bool wait_for_vce;
+    bool mask_bg0;
 };
 
 static uint32_t rotate_right(uint32_t word, unsigned count)
@@ -644,6 +650,9 @@ static int run_capture(struct pcfx_machine *machine, const uint8_t *bytes,
     }
     /* A cold reset leaves the seam disabled; the host enables it again. */
     machine->video_frame.enabled = true;
+    if (spec->mask_bg0) {
+        machine->video_frame.bg0_masked = true;
+    }
     while (attempts < spec->attempts) {
         struct timespec now;
         int64_t elapsed_ns;
@@ -728,7 +737,8 @@ int main(int argc, char **argv)
     bool qualify = argc == 3 && strcmp(argv[1], "--qualify") == 0;
     bool run = argc == 6 &&
                (strcmp(argv[1], "--run") == 0 ||
-                strcmp(argv[1], "--run-vce") == 0) &&
+                strcmp(argv[1], "--run-vce") == 0 ||
+                strcmp(argv[1], "--run-vce-masked") == 0) &&
                parse_run(argv + 3, &spec);
     uint8_t *bytes;
     const char *refusal;
@@ -740,7 +750,8 @@ int main(int argc, char **argv)
     }
     if (run) {
         spec.output = argv[5];
-        spec.wait_for_vce = strcmp(argv[1], "--run-vce") == 0;
+        spec.mask_bg0 = strcmp(argv[1], "--run-vce-masked") == 0;
+        spec.wait_for_vce = spec.mask_bg0 || strcmp(argv[1], "--run-vce") == 0;
         /* The extension and the containment refusal come before admission. */
         if (!parse_extension(spec.output, &spec.format)) {
             puts("outcome=host-error reason=usage");

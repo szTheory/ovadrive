@@ -580,6 +580,12 @@ check 5 'outcome=host-error reason=usage' "$loop_tool" --run "$loop_image" 4 500
 check 5 'outcome=host-error reason=usage' "$loop_tool" --run "$loop_image" 4 5000 .local/x.png
 check 5 'outcome=host-error reason=usage' "$loop_tool" --run-vce "$loop_image" 4 5000
 check 5 'outcome=host-error reason=usage' "$loop_tool" --run-vce "$loop_image" 200000001 5000 .local/x.ppm
+check 5 'outcome=host-error reason=usage' "$bg0_tool" \
+    --run-vce-masked "$bg0_image" 4 5000
+[ ! -e "$root/.local/bg0-masked.ppm" ] || {
+    printf '%s\n' 'The masked-mode usage refusal created its output file.' >&2
+    exit 1
+}
 
 # Containment: accepted only at or under <cwd>/.local. Every other path is a
 # path refusal with no file, before the image is read.
@@ -718,6 +724,24 @@ check_in "$root" 0 "$captured_bg0_off" "$bg0_off_tool" \
 [ "$(wc -c <"$root/.local/bg0-off.ppm" | tr -d ' ')" -eq 737295 ] &&
     cmp -s "$root/.local/bg0-off.ppm" "$expected_ppm" || {
     printf '%s\n' 'The BG0-cleared PPM did not match the expected file.' >&2
+    exit 1
+}
+
+# The BG0 mask is host-only and changes no guest state, so the same canonical
+# eligible image under --run-vce-masked composes the uniform entry-0 backdrop:
+# all-zero, byte-identical to the independently built all-zero PPM and required
+# to differ from the tile. A masked capture that still showed the tile fails.
+captured_bg0_masked='frame=captured counter=1 width=512 height=480 pixels=245760 nonblack=0
+outcome=captured format=ppm bytes=737295 attempts=119776'
+check_in "$root" 0 "$captured_bg0_masked" "$bg0_tool" \
+    --run-vce-masked "$bg0_image" 200000 5000 .local/bg0-masked.ppm
+[ "$(wc -c <"$root/.local/bg0-masked.ppm" | tr -d ' ')" -eq 737295 ] &&
+    cmp -s "$root/.local/bg0-masked.ppm" "$expected_ppm" || {
+    printf '%s\n' 'The BG0-masked PPM was not the all-zero backdrop.' >&2
+    exit 1
+}
+! cmp -s "$root/.local/bg0-masked.ppm" "$expected_vce_ppm" || {
+    printf '%s\n' 'The BG0-masked PPM did not differ from the tile.' >&2
     exit 1
 }
 
