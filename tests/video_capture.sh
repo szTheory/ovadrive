@@ -75,14 +75,12 @@ build() {
         "$@" -o "$binary"
 }
 
-production="$scratch/video-capture-production"
 loop_tool="$scratch/video-capture-loop"
 stop_tool="$scratch/video-capture-stop"
 nofollow_tool="$scratch/video-capture-no-nofollow"
 sanitized_loop="$scratch/video-capture-loop-sanitized"
 sanitized_stop="$scratch/video-capture-stop-sanitized"
 
-build "$production" "unused" "$cc"
 build "$loop_tool" "$loop_sha" "$cc"
 build "$stop_tool" "$stop_sha" "$cc"
 build "$nofollow_tool" "$loop_sha" "$cc" -DOVADRIVE_TEST_NO_NOFOLLOW

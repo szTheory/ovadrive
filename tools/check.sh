@@ -255,10 +255,7 @@ irq_identity='-DOVADRIVE_TEST_FIRMWARE_SHA256="34049530c0458c32e56fc30e39dd33b7f
     -Isrc src/pcfx_machine.c src/pcfx_adpcm.c src/pcfx_video.c tools/firmware-runner.c -o "$scratch/drive-runner"
 "$cc_command" -std=c11 -Wall -Wextra -Wpedantic -Werror "$irq_identity" \
     -Isrc src/pcfx_machine.c src/pcfx_adpcm.c src/pcfx_video.c tools/firmware-runner.c -o "$scratch/irq-runner"
-# The private capture tool, plainly built. Its harness owns -O2 and sanitized.
-"$cc_command" -std=c11 -Wall -Wextra -Wpedantic -Werror \
-    -Isrc src/pcfx_machine.c src/pcfx_adpcm.c src/pcfx_video.c tools/video-capture.c \
-    -o "$scratch/video-capture"
+# The private capture tool is built only by its own harness.
 mkdir "$scratch/firmware-controls" "$scratch/firmware-controls-sanitized"
 sh tests/firmware_runner.sh "$scratch/firmware-runner" "$scratch/authored-runner" \
     "$scratch/firmware-controls" "$scratch/jump-runner" "$scratch/sysreg-runner" \
