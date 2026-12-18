@@ -627,7 +627,7 @@ static void test_palette_offsets_keep_full_and_masked_bits(void)
 static void test_discarded_writes_kept_and_unkept(void)
 {
     static const struct authored_write unkept[] = {
-        {UINT32_C(0x0300), UINT16_C(0x0008)}, /* priority: still discarded */
+        {UINT32_C(0x0300), UINT16_C(0x000a)}, /* chroma key: still discarded */
         {UINT32_C(0x0304), UINT16_C(0xffff)}
     };
     static const struct authored_write kept[] = {
@@ -642,7 +642,61 @@ static void test_discarded_writes_kept_and_unkept(void)
                   execute_writes(machine, kept,
                                  sizeof(kept) / sizeof(kept[0])) &&
                   machine->discarded_writes == 0U;
-    report_test("select 0x08 is still discarded while select 0x01 is kept",
+    report_test("select 0x0a is still discarded while select 0x01 is kept",
+                passed, NULL);
+    free(machine);
+}
+
+/* One authored guest program carries representative BG0 KING registers and both
+ * VCE priority registers through the ports into instance-owned state. The
+ * literal expected values are the oracle; they come from the pinned reference's
+ * masks, never from the implementation. */
+static void test_bg0_retention_path(void)
+{
+    static const struct authored_write writes[] = {
+        {UINT32_C(0x0600), UINT16_C(0x0012)}, /* KING select 0x12 */
+        {UINT32_C(0x0604), UINT16_C(0x0001)},
+        {UINT32_C(0x0600), UINT16_C(0x0013)}, /* KING select 0x13, address */
+        {UINT32_C(0x0604), UINT16_C(0x0000)},
+        {UINT32_C(0x0600), UINT16_C(0x0014)}, /* KING select 0x14, data */
+        {UINT32_C(0x0604), UINT16_C(0x0008)},
+        {UINT32_C(0x0604), UINT16_C(0x0009)},
+        {UINT32_C(0x0604), UINT16_C(0x0010)},
+        {UINT32_C(0x0600), UINT16_C(0x0016)}, /* KING select 0x16 */
+        {UINT32_C(0x0604), UINT16_C(0x0011)},
+        {UINT32_C(0x0600), UINT16_C(0x0020)}, /* KING select 0x20 */
+        {UINT32_C(0x0604), UINT16_C(0x0010)},
+        {UINT32_C(0x0600), UINT16_C(0x0021)}, /* KING select 0x21 */
+        {UINT32_C(0x0604), UINT16_C(0x0020)},
+        {UINT32_C(0x0600), UINT16_C(0x002c)}, /* KING select 0x2c */
+        {UINT32_C(0x0604), UINT16_C(0x3333)},
+        {UINT32_C(0x0600), UINT16_C(0x0030)}, /* KING select 0x30 */
+        {UINT32_C(0x0604), UINT16_C(0x1234)},
+        {UINT32_C(0x0300), UINT16_C(0x0008)}, /* VCE select 0x08 */
+        {UINT32_C(0x0304), UINT16_C(0xffff)},
+        {UINT32_C(0x0300), UINT16_C(0x0009)}, /* VCE select 0x09 */
+        {UINT32_C(0x0304), UINT16_C(0xffff)}
+    };
+    struct pcfx_machine *machine = new_machine();
+    bool passed = machine != NULL &&
+                  execute_writes(machine, writes,
+                                 sizeof(writes) / sizeof(writes[0])) &&
+                  machine->king_bg0.priority == UINT32_C(0x0001) &&
+                  machine->king_bg0.microprogram_address == UINT32_C(3) &&
+                  machine->king_bg0.microprogram[0] == UINT16_C(0x0008) &&
+                  machine->king_bg0.microprogram[1] == UINT16_C(0x0009) &&
+                  machine->king_bg0.microprogram[2] == UINT16_C(0x0010) &&
+                  machine->king_bg0.microprogram[3] == UINT16_C(0x0000) &&
+                  machine->king_bg0.scroll_mode == UINT32_C(1) &&
+                  machine->king_bg0.bat_base == UINT32_C(0x10) &&
+                  machine->king_bg0.cg_base == UINT32_C(0x20) &&
+                  machine->king_bg0.size == UINT32_C(0x3333) &&
+                  machine->king_bg0.x_scroll == UINT32_C(0x0234) &&
+                  machine->video_frame.compositor_priority[0] ==
+                      UINT16_C(0x0777) &&
+                  machine->video_frame.compositor_priority[1] ==
+                      UINT16_C(0x7777);
+    report_test("one guest program retains the BG0 and VCE priority registers",
                 passed, NULL);
     free(machine);
 }
@@ -1260,6 +1314,7 @@ int main(int argc, char **argv)
     test_palette_auto_increment_from_cold_reset();
     test_palette_offsets_keep_full_and_masked_bits();
     test_discarded_writes_kept_and_unkept();
+    test_bg0_retention_path();
     test_refused_encoder_selects_stop_the_guest();
     test_vce_decode_accessors();
     test_vce_frame_lines_accessor();

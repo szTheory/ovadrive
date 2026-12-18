@@ -173,9 +173,9 @@ struct pcfx_video_observation {
  * is disabled and no frame has been composed. A host sets enabled after a cold
  * reset; the guest cannot read the block. pixels holds the last completed
  * frame as XRGB8888, a little-endian uint32_t of 0x00RRGGBB, row-major with no
- * padding. palette, compositor_control, palette_offsets and
- * palette_write_offset are populated only by guest VCE writes to encoder
- * registers 0x00 to 0x02 and 0x04 to 0x07, so all zero is exactly the cold
+ * padding. palette, compositor_control, compositor_priority, palette_offsets
+ * and palette_write_offset are populated only by guest VCE writes to encoder
+ * registers 0x00 to 0x02 and 0x04 to 0x09, so all zero is exactly the cold
  * reset state. The machine is single-threaded: composition publishes valid and
  * counter after the pixels, so a consumer that sees them sees a complete
  * frame. sizeof(struct pcfx_machine) grows by about 984 KB (about 28 percent),
@@ -187,6 +187,7 @@ struct pcfx_video_frame {
     uint16_t width;   /* Pixels per row in the last completed frame. */
     uint16_t height;  /* Rows in the last completed frame. */
     uint16_t compositor_control;
+    uint16_t compositor_priority[2]; /* VCE registers 0x08 and 0x09. */
     uint16_t palette_offsets[4];     /* VCE registers 0x04 to 0x07. */
     uint16_t palette_write_offset;   /* VCE register 0x01, nine bits. */
     bool palette_entry_zero_written; /* Entry 0 was written since reset. */
@@ -286,6 +287,29 @@ struct pcfx_vdc {
     uint8_t status;
 };
 
+/* KING BG0 state: the retained half of KING registers 0x12 to 0x16, 0x20 to
+ * 0x23, 0x2C and 0x30/0x31. Each field is masked exactly as the pinned
+ * reference masks the register: 0x12 keeps all 16 bits, 0x13 and 0x16 keep
+ * four, 0x20 to 0x23 keep eight (the reference declares them uint8, so their
+ * high half is a no-op), 0x2C keeps all 16 and 0x30/0x31 keep eleven. They are
+ * stored as uint32_t so the generic half writer can apply the mask after the
+ * shifted write. Register 0x14 is the sixteen-halfword microprogram, stored at
+ * microprogram_address and then auto-incremented. All zero is cold reset,
+ * which draws nothing. The guest cannot read any of these fields. */
+struct pcfx_king_bg0 {
+    uint32_t priority;            /* 0x12: BG draw priorities, full 16 bits. */
+    uint32_t microprogram_address; /* 0x13: 4 bits. */
+    uint32_t scroll_mode;         /* 0x16: 4 bits. */
+    uint32_t bat_base;            /* 0x20 low half: 8 bits. */
+    uint32_t cg_base;             /* 0x21 low half: 8 bits. */
+    uint32_t sub_bat_base;        /* 0x22 low half: 8 bits. */
+    uint32_t sub_cg_base;         /* 0x23 low half: 8 bits. */
+    uint32_t size;                /* 0x2C: full 16 bits. */
+    uint32_t x_scroll;            /* 0x30: 11 bits. */
+    uint32_t y_scroll;            /* 0x31: 11 bits. */
+    uint16_t microprogram[16];    /* 0x14: sixteen halfwords. */
+};
+
 /* One pad port's scan, with no controller attached. All zero after a cold
  * reset. */
 struct pcfx_pad_scan {
@@ -339,8 +363,9 @@ struct pcfx_machine {
      * (even, 18 bits), KRAM read and write address, page setting, background
      * mode (16 bits) and microprogram control (1 bit). KING memory accesses
      * use and advance the two addresses: halfword index in bits 0 to 17,
-     * signed 10-bit step in bits 18 to 27, page in bit 31. Nothing else uses
-     * these registers yet. */
+     * signed 10-bit step in bits 18 to 27, page in bit 31. The BG0 block below
+     * holds the rest of the BG0 registers the reference draws from; it is kept
+     * but not guest-readable. */
     uint32_t king_dma_address;
     uint32_t king_dma_size;
     uint32_t king_read_address;
@@ -348,6 +373,8 @@ struct pcfx_machine {
     uint32_t king_page_setting;
     uint32_t king_background_mode;
     uint32_t king_program_control;
+    /* The KING BG0 registers the reference's BG0 draw reads. */
+    struct pcfx_king_bg0 king_bg0;
     /* The KING's raster line interrupt: register 0x40 bit 1, register 0x44's
      * line and the flag a status read clears. */
     bool king_raster_enabled;

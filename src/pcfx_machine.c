@@ -254,9 +254,39 @@ static uint32_t *king_kept_register(struct pcfx_machine *machine,
     case 0x10U:
         *mask = UINT32_C(0xffff);
         return &machine->king_background_mode;
+    case 0x12U:
+        *mask = UINT32_C(0xffff);
+        return &machine->king_bg0.priority;
+    case 0x13U:
+        *mask = UINT32_C(0x0f);
+        return &machine->king_bg0.microprogram_address;
     case 0x15U:
         *mask = UINT32_C(1);
         return &machine->king_program_control;
+    case 0x16U:
+        *mask = UINT32_C(0x0f);
+        return &machine->king_bg0.scroll_mode;
+    case 0x20U:
+        *mask = UINT32_C(0xff);
+        return &machine->king_bg0.bat_base;
+    case 0x21U:
+        *mask = UINT32_C(0xff);
+        return &machine->king_bg0.cg_base;
+    case 0x22U:
+        *mask = UINT32_C(0xff);
+        return &machine->king_bg0.sub_bat_base;
+    case 0x23U:
+        *mask = UINT32_C(0xff);
+        return &machine->king_bg0.sub_cg_base;
+    case 0x2cU:
+        *mask = UINT32_C(0xffff);
+        return &machine->king_bg0.size;
+    case 0x30U:
+        *mask = UINT32_C(0x7ff);
+        return &machine->king_bg0.x_scroll;
+    case 0x31U:
+        *mask = UINT32_C(0x7ff);
+        return &machine->king_bg0.y_scroll;
     default:
         return NULL;
     }
@@ -1252,6 +1282,19 @@ static bool write_builtin_port(struct pcfx_machine *machine,
                 (uint16_t)value;
             machine->king_write_address =
                 next_king_address(machine->king_write_address);
+            return true;
+        }
+        if (machine->king_select == 0x14U) { /* microprogram data */
+            /* The reference stores the low half at the current address and
+             * then advances it, wrapping after sixteen entries; a high-half
+             * write does nothing. The address is masked at every use. */
+            if (address == PCFX_PORT_KING_DATA) {
+                uint32_t entry = machine->king_bg0.microprogram_address &
+                                 UINT32_C(0x0f);
+                machine->king_bg0.microprogram[entry] = (uint16_t)value;
+                machine->king_bg0.microprogram_address =
+                    (entry + 1U) & UINT32_C(0x0f);
+            }
             return true;
         }
         if (machine->king_select == 0x40U || machine->king_select == 0x44U) {

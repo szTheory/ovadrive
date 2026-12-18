@@ -14,15 +14,16 @@ void pcfx_video_advance(struct pcfx_machine *machine, uint64_t clock);
 bool pcfx_video_write_vdc(struct pcfx_machine *machine,
                           unsigned chip,
                           uint32_t value);
-/* Encoder register data. Registers 0x00 to 0x02 and 0x04 to 0x07 are retained
+/* Encoder register data. Registers 0x00 to 0x02 and 0x04 to 0x09 are retained
  * unconditionally, whatever the frame seam's enabled flag: register 0 is the
  * full 16-bit picture mode, 0x01 the nine-bit palette write offset, 0x02 a
  * palette entry stored at that offset with the hardware auto-increment, 0x04 to
- * 0x06 the first three palette offsets and 0x07 the fourth, kept to eight bits.
- * Registers 0x08 to 0x15 are accepted and counted as discarded. 0x03 and any
- * number greater than 0x15 are refused. Only the picture mode changes anything
- * the guest can observe, from the next line on. VDC color depth stays in the
- * VDC control register the machine already retains. */
+ * 0x06 the first three palette offsets and 0x07 the fourth, kept to eight bits,
+ * 0x08 the first layer-priority word kept to 0x0777 and 0x09 the second kept to
+ * 0x7777. Registers 0x0A to 0x15 are accepted and counted as discarded. 0x03
+ * and any number greater than 0x15 are refused. Only the picture mode changes
+ * anything the guest can observe, from the next line on. VDC color depth stays
+ * in the VDC control register the machine already retains. */
 bool pcfx_video_write_encoder(struct pcfx_machine *machine, uint32_t value);
 
 /* Decodes one retained VCE picture-mode word. Each of these reads only its

@@ -34,6 +34,11 @@
 #define PCFX_VCE_VDC_SPR_ENABLE UINT32_C(0x00000200)
 #define PCFX_VCE_BG0_ENABLE UINT32_C(0x00000400)
 #define PCFX_VCE_RAINBOW_ENABLE UINT32_C(0x00004000)
+/* Encoder layer-priority registers, masked as the pinned reference masks them:
+ * 0x08 keeps bits 0, 1, 2, 4, 5, 6, 7, 8, 9 and 10 (0x0777) and 0x09 keeps
+ * every fourth bit (0x7777). */
+#define PCFX_VCE_PRIORITY0_MASK UINT32_C(0x00000777)
+#define PCFX_VCE_PRIORITY1_MASK UINT32_C(0x00007777)
 /* Halfwords scanned at each retained KING BG BAT/CG base: derived evidence of
  * layer content, not pixel fidelity. */
 #define PCFX_OBSERVE_BG_WINDOW UINT32_C(1024)
@@ -763,6 +768,14 @@ bool pcfx_video_write_encoder(struct pcfx_machine *machine,
     case 0x07U:
         machine->video_frame.palette_offsets[3] =
             (uint16_t)(value & PCFX_VCE_PALETTE_OFFSET3_MASK);
+        return true;
+    case 0x08U:
+        machine->video_frame.compositor_priority[0] =
+            (uint16_t)(value & PCFX_VCE_PRIORITY0_MASK);
+        return true;
+    case 0x09U:
+        machine->video_frame.compositor_priority[1] =
+            (uint16_t)(value & PCFX_VCE_PRIORITY1_MASK);
         return true;
     default:
         break;
