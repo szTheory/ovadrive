@@ -15,7 +15,19 @@ scratch=$3
 # and liveness blocks that bypass the shared check helper, so the gate's pass
 # set changes if a case is dropped.
 cases=0
-sources='src/pcfx_machine.c src/pcfx_adpcm.c src/pcfx_video.c tools/video-capture.c'
+# The three core sources are compiled once per flavour and reused by every
+# fixture build below; only the tool source carries the per-fixture digest.
+o2_objects="$scratch/objects-o2"
+san_objects="$scratch/objects-san"
+mkdir -p "$o2_objects" "$san_objects"
+for source in pcfx_machine pcfx_adpcm pcfx_video; do
+    $cc -std=c11 -O2 -Wall -Wextra -Wpedantic -Werror -Isrc \
+        -c "src/$source.c" -o "$o2_objects/$source.o"
+    $clang -std=c11 -Wall -Wextra -Wpedantic -Werror \
+        -fsanitize=address,undefined -fno-sanitize-recover=all \
+        -fno-omit-frame-pointer -Isrc -c "src/$source.c" \
+        -o "$san_objects/$source.o"
+done
 loop_image="$scratch/looping image"
 vce_image="$scratch/vce image"
 toggle_image="$scratch/vce toggle image"
@@ -450,8 +462,14 @@ build() {
     digest_value=$2
     compiler=$3
     shift 3
+    if [ "$compiler" = "$clang" ]; then
+        objects=$san_objects
+    else
+        objects=$o2_objects
+    fi
     $compiler -std=c11 -O2 -Wall -Wextra -Wpedantic -Werror -Isrc \
-        $sources -DOVADRIVE_TEST_FIRMWARE_SHA256="\"$digest_value\"" \
+        "$objects/pcfx_machine.o" "$objects/pcfx_adpcm.o" "$objects/pcfx_video.o" \
+        tools/video-capture.c -DOVADRIVE_TEST_FIRMWARE_SHA256="\"$digest_value\"" \
         "$@" -o "$binary"
 }
 
@@ -492,23 +510,23 @@ build "$nofollow_tool" "$loop_sha" "$cc" -DOVADRIVE_TEST_NO_NOFOLLOW
 build "$escape_tool" "$loop_sha" "$cc" -DOVADRIVE_TEST_DESCRIPTOR_ESCAPE
 build "$fail_tool" "$loop_sha" "$cc" -DOVADRIVE_TEST_DESCRIPTOR_PATH_FAIL
 build "$sanitized_loop" "$loop_sha" "$clang" \
-    -fsanitize=address,undefined -fno-sanitize-recover=all
+    -fsanitize=address,undefined -fno-sanitize-recover=all -fno-omit-frame-pointer
 build "$sanitized_vce" "$vce_sha" "$clang" \
-    -fsanitize=address,undefined -fno-sanitize-recover=all
+    -fsanitize=address,undefined -fno-sanitize-recover=all -fno-omit-frame-pointer
 build "$sanitized_bg0" "$bg0_sha" "$clang" \
-    -fsanitize=address,undefined -fno-sanitize-recover=all
+    -fsanitize=address,undefined -fno-sanitize-recover=all -fno-omit-frame-pointer
 build "$sanitized_bg0_off" "$bg0_off_sha" "$clang" \
-    -fsanitize=address,undefined -fno-sanitize-recover=all
+    -fsanitize=address,undefined -fno-sanitize-recover=all -fno-omit-frame-pointer
 build "$sanitized_bg0_mode5" "$bg0_mode5_sha" "$clang" \
-    -fsanitize=address,undefined -fno-sanitize-recover=all
+    -fsanitize=address,undefined -fno-sanitize-recover=all -fno-omit-frame-pointer
 build "$sanitized_bg0_wrong_palette" "$bg0_wrong_palette_sha" "$clang" \
-    -fsanitize=address,undefined -fno-sanitize-recover=all
+    -fsanitize=address,undefined -fno-sanitize-recover=all -fno-omit-frame-pointer
 build "$sanitized_swapped" "$swapped_sha" "$clang" \
-    -fsanitize=address,undefined -fno-sanitize-recover=all
+    -fsanitize=address,undefined -fno-sanitize-recover=all -fno-omit-frame-pointer
 build "$sanitized_vce_disabled" "$vce_disabled_sha" "$clang" \
-    -fsanitize=address,undefined -fno-sanitize-recover=all
+    -fsanitize=address,undefined -fno-sanitize-recover=all -fno-omit-frame-pointer
 build "$sanitized_stop" "$stop_sha" "$clang" \
-    -fsanitize=address,undefined -fno-sanitize-recover=all
+    -fsanitize=address,undefined -fno-sanitize-recover=all -fno-omit-frame-pointer
 
 mkdir "$root" "$root/.local"
 
