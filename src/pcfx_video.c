@@ -742,19 +742,18 @@ bool pcfx_video_write_encoder(struct pcfx_machine *machine,
     switch (select) {
     case 0x01U:
         machine->video_frame.palette_write_offset =
-            (uint16_t)(value & PCFX_VCE_PALETTE_INDEX_MASK);
+            (uint16_t)(value & UINT16_C(0x01ff));
         return true;
     case 0x02U: {
         /* Mask the index before the store and the increment alike. */
         uint16_t offset = (uint16_t)(
-            machine->video_frame.palette_write_offset &
-            PCFX_VCE_PALETTE_INDEX_MASK);
+            machine->video_frame.palette_write_offset & UINT16_C(0x01ff));
         machine->video_frame.palette[offset] = (uint16_t)value;
         if (offset == 0U) {
             machine->video_frame.palette_entry_zero_written = true;
         }
         machine->video_frame.palette_write_offset =
-            (uint16_t)((offset + 1U) & PCFX_VCE_PALETTE_INDEX_MASK);
+            (uint16_t)((offset + 1U) & UINT16_C(0x01ff));
         return true;
     }
     case 0x04U: case 0x05U: case 0x06U:

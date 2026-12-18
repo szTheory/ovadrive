@@ -305,6 +305,21 @@ static bool step_n(struct pcfx_machine *machine, unsigned count)
     return true;
 }
 
+/* Resets onto an authored write program and steps past every write and into the
+ * trailing loop. False if the guest stopped first. */
+static bool execute_writes(struct pcfx_machine *machine,
+                           const struct authored_write *writes,
+                           size_t count)
+{
+    uint8_t *rom = new_rom();
+    bool passed = rom != NULL && build_writes(rom, writes, count) &&
+                  pcfx_machine_reset(machine, rom, PCFX_ROM_SIZE) &&
+                  step_n(machine, (unsigned)(count * 2U + 16U));
+
+    free(rom);
+    return passed;
+}
+
 /* Every guest-visible byte except the contiguous derived span from the
  * observation block through the end of the frame block. */
 static bool guest_state_matches(const struct pcfx_machine *a,
@@ -486,6 +501,236 @@ static void test_palette_and_compositor_stay_zero(void)
     }
     report_test("composition writes no palette or compositor content", passed,
                 NULL);
+    free(machine);
+    free(rom);
+}
+
+static void test_encoder_picture_mode_retains_all_bits(void)
+{
+    static const struct authored_write writes[] = {
+        {UINT32_C(0x0300), UINT16_C(0x0000)}, /* VCE select picture mode */
+        {UINT32_C(0x0304), UINT16_C(0xffff)}
+    };
+    struct pcfx_machine *machine = new_machine();
+    bool passed = machine != NULL &&
+                  execute_writes(machine, writes,
+                                 sizeof(writes) / sizeof(writes[0]));
+    passed = passed &&
+             machine->video_frame.compositor_control == UINT16_C(0xffff) &&
+             machine->video_raster.mode == (uint8_t)UINT16_C(0x0003) &&
+             machine->video_fast_dots;
+    report_test("a select-0 write keeps all 16 bits and still derives the raster",
+                passed, NULL);
+    free(machine);
+}
+
+static void test_palette_offset_masks_to_nine_bits(void)
+{
+    static const struct authored_write writes[] = {
+        {UINT32_C(0x0300), UINT16_C(0x0001)}, /* VCE select palette offset */
+        {UINT32_C(0x0304), UINT16_C(0xffff)}
+    };
+    struct pcfx_machine *machine = new_machine();
+    bool passed = machine != NULL &&
+                  execute_writes(machine, writes,
+                                 sizeof(writes) / sizeof(writes[0])) &&
+                  machine->video_frame.palette_write_offset ==
+                      UINT16_C(0x01ff);
+    report_test("a select-1 write masks the palette offset to nine bits",
+                passed, NULL);
+    free(machine);
+}
+
+static void test_palette_write_wraps_from_511_to_zero(void)
+{
+    static const struct authored_write writes[] = {
+        {UINT32_C(0x0300), UINT16_C(0x0001)},
+        {UINT32_C(0x0304), UINT16_C(0xffff)}, /* offset 511 */
+        {UINT32_C(0x0300), UINT16_C(0x0002)},
+        {UINT32_C(0x0304), UINT16_C(0x1234)}, /* palette[511] */
+        {UINT32_C(0x0304), UINT16_C(0x5678)}  /* wraps to palette[0] */
+    };
+    struct pcfx_machine *machine = new_machine();
+    bool passed = machine != NULL &&
+                  execute_writes(machine, writes,
+                                 sizeof(writes) / sizeof(writes[0])) &&
+                  machine->video_frame.palette[511] == UINT16_C(0x1234) &&
+                  machine->video_frame.palette[0] == UINT16_C(0x5678) &&
+                  machine->video_frame.palette_write_offset == UINT16_C(0x0001) &&
+                  machine->video_frame.palette_entry_zero_written;
+    report_test("a write at 511 wraps to entry 0 with no out-of-bounds index",
+                passed, NULL);
+    free(machine);
+}
+
+static void test_palette_auto_increment_from_cold_reset(void)
+{
+    static const struct authored_write writes[] = {
+        {UINT32_C(0x0300), UINT16_C(0x0002)}, /* VCE select palette data */
+        {UINT32_C(0x0304), UINT16_C(0x0000)}, /* palette[0] */
+        {UINT32_C(0x0304), UINT16_C(0x1234)}  /* palette[1] */
+    };
+    struct pcfx_machine *machine = new_machine();
+    bool passed = machine != NULL &&
+                  execute_writes(machine, writes,
+                                 sizeof(writes) / sizeof(writes[0])) &&
+                  machine->video_frame.palette[0] == UINT16_C(0x0000) &&
+                  machine->video_frame.palette[1] == UINT16_C(0x1234) &&
+                  machine->video_frame.palette_write_offset == UINT16_C(0x0002) &&
+                  machine->video_frame.palette_entry_zero_written;
+    report_test("select-2 writes land at consecutive entries from offset 0",
+                passed, NULL);
+    free(machine);
+}
+
+static void test_palette_offsets_keep_full_and_masked_bits(void)
+{
+    static const struct authored_write writes[] = {
+        {UINT32_C(0x0300), UINT16_C(0x0004)},
+        {UINT32_C(0x0304), UINT16_C(0xffff)},
+        {UINT32_C(0x0300), UINT16_C(0x0005)},
+        {UINT32_C(0x0304), UINT16_C(0xbeef)},
+        {UINT32_C(0x0300), UINT16_C(0x0006)},
+        {UINT32_C(0x0304), UINT16_C(0x1234)},
+        {UINT32_C(0x0300), UINT16_C(0x0007)},
+        {UINT32_C(0x0304), UINT16_C(0xffff)}
+    };
+    struct pcfx_machine *machine = new_machine();
+    bool passed = machine != NULL &&
+                  execute_writes(machine, writes,
+                                 sizeof(writes) / sizeof(writes[0])) &&
+                  machine->video_frame.palette_offsets[0] ==
+                      UINT16_C(0xffff) &&
+                  machine->video_frame.palette_offsets[1] ==
+                      UINT16_C(0xbeef) &&
+                  machine->video_frame.palette_offsets[2] ==
+                      UINT16_C(0x1234) &&
+                  machine->video_frame.palette_offsets[3] ==
+                      UINT16_C(0x00ff);
+    report_test("offsets 0x04-0x06 keep 16 bits and 0x07 keeps eight",
+                passed, NULL);
+    free(machine);
+}
+
+static void test_discarded_writes_kept_and_unkept(void)
+{
+    static const struct authored_write unkept[] = {
+        {UINT32_C(0x0300), UINT16_C(0x0008)}, /* priority: still discarded */
+        {UINT32_C(0x0304), UINT16_C(0xffff)}
+    };
+    static const struct authored_write kept[] = {
+        {UINT32_C(0x0300), UINT16_C(0x0001)},
+        {UINT32_C(0x0304), UINT16_C(0xffff)}
+    };
+    struct pcfx_machine *machine = new_machine();
+    bool passed = machine != NULL &&
+                  execute_writes(machine, unkept,
+                                 sizeof(unkept) / sizeof(unkept[0])) &&
+                  machine->discarded_writes == 1U &&
+                  execute_writes(machine, kept,
+                                 sizeof(kept) / sizeof(kept[0])) &&
+                  machine->discarded_writes == 0U;
+    report_test("select 0x08 is still discarded while select 0x01 is kept",
+                passed, NULL);
+    free(machine);
+}
+
+static void test_refused_encoder_selects_stop_the_guest(void)
+{
+    static const struct authored_write refusal_03[] = {
+        {UINT32_C(0x0300), UINT16_C(0x0003)},
+        {UINT32_C(0x0304), UINT16_C(0xffff)}
+    };
+    static const struct authored_write refusal_16[] = {
+        {UINT32_C(0x0300), UINT16_C(0x0016)},
+        {UINT32_C(0x0304), UINT16_C(0xffff)}
+    };
+    struct pcfx_machine *machine = new_machine();
+    bool passed = machine != NULL &&
+                  !execute_writes(machine, refusal_03,
+                                  sizeof(refusal_03) /
+                                      sizeof(refusal_03[0])) &&
+                  machine->stopped &&
+                  machine->stop.cause == PCFX_FAULT_UNMAPPED_IO &&
+                  !execute_writes(machine, refusal_16,
+                                  sizeof(refusal_16) /
+                                      sizeof(refusal_16[0])) &&
+                  machine->stopped &&
+                  machine->stop.cause == PCFX_FAULT_UNMAPPED_IO;
+    report_test("encoder selects 0x03 and 0x16 still refuse the write",
+                passed, NULL);
+    free(machine);
+}
+
+static void test_vce_decode_accessors(void)
+{
+    bool passed = !pcfx_vce_any_layer(UINT16_C(0x0000)) &&
+                  pcfx_vce_any_layer(UINT16_C(0x0100)) &&
+                  pcfx_vce_layer_bits(UINT16_C(0xffff)) == UINT16_C(0x7f00) &&
+                  pcfx_vce_fast_dot_clock(UINT16_C(0x0008)) &&
+                  !pcfx_vce_fast_dot_clock(UINT16_C(0x0000)) &&
+                  pcfx_vce_interlaced(UINT16_C(0x0002)) &&
+                  !pcfx_vce_interlaced(UINT16_C(0x0000)) &&
+                  pcfx_vce_vdc_combine(UINT16_C(0x00c0)) == UINT16_C(0x00c0) &&
+                  pcfx_vce_vdc_combine(UINT16_C(0x0030)) == UINT16_C(0x0000);
+    report_test("the accessors decode the layer, dot-clock, interlace and combine bits",
+                passed, NULL);
+}
+
+static void test_vce_frame_lines_accessor(void)
+{
+    bool passed = pcfx_vce_frame_lines(UINT16_C(0x0001)) == UINT16_C(262) &&
+                  pcfx_vce_frame_lines(UINT16_C(0x0000)) == UINT16_C(263) &&
+                  pcfx_vce_frame_lines(UINT16_C(0xffff)) == UINT16_C(262);
+    report_test("picture mode bit 0 selects 262 lines, else 263", passed, NULL);
+}
+
+static void test_second_reset_clears_vce_state(void)
+{
+    static const struct authored_write writes[] = {
+        {UINT32_C(0x0300), UINT16_C(0x0000)},
+        {UINT32_C(0x0304), UINT16_C(0xffff)},
+        {UINT32_C(0x0300), UINT16_C(0x0001)},
+        {UINT32_C(0x0304), UINT16_C(0xffff)},
+        {UINT32_C(0x0300), UINT16_C(0x0002)},
+        {UINT32_C(0x0304), UINT16_C(0x1234)},
+        {UINT32_C(0x0304), UINT16_C(0x5678)},
+        {UINT32_C(0x0300), UINT16_C(0x0004)},
+        {UINT32_C(0x0304), UINT16_C(0xffff)},
+        {UINT32_C(0x0300), UINT16_C(0x0007)},
+        {UINT32_C(0x0304), UINT16_C(0xffff)}
+    };
+    uint8_t *rom = new_rom();
+    struct pcfx_machine *machine = new_machine();
+    bool passed = rom != NULL && machine != NULL &&
+                  build_writes(rom, writes,
+                               sizeof(writes) / sizeof(writes[0])) &&
+                  pcfx_machine_reset(machine, rom, PCFX_ROM_SIZE) &&
+                  step_n(machine,
+                         (unsigned)(sizeof(writes) / sizeof(writes[0])) * 2U +
+                             16U);
+    if (passed) {
+        bool palette_zero = true;
+        machine->video_frame.compositor_control = UINT16_C(0xffff);
+        passed = pcfx_machine_reset(machine, rom, PCFX_ROM_SIZE) &&
+                 machine->video_frame.compositor_control == UINT16_C(0x0000) &&
+                 machine->video_frame.palette_write_offset ==
+                     UINT16_C(0x0000) &&
+                 !machine->video_frame.palette_entry_zero_written;
+        for (uint32_t i = 0U; i < PCFX_VIDEO_PALETTE_ENTRIES; ++i) {
+            if (machine->video_frame.palette[i] != 0U) {
+                palette_zero = false;
+            }
+        }
+        for (uint32_t i = 0U; i < 4U; ++i) {
+            if (machine->video_frame.palette_offsets[i] != 0U) {
+                palette_zero = false;
+            }
+        }
+        passed = passed && palette_zero;
+    }
+    report_test("a second cold reset clears the control, palette and offsets",
+                passed, NULL);
     free(machine);
     free(rom);
 }
@@ -887,6 +1132,16 @@ int main(int argc, char **argv)
     test_second_wrap_advances_counter();
     test_second_reset_clears_frame();
     test_palette_and_compositor_stay_zero();
+    test_encoder_picture_mode_retains_all_bits();
+    test_palette_offset_masks_to_nine_bits();
+    test_palette_write_wraps_from_511_to_zero();
+    test_palette_auto_increment_from_cold_reset();
+    test_palette_offsets_keep_full_and_masked_bits();
+    test_discarded_writes_kept_and_unkept();
+    test_refused_encoder_selects_stop_the_guest();
+    test_vce_decode_accessors();
+    test_vce_frame_lines_accessor();
+    test_second_reset_clears_vce_state();
     test_two_run_determinism();
     test_frame_comparison_is_live();
     test_counter_liveness();
