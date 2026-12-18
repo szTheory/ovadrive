@@ -1486,6 +1486,249 @@ static void mutate_bg0_mask_off(struct pcfx_machine *machine)
     machine->video_frame.bg0_masked = false;
 }
 
+/* Builds the eligible mode-5 fixture, applies one optional mutation and
+ * composes one frame. The caller owns the machine. */
+static struct pcfx_machine *composed_bg0_16m_fixture(
+    void (*mutate)(struct pcfx_machine *machine))
+{
+    struct pcfx_machine *machine = new_machine();
+    if (machine == NULL) {
+        return NULL;
+    }
+    build_bg0_16m_fixture(machine);
+    if (mutate != NULL) {
+        mutate(machine);
+    }
+    pcfx_video_compose_frame(machine);
+    return machine;
+}
+
+/* A bounded (non-endless) mode-5 bitmap: only source lines and columns 0 to 7
+ * can draw, so the layer covers exactly the top-left 16x16 output block. */
+static void mutate_bg0_16m_scrollless(struct pcfx_machine *machine)
+{
+    machine->king_bg0.scroll_mode = UINT32_C(0);
+}
+
+/* Non-endless, with source pair 0's Y bytes 0 then 0x80 so pixel 0 is
+ * transparent and pixel 1 is opaque, sharing the 0x8080 U/V halfword. */
+static void mutate_bg0_16m_transparent(struct pcfx_machine *machine)
+{
+    machine->king_bg0.scroll_mode = UINT32_C(0);
+    machine->king_memory[0][0x8000] = UINT16_C(0x0080);
+}
+
+/* Non-endless, with source pair 0's Y bytes 0x40 then 0xC0 and an opaque
+ * 0x8080 U/V halfword, proving the high/low Y byte order and the shared U/V. */
+static void mutate_bg0_16m_pair(struct pcfx_machine *machine)
+{
+    machine->king_bg0.scroll_mode = UINT32_C(0);
+    machine->king_memory[0][0x8000] = UINT16_C(0x40C0);
+    machine->king_memory[0][0x8001] = UINT16_C(0x8080);
+}
+
+/* Mode 5 with BAT bit 3 set is out of scope and must decline. */
+static void mutate_bg0_16m_with_bat_bit(struct pcfx_machine *machine)
+{
+    machine->king_background_mode = UINT32_C(0x000d);
+}
+
+static void mutate_bg0_16m_program_control_off(struct pcfx_machine *machine)
+{
+    machine->king_program_control = UINT32_C(0);
+}
+
+static void mutate_bg0_16m_without_enable(struct pcfx_machine *machine)
+{
+    machine->video_frame.compositor_control = UINT16_C(0x0100);
+}
+
+static void mutate_bg0_16m_hidden_priority(struct pcfx_machine *machine)
+{
+    machine->video_frame.compositor_priority[1] = UINT16_C(0x000f);
+}
+
+static void mutate_bg0_16m_affine_master(struct pcfx_machine *machine)
+{
+    machine->king_bg0.priority |= UINT32_C(0x1000);
+}
+
+static void mutate_bg0_16m_size_out_of_range(struct pcfx_machine *machine)
+{
+    machine->king_bg0.size = UINT32_C(0x2233);
+}
+
+static void mutate_bg0_16m_mask_on(struct pcfx_machine *machine)
+{
+    machine->video_frame.bg0_masked = true;
+}
+
+static void mutate_bg0_16m_mask_off(struct pcfx_machine *machine)
+{
+    machine->video_frame.bg0_masked = false;
+}
+
+static void mutate_bg0_16m_endless(struct pcfx_machine *machine)
+{
+    machine->king_bg0.scroll_mode = UINT32_C(1);
+}
+
+/* The bounded mode-5 bitmap covers exactly a 16x16 output block; everything
+ * outside it is the entry-0 backdrop. */
+static void test_bg0_16m_bounded_geometry(void)
+{
+    struct pcfx_machine *machine = composed_bg0_16m_fixture(
+        mutate_bg0_16m_scrollless);
+    bool passed = machine != NULL && machine->video_frame.valid;
+    if (passed) {
+        const struct pcfx_video_frame *frame = &machine->video_frame;
+        passed = frame_pixel_at(frame, 0U, 0U) == UINT32_C(0x00808080) &&
+                 frame_pixel_at(frame, 1U, 1U) == UINT32_C(0x00808080) &&
+                 frame_pixel_at(frame, 15U, 15U) == UINT32_C(0x00808080) &&
+                 frame_pixel_at(frame, 16U, 0U) == UINT32_C(0x00007C00) &&
+                 frame_pixel_at(frame, 0U, 16U) == UINT32_C(0x00007C00);
+    }
+    report_test("a bounded mode-5 bitmap covers exactly a 16x16 output block",
+                passed, NULL);
+    free(machine);
+}
+
+/* Y 0 is transparent: source pixel 0 shows the backdrop while pixel 1, sharing
+ * the same U/V halfword, stays opaque. */
+static void test_bg0_16m_transparency(void)
+{
+    struct pcfx_machine *machine = composed_bg0_16m_fixture(
+        mutate_bg0_16m_transparent);
+    bool passed = machine != NULL && machine->video_frame.valid;
+    if (passed) {
+        const struct pcfx_video_frame *frame = &machine->video_frame;
+        passed = frame_pixel_at(frame, 0U, 0U) == UINT32_C(0x00007C00) &&
+                 frame_pixel_at(frame, 1U, 0U) == UINT32_C(0x00007C00) &&
+                 frame_pixel_at(frame, 2U, 0U) == UINT32_C(0x00808080) &&
+                 frame_pixel_at(frame, 3U, 0U) == UINT32_C(0x00808080);
+    }
+    report_test("mode-5 Y 0 is transparent and keeps the shared U/V", passed,
+                NULL);
+    free(machine);
+}
+
+/* The pair halfword packs two Y bytes: the high byte is the even pixel and the
+ * low byte the odd pixel, and both share the next halfword's U/V. */
+static void test_bg0_16m_pair_packing(void)
+{
+    struct pcfx_machine *machine = composed_bg0_16m_fixture(
+        mutate_bg0_16m_pair);
+    bool passed = machine != NULL && machine->video_frame.valid;
+    if (passed) {
+        const struct pcfx_video_frame *frame = &machine->video_frame;
+        passed = frame_pixel_at(frame, 0U, 0U) == UINT32_C(0x00404040) &&
+                 frame_pixel_at(frame, 2U, 0U) == UINT32_C(0x00C0C0C0) &&
+                 frame_pixel_at(frame, 4U, 0U) == UINT32_C(0x00808080);
+    }
+    report_test("mode-5 pair packing takes Y high/low bytes and shares U/V",
+                passed, NULL);
+    free(machine);
+}
+
+/* Mode 5 with BAT bit 3 set is the tiled variant, which this renderer does not
+ * decode; it must fall back to the backdrop. */
+static void test_bg0_16m_mode_5_with_bat_bit_3_declines(void)
+{
+    struct pcfx_machine *machine = composed_bg0_16m_fixture(
+        mutate_bg0_16m_with_bat_bit);
+    bool passed = machine != NULL && machine->video_frame.valid &&
+                  frame_pixels_equal(&machine->video_frame,
+                                     UINT32_C(0x00007C00));
+    report_test("mode 5 with BAT bit 3 set declines to the backdrop", passed,
+                NULL);
+    free(machine);
+}
+
+/* Every gate control flips one baseline field and returns the frame to the
+ * backdrop. */
+static void test_bg0_16m_gate_controls(void)
+{
+    const uint32_t backdrop = UINT32_C(0x00007C00);
+    struct {
+        const char *name;
+        void (*mutate)(struct pcfx_machine *machine);
+    } cases[] = {
+        {"a clear KING 0x15 bit 0 declines the mode-5 branch",
+         mutate_bg0_16m_program_control_off},
+        {"a clear VCE BG0 enable declines the mode-5 branch",
+         mutate_bg0_16m_without_enable},
+        {"a 0xF VCE priority nibble hides the mode-5 branch",
+         mutate_bg0_16m_hidden_priority},
+        {"a KING BG0 affine master enable declines the mode-5 branch",
+         mutate_bg0_16m_affine_master},
+        {"a BGSize nibble of 2 declines the mode-5 branch",
+         mutate_bg0_16m_size_out_of_range}
+    };
+    for (size_t i = 0U; i < sizeof(cases) / sizeof(cases[0]); ++i) {
+        struct pcfx_machine *machine = composed_bg0_16m_fixture(cases[i].mutate);
+        bool passed = machine != NULL && machine->video_frame.valid &&
+                      frame_pixels_equal(&machine->video_frame, backdrop);
+        report_test(cases[i].name, passed, NULL);
+        free(machine);
+    }
+}
+
+/* The host ablation suppresses the mode-5 branch without changing guest state,
+ * and clearing it draws the layer again. */
+static void test_bg0_16m_host_mask(void)
+{
+    struct pcfx_machine *masked = composed_bg0_16m_fixture(
+        mutate_bg0_16m_mask_on);
+    struct pcfx_machine *cleared = composed_bg0_16m_fixture(
+        mutate_bg0_16m_mask_off);
+    bool passed = masked != NULL && masked->video_frame.valid &&
+                  frame_pixels_equal(&masked->video_frame,
+                                     UINT32_C(0x00007C00)) &&
+                  cleared != NULL && cleared->video_frame.valid &&
+                  frame_pixels_equal(&cleared->video_frame,
+                                     UINT32_C(0x00808080));
+    report_test("the host bg0 mask suppresses the mode-5 branch alone", passed,
+                NULL);
+    free(cleared);
+    free(masked);
+}
+
+/* Endless mode-5 scroll repeats the bitmap so the whole frame draws. */
+static void test_bg0_16m_endless_repeats(void)
+{
+    struct pcfx_machine *machine = composed_bg0_16m_fixture(
+        mutate_bg0_16m_endless);
+    bool passed = machine != NULL && machine->video_frame.valid &&
+                  frame_pixels_equal(&machine->video_frame,
+                                     UINT32_C(0x00808080));
+    report_test("an endless mode-5 bitmap repeats across the whole frame",
+                passed, NULL);
+    free(machine);
+}
+
+/* Two cold machines with the same mode-5 fixture compose byte-identical frame
+ * state. */
+static void test_bg0_16m_determinism(void)
+{
+    struct pcfx_machine *first = new_machine();
+    struct pcfx_machine *second = new_machine();
+    bool passed = first != NULL && second != NULL;
+    if (passed) {
+        build_bg0_16m_fixture(first);
+        build_bg0_16m_fixture(second);
+        pcfx_video_compose_frame(first);
+        pcfx_video_compose_frame(second);
+        passed = first->video_frame.valid && second->video_frame.valid &&
+                 first->video_frame.counter == 1U &&
+                 second->video_frame.counter == 1U &&
+                 memcmp(&first->video_frame, &second->video_frame,
+                        sizeof(struct pcfx_video_frame)) == 0;
+    }
+    report_test("two mode-5 compositions are byte-identical", passed, NULL);
+    free(second);
+    free(first);
+}
+
 /* The 2x mapping: source line 0 is output rows 0 and 1, source column 0 is
  * output columns 0 and 1, and an 8x8 source tile is a 16x16 output block.
  * Everything outside it is the entry-0 backdrop. */
@@ -2174,6 +2417,14 @@ int main(int argc, char **argv)
     test_bg0_retention_ignores_host_flags();
     test_bg0_draws_end_to_end();
     test_bg0_16m_draws_end_to_end();
+    test_bg0_16m_bounded_geometry();
+    test_bg0_16m_transparency();
+    test_bg0_16m_pair_packing();
+    test_bg0_16m_mode_5_with_bat_bit_3_declines();
+    test_bg0_16m_gate_controls();
+    test_bg0_16m_host_mask();
+    test_bg0_16m_endless_repeats();
+    test_bg0_16m_determinism();
     test_bg0_bounded_geometry();
     test_bg0_transparency();
     test_bg0_scroll_window();
