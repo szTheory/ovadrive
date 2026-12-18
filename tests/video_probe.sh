@@ -245,7 +245,7 @@ check 5 'outcome=host-error reason=usage' "$authored" --run "$positive" 4 120001
 check 5 'outcome=host-error reason=usage' "$authored"
 
 reached='event=video-enable attempt=5 pc=0xffffff0c layer=vdc-a
-frame=non-uniform attempt=119673 pc=0xffffff28 layer=vdc-a
+frame=non-uniform-vram attempt=119673 pc=0xffffff28 layer=vdc-a
 counts=vdc-a=2/1 vdc-b=0/0 bg0=0/0 bg1=0/0 bg2=0/0 bg3=0/0 rainbow=0/0
 layers=vdc-a=1 vdc-b=0 bg0=0 bg1=0 bg2=0 bg3=0 rainbow=0
 vce=vdc-bg=0 vdc-spr=0
@@ -254,7 +254,7 @@ check 0 "$reached" "$authored" --run "$positive" 200000 5000
 check 0 "$reached" "$authored" --run "$positive" 200000 5000
 
 vdcb_reached='event=video-enable attempt=5 pc=0xffffff0c layer=vdc-b
-frame=non-uniform attempt=119673 pc=0xffffff28 layer=vdc-b
+frame=non-uniform-vram attempt=119673 pc=0xffffff28 layer=vdc-b
 counts=vdc-a=0/0 vdc-b=2/1 bg0=0/0 bg1=0/0 bg2=0/0 bg3=0/0 rainbow=0/0
 layers=vdc-a=0 vdc-b=1 bg0=0 bg1=0 bg2=0 bg3=0 rainbow=0
 vce=vdc-bg=0 vdc-spr=0
@@ -262,7 +262,7 @@ outcome=reached layer=vdc-b'
 check 0 "$vdcb_reached" "$vdcb_probe" --run "$vdcb" 200000 5000
 
 bg0_reached='event=video-enable attempt=25 pc=0xffffff5c layer=bg0
-frame=non-uniform attempt=119682 pc=0xffffff60 layer=bg0
+frame=non-uniform-vram attempt=119682 pc=0xffffff60 layer=bg0
 counts=vdc-a=0/0 vdc-b=0/0 bg0=2/1 bg1=0/0 bg2=0/0 bg3=0/0 rainbow=0/0
 layers=vdc-a=0 vdc-b=0 bg0=1 bg1=0 bg2=0 bg3=0 rainbow=0
 vce=vdc-bg=0 vdc-spr=0
@@ -270,7 +270,7 @@ outcome=reached layer=bg0'
 check 0 "$bg0_reached" "$bg0_probe" --run "$bg0" 200000 5000
 
 bg3_reached='event=video-enable attempt=25 pc=0xffffff5c layer=bg3
-frame=non-uniform attempt=119682 pc=0xffffff60 layer=bg3
+frame=non-uniform-vram attempt=119682 pc=0xffffff60 layer=bg3
 counts=vdc-a=0/0 vdc-b=0/0 bg0=0/0 bg1=0/0 bg2=0/0 bg3=2/1 rainbow=0/0
 layers=vdc-a=0 vdc-b=0 bg0=0 bg1=0 bg2=0 bg3=1 rainbow=0
 vce=vdc-bg=0 vdc-spr=0
@@ -278,7 +278,7 @@ outcome=reached layer=bg3'
 check 0 "$bg3_reached" "$bg3_probe" --run "$bg3" 200000 5000
 
 rainbow_reached='event=video-enable attempt=29 pc=0xffffff6c layer=rainbow
-frame=non-uniform attempt=119685 pc=0xffffff70 layer=rainbow
+frame=non-uniform-vram attempt=119685 pc=0xffffff70 layer=rainbow
 counts=vdc-a=0/0 vdc-b=0/0 bg0=0/0 bg1=0/0 bg2=0/0 bg3=0/0 rainbow=2/1
 layers=vdc-a=0 vdc-b=0 bg0=0 bg1=0 bg2=0 bg3=0 rainbow=1
 vce=vdc-bg=0 vdc-spr=0

@@ -338,7 +338,11 @@ static int run_probe(struct pcfx_machine *machine, const uint8_t *bytes,
             enable_reported = true;
         }
         if (observation->nonuniform_seen) {
-            printf("frame=non-uniform attempt=%" PRIu32 " pc=0x%08" PRIx32
+            /* The predicate scans all retained VRAM gated only by the display
+             * enable bits; it does not consult the active display window. The
+             * record is therefore named for what it measures: non-uniform VRAM,
+             * an upper bound on when content could have become visible. */
+            printf("frame=non-uniform-vram attempt=%" PRIu32 " pc=0x%08" PRIx32
                    " layer=%s\n",
                    observation->nonuniform_attempt,
                    observation->nonuniform_pc,
