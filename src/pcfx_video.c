@@ -977,6 +977,23 @@ bool pcfx_machine_capture_frame(const struct pcfx_machine *machine,
     return true;
 }
 
+/* A pure comparison over exactly pixel_count XRGB8888 words: no byte-length
+ * multiplication can overflow, and nothing outside the two buffers is read. */
+bool pcfx_video_frame_stable(const uint32_t *previous,
+                             const uint32_t *current,
+                             size_t pixel_count)
+{
+    if (previous == NULL || current == NULL) {
+        return false;
+    }
+    for (size_t i = 0U; i < pixel_count; ++i) {
+        if (previous[i] != current[i]) {
+            return false;
+        }
+    }
+    return true;
+}
+
 /* A video controller data write at the low port. The port carries only the
  * access width, so a byte write sets the whole register to the byte. */
 bool pcfx_video_write_vdc(struct pcfx_machine *machine,

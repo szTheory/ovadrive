@@ -2066,6 +2066,65 @@ static void test_frame_comparison_is_live(void)
     free(rom);
 }
 
+/* Three real composed frames: the pair spanning a palette change is unstable,
+ * the settled pair is stable at the known frame 3, and a one-pixel change to
+ * the settled frame flips the predicate back. The exact counters and pixel
+ * words keep an all-true predicate from passing. */
+static void test_stable_frame_predicate_settles_and_changes(void)
+{
+    uint8_t *rom = new_rom();
+    struct pcfx_machine *machine = new_machine();
+    uint32_t *a = new_pixels();
+    uint32_t *b = new_pixels();
+    uint32_t *c = new_pixels();
+    uint32_t *mutated = new_pixels();
+    struct pcfx_video_frame_view view;
+    bool settled = false;
+    bool flipped = false;
+    bool passed = rom != NULL && machine != NULL && a != NULL && b != NULL &&
+                  c != NULL && mutated != NULL && build_loop(rom) &&
+                  pcfx_machine_reset(machine, rom, PCFX_ROM_SIZE);
+    if (passed) {
+        machine->video_frame.enabled = true;
+        machine->video_frame.compositor_control = UINT16_C(0x0100);
+        passed = run_until_counter(machine, 1U, ONE_WRAP_BUDGET) != 0U &&
+                 pcfx_machine_capture_frame(machine, a,
+                                            PCFX_VIDEO_FRAME_MAX_PIXELS,
+                                            &view) &&
+                 view.counter == 1U && a[0] == UINT32_C(0x00007C00);
+        machine->video_frame.palette[0] = UINT16_C(0x8088);
+        passed = passed &&
+                 run_until_counter(machine, 2U, TWO_WRAP_BUDGET) != 0U &&
+                 pcfx_machine_capture_frame(machine, b,
+                                            PCFX_VIDEO_FRAME_MAX_PIXELS,
+                                            &view) &&
+                 view.counter == 2U && b[0] == UINT32_C(0x00808080) &&
+                 !pcfx_video_frame_stable(a, b, view.pixel_count);
+        settled = passed &&
+                  run_until_counter(machine, 3U, TWO_WRAP_BUDGET) != 0U &&
+                  pcfx_machine_capture_frame(machine, c,
+                                             PCFX_VIDEO_FRAME_MAX_PIXELS,
+                                             &view) &&
+                  view.counter == 3U && c[0] == UINT32_C(0x00808080) &&
+                  pcfx_video_frame_stable(b, c, view.pixel_count);
+        if (settled) {
+            memcpy(mutated, c, view.pixel_count * sizeof(*mutated));
+            mutated[12345] ^= UINT32_C(1);
+            flipped = !pcfx_video_frame_stable(c, mutated, view.pixel_count);
+        }
+    }
+    report_test("the stable predicate flips unstable to stable at frame 3",
+                settled, NULL);
+    report_test("a one-pixel change to the settled frame flips the predicate back",
+                flipped, NULL);
+    free(mutated);
+    free(c);
+    free(b);
+    free(a);
+    free(machine);
+    free(rom);
+}
+
 static void test_counter_liveness(void)
 {
     uint8_t *rom = new_rom();
@@ -2441,6 +2500,7 @@ int main(int argc, char **argv)
     test_video_disabled_composes_black();
     test_two_run_determinism();
     test_frame_comparison_is_live();
+    test_stable_frame_predicate_settles_and_changes();
     test_counter_liveness();
     test_enabled_seam_is_guest_invisible();
     test_disabled_seam_never_validates();

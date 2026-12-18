@@ -42,6 +42,14 @@ bool pcfx_vce_interlaced(uint16_t control);
 uint16_t pcfx_vce_frame_lines(uint16_t control);
 /* Picture mode bits 6 and 7: how the VCE combines the two video controllers. */
 uint16_t pcfx_vce_vdc_combine(uint16_t control);
+/* Whether two consecutive composed frames are pixel-for-pixel identical.
+ * Both arguments are XRGB8888 frames of pixel_count pixels, as
+ * pcfx_machine_capture_frame copies them out. Reads only the two buffers: no
+ * machine argument, no retained state, no host call, no allocation. A null
+ * pointer is not stable; pixel_count is in pixels. */
+bool pcfx_video_frame_stable(const uint32_t *previous,
+                             const uint32_t *current,
+                             size_t pixel_count);
 /* Whether the retained state passes every reference gate and every
  * CanDrawBG_Fast condition for BG0, so the next composition draws the layer.
  * Reads retained state only; changes nothing. */
