@@ -487,7 +487,7 @@ dd if=/dev/zero of="$expected_raw" bs=983040 count=1 2>/dev/null
 } >"$expected_vce_ppm"
 
 # Independently built white expected file for the wrong-palette control: the P6
-# header then 512x480x3 bytes of 0xFF (palette entry 0xFF88 converts to
+# header then 512x480x3 bytes of 0xFF (palette entry 17 with value 0xFF88 converts to
 # 0x00FFFFFF). The byte pattern is authored here, never produced by the tool.
 {
     printf 'P6\n512 480\n255\n'
