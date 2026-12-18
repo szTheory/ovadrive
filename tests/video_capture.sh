@@ -14,6 +14,7 @@ scratch=$3
 sources='src/pcfx_machine.c src/pcfx_adpcm.c src/pcfx_video.c tools/video-capture.c'
 loop_image="$scratch/looping image"
 vce_image="$scratch/vce image"
+toggle_image="$scratch/vce toggle image"
 stop_image="$scratch/guest stop image"
 wrong="$scratch/modified image"
 short="$scratch/short image"
@@ -61,6 +62,17 @@ rom_write 0x0304 0x8088
 rom_jr_self
 new_image "$vce_image"
 
+# The authored toggle fixture names the layer bits and then clears them again,
+# both before the first wrap. --run-vce must not write the frame composed
+# without a layer: it keeps waiting, exhausts the attempt budget and writes no
+# file.
+rom_write 0x0300 0x0000
+rom_write 0x0304 0x0300
+rom_write 0x0300 0x0000
+rom_write 0x0304 0x0000
+rom_jr_self
+new_image "$toggle_image"
+
 # The reserved opcode alone stops the guest before any frame.
 rom_word 0x6c00
 new_image "$stop_image"
@@ -82,6 +94,7 @@ digest() {
 
 loop_sha=$(digest "$loop_image")
 vce_sha=$(digest "$vce_image")
+toggle_sha=$(digest "$toggle_image")
 stop_sha=$(digest "$stop_image")
 
 build() {
@@ -96,6 +109,7 @@ build() {
 
 loop_tool="$scratch/video-capture-loop"
 vce_tool="$scratch/video-capture-vce"
+toggle_tool="$scratch/video-capture-toggle"
 stop_tool="$scratch/video-capture-stop"
 nofollow_tool="$scratch/video-capture-no-nofollow"
 escape_tool="$scratch/video-capture-descriptor-escape"
@@ -106,6 +120,7 @@ sanitized_stop="$scratch/video-capture-stop-sanitized"
 
 build "$loop_tool" "$loop_sha" "$cc"
 build "$vce_tool" "$vce_sha" "$cc"
+build "$toggle_tool" "$toggle_sha" "$cc"
 build "$stop_tool" "$stop_sha" "$cc"
 build "$nofollow_tool" "$loop_sha" "$cc" -DOVADRIVE_TEST_NO_NOFOLLOW
 build "$escape_tool" "$loop_sha" "$cc" -DOVADRIVE_TEST_DESCRIPTOR_ESCAPE
@@ -268,6 +283,18 @@ check_in "$root" 0 "$captured_vce" "$vce_tool" \
 [ "$(wc -c <"$root/.local/vce-wait.ppm" | tr -d ' ')" -eq 737295 ] &&
     cmp -s "$root/.local/vce-wait.ppm" "$expected_vce_ppm" || {
     printf '%s\n' 'The VCE --run-vce PPM did not match the expected file.' >&2
+    exit 1
+}
+
+# The toggle fixture clears the layer bits before the first wrap. The frame
+# that completes after the latch is therefore composed without a layer and must
+# not be written as a misleading black capture: the wait continues to the
+# attempt budget and leaves no file. The runtime ceiling is the accepted
+# maximum so the attempt budget deterministically expires first on any host.
+check_in "$root" 4 'outcome=budget-exhausted limit=attempts attempts=200000' \
+    "$toggle_tool" --run-vce "$toggle_image" 200000 120000 .local/vce-toggle.ppm
+[ ! -e "$root/.local/vce-toggle.ppm" ] || {
+    printf '%s\n' 'The toggled-off --run-vce capture created its output file.' >&2
     exit 1
 }
 

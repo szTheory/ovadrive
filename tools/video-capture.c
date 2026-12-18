@@ -70,8 +70,12 @@ enum output_format {
 /* --run captures the first completed frame, which for a stock boot predates
  * the first VCE layer enable and is honestly black. --run-vce latches on the
  * first non-zero layer field of the retained picture mode and then captures the
- * first completed frame after it, so the backdrop the guest enabled is what is
- * written. The bounds, refusal order and record shape are shared. */
+ * first completed frame whose composition used a control with a layer bit, so
+ * the backdrop the guest enabled is what is written. A frame that completes
+ * after the guest has cleared the layer bits is not written: the wait carries
+ * on for the next layer-enabled frame, bounded by the same attempt and runtime
+ * ceilings, and ends budget-exhausted with no file if none completes. The
+ * bounds, refusal order and record shape are shared. */
 struct run_spec {
     uint32_t attempts;
     uint32_t milliseconds;
@@ -655,41 +659,53 @@ static int run_capture(struct pcfx_machine *machine, const uint8_t *bytes,
             break;
         }
         ++attempts;
-        if (pcfx_machine_step(machine) != PCFX_STEP_OK) {
-            print_guest_stop(&machine->stop, attempts);
-            return EXIT_GUEST_STOP;
-        }
-        if (spec->wait_for_vce && !enabled_seen &&
-            (machine->video_frame.compositor_control & PCFX_VCE_LAYER_BITS) !=
-                0U) {
-            enabled_seen = true;
-            target = machine->video_frame.counter + 1;
-        }
-        if (spec->wait_for_vce
-                ? enabled_seen && machine->video_frame.valid &&
-                      machine->video_frame.counter >= target
-                : machine->video_frame.valid) {
-            struct pcfx_video_frame_view view;
-            uint32_t *pixels = (uint32_t *)malloc(
-                (size_t)PCFX_VIDEO_FRAME_MAX_PIXELS * sizeof(uint32_t));
-            uint32_t nonblack;
-            if (pixels == NULL) {
-                puts("outcome=host-error reason=host");
-                return EXIT_HOST_ERROR;
+        {
+            /* Composition runs at the start of a step with the control the
+             * guest had retained before this instruction executed, so remember
+             * that value: a frame completing in this step was composed with
+             * it, even if the instruction clears the layer bits. */
+            uint16_t control_before =
+                machine->video_frame.compositor_control;
+            uint64_t counter_before = machine->video_frame.counter;
+            bool composed;
+            if (pcfx_machine_step(machine) != PCFX_STEP_OK) {
+                print_guest_stop(&machine->stop, attempts);
+                return EXIT_GUEST_STOP;
             }
-            if (!pcfx_machine_capture_frame(
-                    machine, pixels, (size_t)PCFX_VIDEO_FRAME_MAX_PIXELS,
-                    &view)) {
-                free(pixels);
-                puts("outcome=host-error reason=host");
-                return EXIT_HOST_ERROR;
+            composed = machine->video_frame.counter != counter_before;
+            if (spec->wait_for_vce && !enabled_seen &&
+                (machine->video_frame.compositor_control &
+                 PCFX_VCE_LAYER_BITS) != 0U) {
+                enabled_seen = true;
+                target = machine->video_frame.counter + 1;
             }
-            nonblack = count_nonblack(pixels, view.pixel_count);
-            {
-                int status = write_capture(spec, pixels, &view, nonblack,
-                                           attempts);
-                free(pixels);
-                return status;
+            if (spec->wait_for_vce
+                    ? enabled_seen && composed &&
+                          (control_before & PCFX_VCE_LAYER_BITS) != 0U &&
+                          machine->video_frame.counter >= target
+                    : machine->video_frame.valid) {
+                struct pcfx_video_frame_view view;
+                uint32_t *pixels = (uint32_t *)malloc(
+                    (size_t)PCFX_VIDEO_FRAME_MAX_PIXELS * sizeof(uint32_t));
+                uint32_t nonblack;
+                if (pixels == NULL) {
+                    puts("outcome=host-error reason=host");
+                    return EXIT_HOST_ERROR;
+                }
+                if (!pcfx_machine_capture_frame(
+                        machine, pixels, (size_t)PCFX_VIDEO_FRAME_MAX_PIXELS,
+                        &view)) {
+                    free(pixels);
+                    puts("outcome=host-error reason=host");
+                    return EXIT_HOST_ERROR;
+                }
+                nonblack = count_nonblack(pixels, view.pixel_count);
+                {
+                    int status = write_capture(spec, pixels, &view, nonblack,
+                                               attempts);
+                    free(pixels);
+                    return status;
+                }
             }
         }
     }
