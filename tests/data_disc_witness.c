@@ -17,6 +17,7 @@
 #define RELEASED_PCM INT16_C(-8192)
 #define PRESSED_PCM INT16_C(7680)
 #define SQUARE_WAVE_TOGGLE_FRAME 256U
+#define FRAME_PIXELS (PCFX_DIAG_FRAME_WIDTH * PCFX_DIAG_FRAME_HEIGHT)
 
 static unsigned test_number;
 static unsigned failures;
@@ -55,6 +56,31 @@ static bool run_scan(struct pcfx_diagnostic *diagnostic,
 
 static bool valid_snapshot(const struct pcfx_diagnostic *diagnostic,
                            struct pcfx_diag_snapshot *snapshot);
+
+/* The diagnostic's frame span is borrowed; copy it out before the next
+ * advance invalidates it, so the comparison sees the state it belongs to. */
+static bool copy_frame(const struct pcfx_diag_snapshot *snapshot,
+                       uint32_t *frame)
+{
+    if (snapshot->xrgb8888 == NULL ||
+        snapshot->pixel_count != FRAME_PIXELS) {
+        return false;
+    }
+    memcpy(frame, snapshot->xrgb8888, FRAME_PIXELS * sizeof(frame[0]));
+    return true;
+}
+
+/* Every pixel must match: a first-pixel or first-row check is not a pin. */
+static bool frame_matches(const uint32_t *frame, uint32_t expected)
+{
+    size_t index;
+    for (index = 0U; index < FRAME_PIXELS; ++index) {
+        if (frame[index] != expected) {
+            return false;
+        }
+    }
+    return true;
+}
 
 static bool check_irq_ack_boundary(struct pcfx_diagnostic *diagnostic)
 {
@@ -230,6 +256,13 @@ static void test_authored_data_and_av(void)
     uint32_t released_pixel = 0U;
     uint32_t pressed_pixel = 0U;
     uint32_t released_again_pixel = 0U;
+    uint32_t released_frame[FRAME_PIXELS];
+    uint32_t pressed_frame[FRAME_PIXELS];
+    uint32_t released_again_frame[FRAME_PIXELS];
+    uint32_t mutated_frame[FRAME_PIXELS];
+    bool frames_copied = false;
+    bool frame_pin = false;
+    bool mutation_control = false;
     int16_t released_sample = 0;
     int16_t released_toggle_sample = 0;
     int16_t pressed_sample = 0;
@@ -298,7 +331,8 @@ static void test_authored_data_and_av(void)
                  completed.acknowledge_rises == completed.acknowledge_falls;
     }
     if (passed) {
-        passed = run_scan(diagnostic, 0U, &released);
+        passed = run_scan(diagnostic, 0U, &released) &&
+                 copy_frame(&released, released_frame);
         if (passed) {
             released_pixel = released.xrgb8888[0];
             released_sample = released.pcm_stereo[0];
@@ -307,7 +341,8 @@ static void test_authored_data_and_av(void)
                 released.pcm_stereo[2U * SQUARE_WAVE_TOGGLE_FRAME];
         }
         if (passed) {
-            passed = run_scan(diagnostic, UINT32_C(0x001f), &pressed);
+            passed = run_scan(diagnostic, UINT32_C(0x001f), &pressed) &&
+                     copy_frame(&pressed, pressed_frame);
         }
         if (passed) {
             pressed_pixel = pressed.xrgb8888[0];
@@ -317,7 +352,8 @@ static void test_authored_data_and_av(void)
                 pressed.pcm_stereo[2U * SQUARE_WAVE_TOGGLE_FRAME];
         }
         if (passed) {
-            passed = run_scan(diagnostic, 0U, &released_again);
+            passed = run_scan(diagnostic, 0U, &released_again) &&
+                     copy_frame(&released_again, released_again_frame);
         }
         if (passed) {
             released_again_pixel = released_again.xrgb8888[0];
@@ -326,6 +362,7 @@ static void test_authored_data_and_av(void)
             released_again_toggle_sample =
                 released_again.pcm_stereo[2U * SQUARE_WAVE_TOGGLE_FRAME];
         }
+        frames_copied = passed;
     }
     if (passed) {
         passed = released.pad_scans == 1U && pressed.pad_scans == 2U &&
@@ -370,6 +407,28 @@ static void test_authored_data_and_av(void)
     report_test("guest reads authored sector and drives independent pad A/V",
                 passed, passed ? NULL : snapshot_detail(diagnostic, detail,
                                                        sizeof(detail)));
+
+    if (frames_copied) {
+        frame_pin = frame_matches(released_frame, EXPECTED_PALETTE_PIXEL) &&
+                    frame_matches(pressed_frame, PRESSED_PALETTE_PIXEL) &&
+                    frame_matches(released_again_frame,
+                                  EXPECTED_PALETTE_PIXEL);
+    }
+    report_test("all 768 diagnostic pixels are pinned at three pad states",
+                frame_pin,
+                frame_pin ? NULL
+                          : "a pixel differs from the expected authored frame");
+
+    if (frame_pin) {
+        memcpy(mutated_frame, released_frame, sizeof(mutated_frame));
+        mutated_frame[FRAME_PIXELS / 2U] = MUTATED_PALETTE_PIXEL;
+        mutation_control =
+            !frame_matches(mutated_frame, EXPECTED_PALETTE_PIXEL);
+    }
+    report_test("a single mutated pixel fails the full-frame comparison",
+                mutation_control,
+                mutation_control ? NULL
+                                 : "the full-frame check passed vacuously");
 
     if (passed) {
         struct pcfx_diag_snapshot replay;
