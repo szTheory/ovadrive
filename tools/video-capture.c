@@ -36,13 +36,15 @@
 #define PATH_BUFFER 4096U
 /* O_NOFOLLOW refuses a final symlink at open. Where the platform does not
  * expose it, the tool refuses to write at all rather than run without it;
- * OVADRIVE_TEST_NO_NOFOLLOW exercises that refusal deterministically. */
+ * OVADRIVE_TEST_NO_NOFOLLOW exercises that refusal deterministically.
+ * O_TRUNC is deliberately absent: open only creates a missing file, and the
+ * existing contents are truncated later through the validated descriptor. */
 #if defined(O_NOFOLLOW) && !defined(OVADRIVE_TEST_NO_NOFOLLOW)
 #define OUTPUT_NOFOLLOW_AVAILABLE 1
-#define OUTPUT_OPEN_FLAGS (O_WRONLY | O_CREAT | O_TRUNC | O_NOFOLLOW)
+#define OUTPUT_OPEN_FLAGS (O_WRONLY | O_CREAT | O_NOFOLLOW)
 #else
 #define OUTPUT_NOFOLLOW_AVAILABLE 0
-#define OUTPUT_OPEN_FLAGS (O_WRONLY | O_CREAT | O_TRUNC)
+#define OUTPUT_OPEN_FLAGS (O_WRONLY | O_CREAT)
 #endif
 
 enum exit_status {
@@ -478,10 +480,20 @@ static int write_capture(const struct run_spec *spec, const uint32_t *pixels,
     }
     /* A parent component renamed between admission and open moves the object;
      * refuse rather than write outside the root. Do not unlink by path here,
-     * which could now name a different file. */
+     * which could now name a different file. Nothing has been truncated yet:
+     * the file was only created if it was absent, so a refusal leaves any
+     * existing contents untouched. */
     if (descriptor_path(fd, resolved) &&
         !path_under_local_root(resolved)) {
         (void)close(fd);
+        puts("outcome=host-error reason=host");
+        return EXIT_HOST_ERROR;
+    }
+    /* Only now mutate the validated object: truncate through the descriptor,
+     * never through the path. */
+    if (ftruncate(fd, 0) != 0) {
+        (void)close(fd);
+        (void)remove(spec->output);
         puts("outcome=host-error reason=host");
         return EXIT_HOST_ERROR;
     }
