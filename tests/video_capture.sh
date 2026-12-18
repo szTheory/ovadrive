@@ -78,12 +78,14 @@ build() {
 production="$scratch/video-capture-production"
 loop_tool="$scratch/video-capture-loop"
 stop_tool="$scratch/video-capture-stop"
+nofollow_tool="$scratch/video-capture-no-nofollow"
 sanitized_loop="$scratch/video-capture-loop-sanitized"
 sanitized_stop="$scratch/video-capture-stop-sanitized"
 
 build "$production" "unused" "$cc"
 build "$loop_tool" "$loop_sha" "$cc"
 build "$stop_tool" "$stop_sha" "$cc"
+build "$nofollow_tool" "$loop_sha" "$cc" -DOVADRIVE_TEST_NO_NOFOLLOW
 build "$sanitized_loop" "$loop_sha" "$clang" \
     -fsanitize=address,undefined -fno-sanitize-recover=all
 build "$sanitized_stop" "$stop_sha" "$clang" \
@@ -154,6 +156,16 @@ check_in "$root" 5 'outcome=host-error reason=path' "$loop_tool" \
 [ ! -e "$root/out.ppm" ] && [ ! -e "$scratch/outside.ppm" ] &&
     [ ! -e "$root/.local/missing/out.ppm" ] || {
     printf '%s\n' 'A refused capture created its output file.' >&2
+    exit 1
+}
+
+# Planted fallback control: where O_NOFOLLOW is unavailable, the tool refuses
+# to write rather than weaken containment, with its own host-error path and no
+# file. -DOVADRIVE_TEST_NO_NOFOLLOW makes that build deterministic.
+check_in "$root" 5 'outcome=host-error reason=no-nofollow' "$nofollow_tool" \
+    --run "$loop_image" 200000 5000 .local/no-nofollow.ppm
+[ ! -e "$root/.local/no-nofollow.ppm" ] || {
+    printf '%s\n' 'The no-O_NOFOLLOW refusal created its output file.' >&2
     exit 1
 }
 

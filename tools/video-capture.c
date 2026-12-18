@@ -4,6 +4,10 @@
  * prints a pixel word, a palette word, a hash or a path, and it writes no file
  * unless a frame was captured. */
 #define _POSIX_C_SOURCE 200809L
+#if defined(__APPLE__)
+/* Darwin hides the POSIX O_NOFOLLOW under a strict -std=c11 build. */
+#define _DARWIN_C_SOURCE 1
+#endif
 
 #include "pcfx_machine.h"
 
@@ -30,9 +34,15 @@
 #define WATCHDOG_SECONDS 130U
 /* Long enough for every accepted path; anything longer is refused. */
 #define PATH_BUFFER 4096U
-/* Not exposed by every POSIX header set; the lstat guard still refuses one. */
-#ifndef O_NOFOLLOW
-#define O_NOFOLLOW 0
+/* O_NOFOLLOW refuses a final symlink at open. Where the platform does not
+ * expose it, the tool refuses to write at all rather than run without it;
+ * OVADRIVE_TEST_NO_NOFOLLOW exercises that refusal deterministically. */
+#if defined(O_NOFOLLOW) && !defined(OVADRIVE_TEST_NO_NOFOLLOW)
+#define OUTPUT_NOFOLLOW_AVAILABLE 1
+#define OUTPUT_OPEN_FLAGS (O_WRONLY | O_CREAT | O_TRUNC | O_NOFOLLOW)
+#else
+#define OUTPUT_NOFOLLOW_AVAILABLE 0
+#define OUTPUT_OPEN_FLAGS (O_WRONLY | O_CREAT | O_TRUNC)
 #endif
 
 enum exit_status {
@@ -242,18 +252,38 @@ static bool parse_extension(const char *path, enum output_format *format)
     return false;
 }
 
+/* The one containment invariant: a resolved absolute path is <cwd>/.local or
+ * below it. Admission and the post-open descriptor check share it. */
+static bool path_under_local_root(const char *resolved)
+{
+    char cwd[PATH_BUFFER];
+    char local_root[PATH_BUFFER];
+    int length;
+
+    if (getcwd(cwd, sizeof(cwd)) == NULL) {
+        return false;
+    }
+    length = snprintf(local_root, sizeof(local_root), "%s%s.local", cwd,
+                      cwd[0] != '\0' && cwd[strlen(cwd) - 1U] == '/' ? ""
+                                                                     : "/");
+    if (length <= 0 || (size_t)length >= sizeof(local_root)) {
+        return false;
+    }
+    return strcmp(resolved, local_root) == 0 ||
+           (strncmp(resolved, local_root, (size_t)length) == 0 &&
+            resolved[length] == '/');
+}
+
 /* The output must be a plain file at or under <cwd>/.local/. The parent must
  * already exist and resolve. One inside <cwd> but outside .local, one outside
  * <cwd>, and one whose parent does not resolve are all refused. */
 static bool output_path_allowed(const char *path)
 {
     char directory[PATH_BUFFER];
-    char cwd[PATH_BUFFER];
-    char local_root[PATH_BUFFER];
     char *slash;
     char *resolved;
     struct stat info;
-    size_t root_length;
+    bool allowed;
 
     if (strlen(path) >= sizeof(directory)) {
         return false;
@@ -267,24 +297,15 @@ static bool output_path_allowed(const char *path)
     } else {
         *slash = '\0';
     }
-    if (getcwd(cwd, sizeof(cwd)) == NULL) {
-        return false;
-    }
     resolved = realpath(directory, NULL);
     if (resolved == NULL) {
         return false;
     }
-    root_length = strlen(cwd);
-    (void)snprintf(local_root, sizeof(local_root), "%s%s.local", cwd,
-                   root_length != 0U && cwd[root_length - 1U] == '/' ? ""
-                                                                     : "/");
-    if (strcmp(resolved, local_root) != 0 &&
-        !(strncmp(resolved, local_root, strlen(local_root)) == 0 &&
-          resolved[strlen(local_root)] == '/')) {
-        free(resolved);
+    allowed = path_under_local_root(resolved);
+    free(resolved);
+    if (!allowed) {
         return false;
     }
-    free(resolved);
     /* A final symlink or other non-regular file would escape containment. */
     if (lstat(path, &info) == 0) {
         if (!S_ISREG(info.st_mode)) {
@@ -294,6 +315,35 @@ static bool output_path_allowed(const char *path)
         return false;
     }
     return true;
+}
+
+/* Re-derive the object actually opened, not the path first checked. macOS
+ * names it through F_GETPATH; Linux through /proc/self/fd. Platforms with
+ * neither fall back to the admission check plus O_NOFOLLOW, the documented
+ * weaker guard against a concurrent parent-component rename. */
+static bool descriptor_path(int fd, char resolved[PATH_BUFFER])
+{
+#if defined(__APPLE__) && defined(F_GETPATH)
+    return fcntl(fd, F_GETPATH, resolved) == 0;
+#elif defined(__linux__)
+    char link[64];
+    ssize_t count;
+    int length = snprintf(link, sizeof(link), "/proc/self/fd/%d", fd);
+
+    if (length <= 0 || (size_t)length >= sizeof(link)) {
+        return false;
+    }
+    count = readlink(link, resolved, PATH_BUFFER - 1U);
+    if (count <= 0 || (size_t)count >= PATH_BUFFER - 1U) {
+        return false;
+    }
+    resolved[count] = '\0';
+    return true;
+#else
+    (void)fd;
+    (void)resolved;
+    return false;
+#endif
 }
 
 static const char *fault_name(enum pcfx_fault_cause cause)
@@ -402,19 +452,36 @@ static bool write_raw(FILE *out, const uint32_t *pixels, size_t width,
     return true;
 }
 
-/* Write after the copy-out: the file is opened only once a frame exists. */
+/* Write after the copy-out: the file is opened only once a frame exists. The
+ * descriptor is the object written, so it is re-checked after open: a regular
+ * file whose resolved path is still under <cwd>/.local. */
 static int write_capture(const struct run_spec *spec, const uint32_t *pixels,
                          const struct pcfx_video_frame_view *view,
                          uint32_t nonblack, uint32_t attempts)
 {
     char header[64];
+    char resolved[PATH_BUFFER];
+    struct stat info;
     size_t byte_count;
     bool written;
     FILE *out;
-    int fd = open(spec->output,
-                  O_WRONLY | O_CREAT | O_TRUNC | O_NOFOLLOW, 0644);
+    int fd = open(spec->output, OUTPUT_OPEN_FLAGS, 0644);
 
     if (fd < 0) {
+        puts("outcome=host-error reason=host");
+        return EXIT_HOST_ERROR;
+    }
+    if (fstat(fd, &info) != 0 || !S_ISREG(info.st_mode)) {
+        (void)close(fd);
+        puts("outcome=host-error reason=host");
+        return EXIT_HOST_ERROR;
+    }
+    /* A parent component renamed between admission and open moves the object;
+     * refuse rather than write outside the root. Do not unlink by path here,
+     * which could now name a different file. */
+    if (descriptor_path(fd, resolved) &&
+        !path_under_local_root(resolved)) {
+        (void)close(fd);
         puts("outcome=host-error reason=host");
         return EXIT_HOST_ERROR;
     }
@@ -563,6 +630,12 @@ int main(int argc, char **argv)
         /* The extension and the containment refusal come before admission. */
         if (!parse_extension(spec.output, &spec.format)) {
             puts("outcome=host-error reason=usage");
+            return EXIT_HOST_ERROR;
+        }
+        /* Without O_NOFOLLOW the final component cannot be pinned at open, so
+         * no write is attempted at all. */
+        if (!OUTPUT_NOFOLLOW_AVAILABLE) {
+            puts("outcome=host-error reason=no-nofollow");
             return EXIT_HOST_ERROR;
         }
         if (!output_path_allowed(spec.output)) {
