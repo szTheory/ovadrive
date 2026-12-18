@@ -468,7 +468,9 @@ void pcfx_video_observe_vce_mode(struct pcfx_machine *machine, uint32_t word)
 }
 
 /* Counts the non-zero halfwords in one bounded KING window, and how many
- * differ from the first one seen. Bounds are the page's; no allocation. */
+ * differ from the first one seen. Bounds are the page's; no allocation. The
+ * base is a halfword index into the page the retained page setting selects,
+ * the same page the renderer draws from. */
 static void scan_king_window(const struct pcfx_machine *machine,
                              uint32_t base,
                              uint32_t *nonzero,
@@ -476,12 +478,14 @@ static void scan_king_window(const struct pcfx_machine *machine,
                              uint16_t *first,
                              bool *have_first)
 {
+    unsigned page =
+        (machine->king_page_setting & UINT32_C(0x10)) != 0U ? 1U : 0U;
     uint32_t end = base + PCFX_OBSERVE_BG_WINDOW;
     if (end > PCFX_KING_PAGE_HALFWORDS || end < base) {
         end = PCFX_KING_PAGE_HALFWORDS;
     }
     for (uint32_t i = base; i < end; ++i) {
-        uint16_t halfword = machine->king_memory[0][i];
+        uint16_t halfword = machine->king_memory[page][i];
         if (halfword == 0U) {
             continue;
         }

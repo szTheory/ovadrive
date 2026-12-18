@@ -164,6 +164,10 @@ struct pcfx_video_observation {
     bool rainbow_counts_valid;
     bool king_bg_bat_seen[4];
     bool king_bg_cg_seen[4];
+    /* Each base is a halfword index into the KING page the retained page
+     * setting selects (page 1 when bit 0x10 is set), derived from the eight-bit
+     * register in KiB units: register * 1024 halfwords, as the reference and
+     * the renderer address it. */
     uint32_t king_bg_bat[4];
     uint32_t king_bg_cg[4];
     uint32_t king_writes_since_sample;

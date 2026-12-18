@@ -1198,7 +1198,7 @@ static void observe_king_write(struct pcfx_machine *machine,
     }
     if (bg_base && !high) {
         unsigned index = select >= 0x2aU ? 3U : (select - 0x20U) / 4U;
-        uint32_t base = (value & UINT32_C(0xff)) * UINT32_C(512);
+        uint32_t base = (value & UINT32_C(0xff)) * UINT32_C(1024);
         if (base >= PCFX_KING_PAGE_HALFWORDS) {
             base = PCFX_KING_PAGE_HALFWORDS - 1U;
         }

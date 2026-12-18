@@ -139,9 +139,9 @@ static bool build_bg(uint8_t *rom, unsigned index, uint16_t second)
         index < 3U ? (uint16_t)(0x20U + index * 4U) : UINT16_C(0x2a);
     uint16_t cg = (uint16_t)(bat + 1U);
     uint16_t enable = (uint16_t)(0x0400U << index);
-    /* Bases are retained in KiB units: index 512 halfwords is one unit. */
+    /* Bases are retained in KiB units: index 1024 halfwords is one unit. */
     uint16_t base = index == 3U ? UINT16_C(1) : UINT16_C(0);
-    uint16_t address = (uint16_t)(base * 512U);
+    uint16_t address = (uint16_t)(base * 1024U);
 
     return emit_reset_jump(rom) &&
            emit_write(rom, &at, KING_SELECT, 0x000dU) &&
@@ -173,7 +173,7 @@ static bool build_bg_bat_only(uint8_t *rom)
            emit_write(rom, &at, KING_DATA, UINT16_C(0x3333)) &&
            emit_write(rom, &at, KING_DATA, UINT16_C(0x4444)) &&
            emit_write(rom, &at, KING_SELECT, 0x000dU) &&
-           emit_write(rom, &at, KING_DATA, UINT16_C(0x0200)) &&
+           emit_write(rom, &at, KING_DATA, UINT16_C(0x0400)) &&
            emit_write(rom, &at, KING_DATA_HIGH, 0x0004U) &&
            emit_write(rom, &at, KING_SELECT, 0x000eU) &&
            emit_write(rom, &at, KING_DATA, UINT16_C(0x1111)) &&
