@@ -37,6 +37,16 @@
 /* Halfwords scanned at each retained KING BG BAT/CG base: derived evidence of
  * layer content, not pixel fidelity. */
 #define PCFX_OBSERVE_BG_WINDOW UINT32_C(1024)
+/* Fixed-point scale and per-channel coefficients for the reference-derived
+ * Y8U4V4 conversion, in units of 1/65536. Each product pair stays under 30
+ * million, so int32_t cannot overflow. */
+#define PCFX_YUV_SCALE INT32_C(65536)
+#define PCFX_YUV_R_U INT32_C(-3)
+#define PCFX_YUV_R_V INT32_C(74700)
+#define PCFX_YUV_G_U INT32_C(-25861)
+#define PCFX_YUV_G_V INT32_C(-38044)
+#define PCFX_YUV_B_U INT32_C(133169)
+#define PCFX_YUV_B_V INT32_C(-32)
 
 /* Steps the raster line by line to the clock under the current mode. Mode bit
  * 0 sets the frame length at each step; bit 1 is sampled when the line wraps,
@@ -125,6 +135,78 @@ static uint32_t master_clocks_per_video_clock(
     const struct pcfx_machine *machine)
 {
     return machine->video_fast_dots ? 3U : 4U;
+}
+
+/* One channel's offset from the reference's fixed-point chroma terms, truncated
+ * toward zero exactly as the reference's (int) cast truncates. */
+static int32_t yuv_channel_offset(int32_t cu,
+                                  int32_t cv,
+                                  int32_t u,
+                                  int32_t v)
+{
+    int32_t sum = cu * u + cv * v;
+    return sum >= 0 ? sum / PCFX_YUV_SCALE : -((-sum) / PCFX_YUV_SCALE);
+}
+
+static uint8_t clamp_channel(int32_t value)
+{
+    if (value < 0) {
+        return 0U;
+    }
+    if (value > 255) {
+        return 255U;
+    }
+    return (uint8_t)value;
+}
+
+/* Reference-derived Y8U4V4 to 0x00RRGGBB: Y is the high byte, U the high nibble
+ * and V the low nibble, each expanded to eight bits. Integer only, no floating
+ * point, deterministic. Pinned beetle-pcfx FXVCE palette conversion
+ * (king.cpp:346-355, 2045-2066, 2094-2104), reproduced by the fixed-point
+ * coefficients above. */
+static uint32_t pcfx_vce_entry_to_xrgb(uint16_t entry)
+{
+    int32_t y = (int32_t)((entry >> 8) & UINT16_C(0x00ff));
+    int32_t u = (int32_t)(entry & UINT16_C(0x00f0)) - 128;
+    int32_t v = (int32_t)((entry & UINT16_C(0x000f)) << 4) - 128;
+    uint8_t r = clamp_channel(y + yuv_channel_offset(PCFX_YUV_R_U,
+                                                     PCFX_YUV_R_V, u, v));
+    uint8_t g = clamp_channel(y + yuv_channel_offset(PCFX_YUV_G_U,
+                                                     PCFX_YUV_G_V, u, v));
+    uint8_t b = clamp_channel(y + yuv_channel_offset(PCFX_YUV_B_U,
+                                                     PCFX_YUV_B_V, u, v));
+    return ((uint32_t)r << 16) | ((uint32_t)g << 8) | (uint32_t)b;
+}
+
+bool pcfx_vce_any_layer(uint16_t control)
+{
+    return (control & PCFX_VCE_LAYER_BITS) != 0U;
+}
+
+uint16_t pcfx_vce_layer_bits(uint16_t control)
+{
+    return (uint16_t)(control & PCFX_VCE_LAYER_BITS);
+}
+
+bool pcfx_vce_fast_dot_clock(uint16_t control)
+{
+    return (control & PCFX_VCE_DOT_CLOCK_FAST) != 0U;
+}
+
+bool pcfx_vce_interlaced(uint16_t control)
+{
+    return (control & PCFX_VCE_INTERLACE) != 0U;
+}
+
+uint16_t pcfx_vce_frame_lines(uint16_t control)
+{
+    return (control & PCFX_VCE_262_LINES) != 0U ? UINT16_C(262)
+                                                : UINT16_C(263);
+}
+
+uint16_t pcfx_vce_vdc_combine(uint16_t control)
+{
+    return (uint16_t)(control & PCFX_VCE_VDC_COMBINE);
 }
 
 static void release_held_write(struct pcfx_machine *machine, unsigned chip)
@@ -522,12 +604,17 @@ void pcfx_video_compose_frame(struct pcfx_machine *machine)
     struct pcfx_video_frame *frame = &machine->video_frame;
     uint32_t width = PCFX_VIDEO_FRAME_MAX_WIDTH;
     uint32_t height = PCFX_VIDEO_FRAME_MAX_HEIGHT;
-
-    /* Nothing retained tells us a palette or a layer yet: black is the honest
-     * frame until Phase 9 retains the VCE palette and Phase 10 renders BG0.
-     * Phase 8 reads no retained state; composition is a function of the wrap
-     * alone. */
-    memset(frame->pixels, 0, sizeof(frame->pixels));
+    uint32_t count = width * height;
+    /* With any layer enabled every uncovered pixel is converted palette entry
+     * 0; with none it is 0x00000000. This reads retained state only: no port,
+     * no status, no host call, no allocation. */
+    uint32_t pixel = UINT32_C(0x00000000);
+    if (pcfx_vce_any_layer(frame->compositor_control)) {
+        pixel = pcfx_vce_entry_to_xrgb(frame->palette[0]);
+    }
+    for (uint32_t i = 0U; i < count; ++i) {
+        frame->pixels[i] = pixel;
+    }
     frame->width = (uint16_t)width;
     frame->height = (uint16_t)height;
     /* Publish last: a consumer that sees valid/counter sees complete pixels. */
@@ -642,6 +729,7 @@ bool pcfx_video_write_encoder(struct pcfx_machine *machine,
     unsigned select = machine->video_select;
     if (select == 0U) {
         pcfx_video_advance(machine, machine->clock);
+        machine->video_frame.compositor_control = (uint16_t)value;
         machine->video_raster.mode = (uint8_t)(value & UINT32_C(0x3));
         /* A running transfer keeps the video clock it started with. */
         machine->video_fast_dots = (value & UINT32_C(0x8)) != 0U;
@@ -649,6 +737,36 @@ bool pcfx_video_write_encoder(struct pcfx_machine *machine,
             pcfx_video_observe_vce_mode(machine, value);
         }
         return true;
+    }
+    /* Retention never depends on the frame seam's enabled flag. */
+    switch (select) {
+    case 0x01U:
+        machine->video_frame.palette_write_offset =
+            (uint16_t)(value & PCFX_VCE_PALETTE_INDEX_MASK);
+        return true;
+    case 0x02U: {
+        /* Mask the index before the store and the increment alike. */
+        uint16_t offset = (uint16_t)(
+            machine->video_frame.palette_write_offset &
+            PCFX_VCE_PALETTE_INDEX_MASK);
+        machine->video_frame.palette[offset] = (uint16_t)value;
+        if (offset == 0U) {
+            machine->video_frame.palette_entry_zero_written = true;
+        }
+        machine->video_frame.palette_write_offset =
+            (uint16_t)((offset + 1U) & PCFX_VCE_PALETTE_INDEX_MASK);
+        return true;
+    }
+    case 0x04U: case 0x05U: case 0x06U:
+        machine->video_frame.palette_offsets[select - 0x04U] =
+            (uint16_t)value;
+        return true;
+    case 0x07U:
+        machine->video_frame.palette_offsets[3] =
+            (uint16_t)(value & PCFX_VCE_PALETTE_OFFSET3_MASK);
+        return true;
+    default:
+        break;
     }
     if (select == 0x03U || select > 0x15U) {
         return false;

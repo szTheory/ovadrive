@@ -1,6 +1,7 @@
 /* Authored machine-frame witness: pins the frame seam's reset, composition and
  * clearing contract without the real firmware. */
 #include "pcfx_machine.h"
+#include "pcfx_video.h"
 
 #include <inttypes.h>
 #include <stddef.h>
@@ -123,6 +124,46 @@ static bool emit_write(uint8_t *rom,
     return true;
 }
 
+/* One authored port write. */
+struct authored_write {
+    uint32_t port;
+    uint16_t value;
+};
+
+/* Emits the reset jump, one write per entry, then jump-to-self. */
+static bool build_writes(uint8_t *rom,
+                         const struct authored_write *writes,
+                         size_t count)
+{
+    uint32_t at = WITNESS_PC;
+
+    if (!emit_reset_jump(rom)) {
+        return false;
+    }
+    for (size_t i = 0U; i < count; ++i) {
+        if (!emit_write(rom, &at, writes[i].port, writes[i].value)) {
+            return false;
+        }
+    }
+    return emit_jr_self(rom, at);
+}
+
+/* Sets the VCE picture mode with a layer bit, selects palette offset 0 and
+ * writes entry 0 = 0x8088 (mid grey), then loops. */
+static bool build_vce_backdrop(uint8_t *rom)
+{
+    static const struct authored_write writes[] = {
+        {UINT32_C(0x0300), UINT16_C(0x0000)}, /* VCE select picture mode */
+        {UINT32_C(0x0304), UINT16_C(0x0300)}, /* layer bits 8 and 9 */
+        {UINT32_C(0x0300), UINT16_C(0x0001)}, /* VCE select palette offset */
+        {UINT32_C(0x0304), UINT16_C(0x0000)},
+        {UINT32_C(0x0300), UINT16_C(0x0002)}, /* VCE select palette data */
+        {UINT32_C(0x0304), UINT16_C(0x8088)}
+    };
+
+    return build_writes(rom, writes, sizeof(writes) / sizeof(writes[0]));
+}
+
 /* One authored write-only program, used to prove the seam stays invisible to
  * the guest. It touches VDC control and data, VCE picture mode and KING data
  * memory, then loops. */
@@ -184,6 +225,18 @@ static bool frame_pixels_are_zero(const struct pcfx_video_frame *frame)
 {
     for (uint32_t i = 0U; i < PCFX_VIDEO_FRAME_MAX_PIXELS; ++i) {
         if (frame->pixels[i] != UINT32_C(0x00000000)) {
+            return false;
+        }
+    }
+    return true;
+}
+
+/* Every pixel equals one authored value. */
+static bool frame_pixels_equal(const struct pcfx_video_frame *frame,
+                               uint32_t value)
+{
+    for (uint32_t i = 0U; i < PCFX_VIDEO_FRAME_MAX_PIXELS; ++i) {
+        if (frame->pixels[i] != value) {
             return false;
         }
     }
@@ -342,6 +395,28 @@ static void test_first_wrap_composes_black_frame(void)
     }
     report_test("the first wrap composes one black 512x480 frame", passed,
                 NULL);
+    free(machine);
+    free(rom);
+}
+
+static void test_first_wrap_composes_backdrop(void)
+{
+    uint8_t *rom = new_rom();
+    struct pcfx_machine *machine = new_machine();
+    bool passed = rom != NULL && machine != NULL && build_vce_backdrop(rom) &&
+                  pcfx_machine_reset(machine, rom, PCFX_ROM_SIZE);
+    if (passed) {
+        machine->video_frame.enabled = true;
+        (void)run_until_valid(machine, ONE_WRAP_BUDGET);
+        passed = machine->video_frame.valid &&
+                 machine->video_frame.counter == 1U &&
+                 machine->video_frame.width == (uint16_t)512U &&
+                 machine->video_frame.height == (uint16_t)480U &&
+                 frame_pixels_equal(&machine->video_frame,
+                                    UINT32_C(0x00808080));
+    }
+    report_test("a guest VCE palette write composes an entry-0 backdrop",
+                passed, NULL);
     free(machine);
     free(rom);
 }
@@ -808,6 +883,7 @@ int main(int argc, char **argv)
     }
     test_reset_clears_frame();
     test_first_wrap_composes_black_frame();
+    test_first_wrap_composes_backdrop();
     test_second_wrap_advances_counter();
     test_second_reset_clears_frame();
     test_palette_and_compositor_stay_zero();

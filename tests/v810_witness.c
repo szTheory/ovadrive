@@ -4134,7 +4134,7 @@ static void test_discarded_writes(void)
          0, 0, 0, 1},
         {"a video register with no storage is counted", 0xf441U, 0x404U, 1U,
          0, 0, 0x06, 1},
-        {"an unkept encoder setting is counted", 0xf441U, 0x304U, 1U, 0, 1, 0,
+        {"an unkept encoder setting is counted", 0xf441U, 0x304U, 1U, 0, 8U, 0,
          1},
         {"an unkept KING register is counted", 0xf441U, 0x604U, 1U, 0x16, 0,
          0, 1},
@@ -4151,6 +4151,8 @@ static void test_discarded_writes(void)
          0x00, 0},
         {"the kept encoder mode is not counted", 0xf441U, 0x304U, 1U, 0, 0, 0,
          0},
+        {"the kept encoder palette offset is not counted", 0xf441U, 0x304U, 1U,
+         0, 1U, 0, 0},
         {"the interrupt mask is not counted", 0xf441U, 0xe40U, 1U, 0, 0, 0,
          0},
         {"a RAM store is not counted", 0xdc41U, 0x40U, 1U, 0, 0, 0, 0}

@@ -35,6 +35,18 @@
     (PCFX_VIDEO_FRAME_MAX_WIDTH * PCFX_VIDEO_FRAME_MAX_HEIGHT)
 #define PCFX_VIDEO_PALETTE_ENTRIES UINT32_C(512)
 
+/* VCE picture-mode fields the pinned reference consults: layer enables in
+ * 0x7f00, the VDC combine bits 6 and 7, the fast dot clock in bit 3, the
+ * interlace mode in bit 1 and the 262-line frame in bit 0. Palette indices are
+ * nine bits wide; offset register 0x07 keeps eight. */
+#define PCFX_VCE_LAYER_BITS UINT32_C(0x00007f00)
+#define PCFX_VCE_VDC_COMBINE UINT32_C(0x000000c0)
+#define PCFX_VCE_DOT_CLOCK_FAST UINT32_C(0x00000008)
+#define PCFX_VCE_INTERLACE UINT32_C(0x00000002)
+#define PCFX_VCE_262_LINES UINT32_C(0x00000001)
+#define PCFX_VCE_PALETTE_INDEX_MASK UINT32_C(0x000001ff)
+#define PCFX_VCE_PALETTE_OFFSET3_MASK UINT32_C(0x000000ff)
+
 /* Longest drive command block, and the length of its sense reply. */
 #define PCFX_DRIVE_COMMAND_SIZE 12U
 #define PCFX_DRIVE_SENSE_SIZE 18U
@@ -161,12 +173,13 @@ struct pcfx_video_observation {
  * is disabled and no frame has been composed. A host sets enabled after a cold
  * reset; the guest cannot read the block. pixels holds the last completed
  * frame as XRGB8888, a little-endian uint32_t of 0x00RRGGBB, row-major with no
- * padding. palette and compositor_control are structural storage for the VCE
- * state Phase 9 retains; nothing writes content into them yet. The machine is
- * single-threaded: composition publishes valid and counter after the pixels so
- * a consumer that sees them sees a complete frame. sizeof(struct
- * pcfx_machine) grows by 984088 bytes (about 28 percent), so machines stay
- * heap-allocated and are never declared on the stack. */
+ * padding. palette, compositor_control, palette_offsets and
+ * palette_write_offset are populated only by guest VCE writes to encoder
+ * registers 0x00 to 0x02 and 0x04 to 0x07, so all zero is exactly the cold
+ * reset state. The machine is single-threaded: composition publishes valid and
+ * counter after the pixels, so a consumer that sees them sees a complete
+ * frame. sizeof(struct pcfx_machine) grows by about 984 KB (about 28 percent),
+ * so machines stay heap-allocated and are never declared on the stack. */
 struct pcfx_video_frame {
     bool enabled;
     bool valid;       /* A frame has been composed since enable/reset. */
@@ -174,6 +187,9 @@ struct pcfx_video_frame {
     uint16_t width;   /* Pixels per row in the last completed frame. */
     uint16_t height;  /* Rows in the last completed frame. */
     uint16_t compositor_control;
+    uint16_t palette_offsets[4];     /* VCE registers 0x04 to 0x07. */
+    uint16_t palette_write_offset;   /* VCE register 0x01, nine bits. */
+    bool palette_entry_zero_written; /* Entry 0 was written since reset. */
     uint16_t palette[PCFX_VIDEO_PALETTE_ENTRIES];
     uint32_t pixels[PCFX_VIDEO_FRAME_MAX_PIXELS];
 };

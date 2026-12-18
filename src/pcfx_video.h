@@ -14,10 +14,32 @@ void pcfx_video_advance(struct pcfx_machine *machine, uint64_t clock);
 bool pcfx_video_write_vdc(struct pcfx_machine *machine,
                           unsigned chip,
                           uint32_t value);
-/* Encoder register data. Only the picture mode changes anything the guest can
- * observe, from the next line on; the palette, priority, chroma key and blend
- * registers are only kept for the display. Undefined numbers are refused. */
+/* Encoder register data. Registers 0x00 to 0x02 and 0x04 to 0x07 are retained
+ * unconditionally, whatever the frame seam's enabled flag: register 0 is the
+ * full 16-bit picture mode, 0x01 the nine-bit palette write offset, 0x02 a
+ * palette entry stored at that offset with the hardware auto-increment, 0x04 to
+ * 0x06 the first three palette offsets and 0x07 the fourth, kept to eight bits.
+ * Registers 0x08 to 0x15 are accepted and counted as discarded. 0x03 and any
+ * number greater than 0x15 are refused. Only the picture mode changes anything
+ * the guest can observe, from the next line on. VDC color depth stays in the
+ * VDC control register the machine already retains. */
 bool pcfx_video_write_encoder(struct pcfx_machine *machine, uint32_t value);
+
+/* Decodes one retained VCE picture-mode word. Each of these reads only its
+ * argument and writes nothing; the guest cannot read the retained block. */
+/* Whether any layer-enable bit (0x7f00) is set, so the compositor renders the
+ * backdrop rather than a disabled frame. */
+bool pcfx_vce_any_layer(uint16_t control);
+/* The layer-enable bits, 0x7f00. */
+uint16_t pcfx_vce_layer_bits(uint16_t control);
+/* Picture mode bit 3: a video clock is three master clocks in place of four. */
+bool pcfx_vce_fast_dot_clock(uint16_t control);
+/* Picture mode bit 1: the two-field interlace mode. */
+bool pcfx_vce_interlaced(uint16_t control);
+/* 262 lines when picture mode bit 0 is set, else 263. */
+uint16_t pcfx_vce_frame_lines(uint16_t control);
+/* Picture mode bits 6 and 7: how the VCE combines the two video controllers. */
+uint16_t pcfx_vce_vdc_combine(uint16_t control);
 /* A status read, which clears the latched events. */
 uint32_t pcfx_video_read_vdc_status(struct pcfx_machine *machine,
                                     unsigned chip);
