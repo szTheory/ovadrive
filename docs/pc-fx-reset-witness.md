@@ -268,9 +268,13 @@ canonical CG and BAT fetch order.
 
 A BAT entry supplies the palette bank in bits 12 to 15 and a 12-bit tile number.
 A tile is 8x8 KING pixels, sixteen halfwords at two per row, and its row is
-`YOffset & 7`. Palette index 0 is transparent; the composed palette index is
-`(offset from register 0x05 + bank * 16 + pixel) & 0x1ff`. The 256x240 reference
-window is drawn at 2x into the 512x480 seam, and only the main page is read. An
+`YOffset & 7`. Palette index 0 is transparent. The renderer doubles the
+register-0x05 offset, the `palette_offsets[1] << 1` computation in
+`src/pcfx_video.c`, before adding the bank and pixel, so the composed palette
+index is `(2 * (offset from register 0x05) + bank * 16 + pixel) & 0x1ff`. The
+video frame witness already pins an offset of 1 to composed palette entry 3.
+The 256x240 reference window is drawn at 2x into the 512x480 seam, and only the
+main page is read. An
 unconventional mode, size, base relationship or microprogram declines to the
 backdrop. The host-only `bg0_masked` ablation suppresses the layer without
 changing machine state.
@@ -502,7 +506,9 @@ Ubuntu toolchain list.
 ## Firmware admission and bounded runner
 
 Build the POSIX maintainer runner from the checkout root. The runner uses
-the same portable C machine as the authored witnesses and libretro.
+the same portable C machine as the authored witnesses and libretro. See
+`docs/stock-observer.md` for the derived-only first-frame observer built on the
+same admission and bound rules.
 
 ```sh
 cc -std=c11 -O2 -Wall -Wextra -Wpedantic -Werror -Isrc \
