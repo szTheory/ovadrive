@@ -79,7 +79,7 @@ fi
     src/pcfx_machine.c src/pcfx_adpcm.c src/pcfx_video.c src/pcfx_diagnostic.c src/ovadrive_libretro.c \
     -o "$stage/ovadrive_libretro.so"
 "$cc_command" -std=c11 -Wall -Wextra -Wpedantic -Werror \
-    -Itests -Ithird_party/libretro tests/installed_preview.c -ldl \
+    -Isrc -Itests -Ithird_party/libretro tests/installed_preview.c -ldl \
     -o "$work/installed-preview"
 
 cp packaging/ovadrive_libretro.info "$stage/ovadrive_libretro.info"
