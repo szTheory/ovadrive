@@ -32,11 +32,12 @@ if [ -n "$blocked" ]; then
     exit 1
 fi
 
-# A frame, a recording or a raw capture is firmware-derived output. It belongs
-# under the ignored private tree, never in public Git. The only exception is one
-# exact authored fixture path; a directory or suffix prefix would let a capture
-# hide behind it. The history branch reads added paths only, so its cost stays
-# proportional to the commits that touched these suffixes rather than every blob.
+# A frame, a recording, a raw capture, a derived record, a log, a VRAM dump or a
+# palette dump is firmware-derived output. It belongs under the ignored private
+# tree, never in public Git. The only exception is one exact authored fixture
+# path; a directory or suffix prefix would let a capture hide behind it. The
+# history branch reads added paths only, so its cost stays proportional to the
+# commits that touched these suffixes rather than every blob.
 authored='tests/fixtures/authored-control.ppm'
 set -- \
     ':(top,icase)*.png' ':(top,icase)*.jpg' ':(top,icase)*.jpeg' \
@@ -51,7 +52,9 @@ set -- \
     ':(top,icase)*.raw' ':(top,icase)*.pcm' ':(top,icase)*.wav' \
     ':(top,icase)*.flac' ':(top,icase)*.m4a' ':(top,icase)*.ogg' \
     ':(top,icase)*.opus' ':(top,icase)*.aac' ':(top,icase)*.mp3' \
-    ':(top,icase)*.aiff'
+    ':(top,icase)*.aiff' \
+    ':(top,icase)*.txt' ':(top,icase)*.log' \
+    ':(top,icase)*.vram' ':(top,icase)*.pal'
 if [ "$mode" = --index ]; then
     captures=$(git ls-files -- "$@" ":(top,exclude)$authored")
 else
@@ -60,7 +63,7 @@ else
 fi
 
 if [ -n "$captures" ]; then
-    printf '%s\n' 'Public Git contains a capture image, video or raw file outside authored fixtures.' >&2
+    printf '%s\n' 'Public Git contains a capture image, video, raw file or derived record outside authored fixtures.' >&2
     exit 1
 fi
 
