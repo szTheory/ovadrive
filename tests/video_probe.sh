@@ -150,8 +150,11 @@ printf '\000' >>"$oversized"
 mkfifo "$pipe"
 
 digest() {
-    sha256sum "$1" 2>/dev/null | cut -d' ' -f1 ||
+    if command -v sha256sum >/dev/null 2>&1; then
+        sha256sum "$1" | cut -d' ' -f1
+    else
         shasum -a 256 "$1" | cut -d' ' -f1
+    fi
 }
 
 positive_sha=$(digest "$positive")
