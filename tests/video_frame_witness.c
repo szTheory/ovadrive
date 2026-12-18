@@ -2111,6 +2111,12 @@ static void test_stable_frame_predicate_settles_and_changes(void)
             memcpy(mutated, c, view.pixel_count * sizeof(*mutated));
             mutated[12345] ^= UINT32_C(1);
             flipped = !pcfx_video_frame_stable(c, mutated, view.pixel_count);
+            mutated[12345] ^= UINT32_C(1);
+            /* The final word too, so a predicate that ignores trailing pixels
+             * cannot pass on the interior mutation alone. */
+            mutated[view.pixel_count - 1U] ^= UINT32_C(1);
+            flipped = flipped &&
+                      !pcfx_video_frame_stable(c, mutated, view.pixel_count);
         }
     }
     report_test("the stable predicate flips unstable to stable at frame 3",
@@ -2143,11 +2149,15 @@ static void test_stable_frame_predicate_contract(void)
             right[i] = words[i];
         }
         passed = pcfx_video_frame_stable(left, right, 4U);
-        right[2] ^= UINT32_C(1);
-        passed = passed && !pcfx_video_frame_stable(left, right, 4U);
+        /* Flip each of the four words in turn: a prefix-only or off-by-one tail
+         * loop is caught at every position, including the final word. */
+        for (size_t i = 0U; i < 4U; ++i) {
+            right[i] ^= UINT32_C(1);
+            passed = passed && !pcfx_video_frame_stable(left, right, 4U);
+            right[i] ^= UINT32_C(1);
+        }
         passed = passed && !pcfx_video_frame_stable(NULL, right, 4U) &&
                  !pcfx_video_frame_stable(left, NULL, 4U);
-        right[2] ^= UINT32_C(1);
         passed = passed && pcfx_video_frame_stable(left, right, 0U);
     }
     report_test("the stable predicate rejects null and reads exactly the given count",
