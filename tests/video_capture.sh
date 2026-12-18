@@ -78,12 +78,16 @@ build() {
 loop_tool="$scratch/video-capture-loop"
 stop_tool="$scratch/video-capture-stop"
 nofollow_tool="$scratch/video-capture-no-nofollow"
+escape_tool="$scratch/video-capture-descriptor-escape"
+fail_tool="$scratch/video-capture-descriptor-fail"
 sanitized_loop="$scratch/video-capture-loop-sanitized"
 sanitized_stop="$scratch/video-capture-stop-sanitized"
 
 build "$loop_tool" "$loop_sha" "$cc"
 build "$stop_tool" "$stop_sha" "$cc"
 build "$nofollow_tool" "$loop_sha" "$cc" -DOVADRIVE_TEST_NO_NOFOLLOW
+build "$escape_tool" "$loop_sha" "$cc" -DOVADRIVE_TEST_DESCRIPTOR_ESCAPE
+build "$fail_tool" "$loop_sha" "$cc" -DOVADRIVE_TEST_DESCRIPTOR_PATH_FAIL
 build "$sanitized_loop" "$loop_sha" "$clang" \
     -fsanitize=address,undefined -fno-sanitize-recover=all
 build "$sanitized_stop" "$stop_sha" "$clang" \
@@ -166,6 +170,26 @@ check_in "$root" 5 'outcome=host-error reason=no-nofollow' "$nofollow_tool" \
     printf '%s\n' 'The no-O_NOFOLLOW refusal created its output file.' >&2
     exit 1
 }
+
+# Planted post-open containment controls: a descriptor that resolves outside
+# <cwd>/.local and a descriptor path that cannot be derived each refuse with the
+# host error. The refusal precedes truncation, so a pre-existing file is left
+# byte-for-byte intact. The seams only force the branch; the shipped path is
+# unchanged.
+for control in "escape:$escape_tool" "path-fail:$fail_tool"; do
+    control_name=${control%%:*}
+    control_tool=${control#*:}
+    control_file="$root/.local/$control_name.ppm"
+    printf 'keep me\n' >"$control_file"
+    check_in "$root" 5 'outcome=host-error reason=host' "$control_tool" \
+        --run "$loop_image" 200000 5000 ".local/$control_name.ppm"
+    if [ ! -f "$control_file" ] ||
+        [ "$(cat "$control_file")" != 'keep me' ]; then
+        printf 'The %s refusal changed its output file.\n' "$control_name" >&2
+        exit 1
+    fi
+    rm -f "$control_file"
+done
 
 # A positive PPM capture: the first completed frame is an honest black
 # 512x480, so the file matches an independently built all-black PPM.
