@@ -127,6 +127,27 @@ public_check=$PWD/tools/check-public-tree.sh
     git -C "$repo" add tests/fixtures/other.ppm
     hygiene_case near-miss-fixture 1 'capture image'
 
+    # A derived record, log, VRAM dump or palette dump is rejected by suffix.
+    # Each suffix gets its own repo so one missing rule cannot be masked.
+    for suffix_case in record.txt frame.vram dump.pal run.log; do
+        case_name=$(printf '%s' "$suffix_case" | tr '.' '-')
+        repo=$(hygiene_repo "staged-$case_name")
+        printf 'derived=1\n' >"$repo/$suffix_case"
+        git -C "$repo" add "$suffix_case"
+        hygiene_case "staged-$case_name" 1 'capture image'
+    done
+
+    # The legitimate writers and docs carry the record key names and pass:
+    # the rule is suffix-only, with no content rule for record keys.
+    repo=$(hygiene_repo clean-source-docs)
+    mkdir -p "$repo/tools" "$repo/docs"
+    printf '%s\n' 'bg0_enabled=1' 'non_black_pixels=0' 'outcome=recorded' \
+        >"$repo/tools/stock-observer.c"
+    printf '%s\n' 'non_black_pixels' 'nonuniform_pixels' \
+        >"$repo/docs/stock-observer.md"
+    git -C "$repo" add tools/stock-observer.c docs/stock-observer.md
+    hygiene_case clean-source-docs 0 ''
+
     repo=$(hygiene_repo committed-image)
     : >"$repo/x.png"
     git -C "$repo" add x.png
@@ -139,6 +160,22 @@ public_check=$PWD/tools/check-public-tree.sh
         ! grep -Fq 'capture image' "$scratch/hygiene.log"; then
         cat "$scratch/hygiene.log" >&2
         printf '%s\n' 'The history check did not reject a committed image.' >&2
+        exit 1
+    fi
+
+    # Added history also rejects a committed derived record by suffix.
+    repo=$(hygiene_repo committed-record)
+    printf 'derived=1\n' >"$repo/record.txt"
+    git -C "$repo" add record.txt
+    git -C "$repo" -c user.name=control -c user.email=control@example.invalid \
+        commit -qm 'derived record'
+    history_status=0
+    (cd "$repo" && "$public_check" --history HEAD) >"$scratch/hygiene.log" 2>&1 ||
+        history_status=$?
+    if [ "$history_status" -ne 1 ] ||
+        ! grep -Fq 'capture image' "$scratch/hygiene.log"; then
+        cat "$scratch/hygiene.log" >&2
+        printf '%s\n' 'The history check did not reject a committed record.' >&2
         exit 1
     fi
 )
