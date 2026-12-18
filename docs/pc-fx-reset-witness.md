@@ -275,6 +275,26 @@ unconventional mode, size, base relationship or microprogram declines to the
 backdrop. The host-only `bg0_masked` ablation suppresses the layer without
 changing machine state.
 
+A second fast-path branch covers mode 5 (16M direct colour) with BAT bit 3
+clear. It is selected only when the same gates hold: the VCE picture-mode bit
+`0x0400`, KING `0x15` bit 0, a KING `0x12` BG0 priority nibble of 1 to 7, the
+VCE `0x09` BG0 nibble not `0xF`, BGSize nibbles 3 to 10 with the main and sub
+sizes equal, no affine master enable, matching endless sub-bases, and a
+conventional microprogram with eight CG fetches and no BAT fetch. This is the
+branch the qualified stock BG0 state selects.
+
+Mode 5 decodes a linear CG bitmap and looks nothing up in a BAT or the palette.
+The window holds 2 raised to the width nibble by 2 raised to the height nibble
+source pixels at one halfword address each. Each pair of two adjacent pixels
+shares one U and V halfword as a YUV 4:2:2 pair: the pair's high byte is the
+even pixel's Y and its low byte the odd pixel's, and the next halfword holds U
+in the high byte and V in the low. Y 0 is transparent; every other pixel is converted as full-range
+YUV888 through the same fixed-point integer arithmetic as the palette
+converter. The 256x240 reference window is drawn at 2x into the 512x480 seam,
+and only the main page is read. A mode-5 state with BAT bit 3 set, any other
+mode, or any gate failure declines to the backdrop. The host-only `bg0_masked`
+ablation suppresses either branch without changing machine state.
+
 ## Timer and interrupts
 
 The timer and the interrupt controller are not described by NEC's V810 books.
