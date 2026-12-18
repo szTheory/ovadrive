@@ -2125,6 +2125,37 @@ static void test_stable_frame_predicate_settles_and_changes(void)
     free(rom);
 }
 
+/* Four authored words per buffer, allocated exactly, so the sanitized build
+ * catches any read past pixel_count. Pins equality, one changed word, both null
+ * pointers and the trivially stable zero count. */
+static void test_stable_frame_predicate_contract(void)
+{
+    uint32_t *left = (uint32_t *)malloc(4U * sizeof(uint32_t));
+    uint32_t *right = (uint32_t *)malloc(4U * sizeof(uint32_t));
+    bool passed = left != NULL && right != NULL;
+    if (passed) {
+        static const uint32_t words[4] = {
+            UINT32_C(0x00007C00), UINT32_C(0x00808080),
+            UINT32_C(0x00FFFFFF), UINT32_C(0x00000000)
+        };
+        for (size_t i = 0U; i < 4U; ++i) {
+            left[i] = words[i];
+            right[i] = words[i];
+        }
+        passed = pcfx_video_frame_stable(left, right, 4U);
+        right[2] ^= UINT32_C(1);
+        passed = passed && !pcfx_video_frame_stable(left, right, 4U);
+        passed = passed && !pcfx_video_frame_stable(NULL, right, 4U) &&
+                 !pcfx_video_frame_stable(left, NULL, 4U);
+        right[2] ^= UINT32_C(1);
+        passed = passed && pcfx_video_frame_stable(left, right, 0U);
+    }
+    report_test("the stable predicate rejects null and reads exactly the given count",
+                passed, NULL);
+    free(right);
+    free(left);
+}
+
 static void test_counter_liveness(void)
 {
     uint8_t *rom = new_rom();
@@ -2501,6 +2532,7 @@ int main(int argc, char **argv)
     test_two_run_determinism();
     test_frame_comparison_is_live();
     test_stable_frame_predicate_settles_and_changes();
+    test_stable_frame_predicate_contract();
     test_counter_liveness();
     test_enabled_seam_is_guest_invisible();
     test_disabled_seam_never_validates();
