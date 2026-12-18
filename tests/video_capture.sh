@@ -769,18 +769,17 @@ check_in "$root" 0 "$captured_bg0_wrong_palette" "$bg0_wrong_palette_tool" \
     exit 1
 }
 
-# Liveness of the agreement comparator: the correct mode-2 BG0 frame and the
-# wrong-palette frame captured in this run carry the same counter, attempt and
-# nonblack record, so only the pixel bytes distinguish them. A comparator that
-# treated these two frames as equal would pass the cold-boot checks vacuously;
-# the non-equality assertion must see them differ.
-[ -s "$root/.local/bg0.ppm" ] && [ -s "$root/.local/bg0-wrong-palette.ppm" ] &&
-    [ "$(wc -c <"$root/.local/bg0.ppm" | tr -d ' ')" -eq 737295 ] &&
-    [ "$(wc -c <"$root/.local/bg0-wrong-palette.ppm" | tr -d ' ')" -eq 737295 ] &&
-    ! cmp -s "$root/.local/bg0.ppm" "$root/.local/bg0-wrong-palette.ppm" || {
-    printf '%s\n' 'The liveness control found the correct and wrong-palette frames equal.' >&2
+# Liveness of the agreement comparator: copy the correct frame, flip one byte,
+# and require cmp to distinguish the copy from its source. This proves the
+# comparator used by the cold-boot checks is not a constant "equal", without
+# relying on the two authored oracles differing for an unrelated reason.
+cp "$root/.local/bg0.ppm" "$root/.local/bg0-corrupt.ppm" &&
+    printf '\377' | dd of="$root/.local/bg0-corrupt.ppm" bs=1 seek=100 conv=notrunc 2>/dev/null &&
+    ! cmp -s "$root/.local/bg0.ppm" "$root/.local/bg0-corrupt.ppm" || {
+    printf '%s\n' 'The liveness control could not distinguish a corrupted copy from its source.' >&2
     exit 1
 }
+rm -f "$root/.local/bg0-corrupt.ppm"
 
 # The toggle fixture clears the layer bits before the first wrap. The frame
 # that completes after the latch is therefore composed without a layer and must
