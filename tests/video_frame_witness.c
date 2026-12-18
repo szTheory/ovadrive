@@ -110,6 +110,15 @@ static bool emit_out_h(uint8_t *rom, uint32_t address, unsigned reg,
                             (uint16_t)port);
 }
 
+/* IN.H reg, port[r0]. */
+static bool emit_in_h(uint8_t *rom, uint32_t address, unsigned reg,
+                      uint32_t port)
+{
+    return emit_instruction(rom, address,
+                            imm_opcode(UINT16_C(0x39), 0U, reg),
+                            (uint16_t)port);
+}
+
 /* MOVEA imm16, r0, r1 then OUT.H r1, port; advances *at by 8. */
 static bool emit_write(uint8_t *rom,
                        uint32_t *at,
@@ -331,6 +340,34 @@ static bool execute_writes(struct pcfx_machine *machine,
     free(rom);
     return passed;
 }
+
+/* Resets onto an authored write program that ends with one IN.H from read_port
+ * into r2, steps past it, and reports the register. False if the guest stopped
+ * first; the retained state is left for the caller to inspect. */
+static bool execute_read_after_writes(struct pcfx_machine *machine,
+                                      const struct authored_write *writes,
+                                      size_t count,
+                                      uint32_t read_port,
+                                      uint32_t *value)
+{
+    uint8_t *rom = new_rom();
+    uint32_t at = WITNESS_PC;
+    bool passed = rom != NULL && emit_reset_jump(rom);
+    for (size_t i = 0U; passed && i < count; ++i) {
+        passed = emit_write(rom, &at, writes[i].port, writes[i].value);
+    }
+    passed = passed && emit_in_h(rom, at, 2U, read_port);
+    at += 4U;
+    passed = passed && emit_jr_self(rom, at) &&
+             pcfx_machine_reset(machine, rom, PCFX_ROM_SIZE) &&
+             step_n(machine, (unsigned)(count * 2U + 16U));
+    if (value != NULL) {
+        *value = machine->gpr[2];
+    }
+    free(rom);
+    return passed;
+}
+
 
 /* Every guest-visible byte except the contiguous derived span from the
  * observation block through the end of the frame block. */
@@ -699,6 +736,339 @@ static void test_bg0_retention_path(void)
     report_test("one guest program retains the BG0 and VCE priority registers",
                 passed, NULL);
     free(machine);
+}
+
+/* Every BG0 write-time mask, with a following high-half write that must not
+ * disturb the kept low half. The literals are the reference's masks. */
+static void test_bg0_masks_are_exact(void)
+{
+    static const struct authored_write writes[] = {
+        {UINT32_C(0x0600), UINT16_C(0x0012)},
+        {UINT32_C(0x0604), UINT16_C(0xffff)},
+        {UINT32_C(0x0606), UINT16_C(0x0000)},
+        {UINT32_C(0x0600), UINT16_C(0x0013)},
+        {UINT32_C(0x0604), UINT16_C(0xffff)},
+        {UINT32_C(0x0600), UINT16_C(0x0016)},
+        {UINT32_C(0x0604), UINT16_C(0xffff)},
+        {UINT32_C(0x0600), UINT16_C(0x0020)},
+        {UINT32_C(0x0604), UINT16_C(0xffff)},
+        {UINT32_C(0x0606), UINT16_C(0x0000)},
+        {UINT32_C(0x0600), UINT16_C(0x0021)},
+        {UINT32_C(0x0604), UINT16_C(0xffff)},
+        {UINT32_C(0x0606), UINT16_C(0x0000)},
+        {UINT32_C(0x0600), UINT16_C(0x0022)},
+        {UINT32_C(0x0604), UINT16_C(0xffff)},
+        {UINT32_C(0x0606), UINT16_C(0x0000)},
+        {UINT32_C(0x0600), UINT16_C(0x0023)},
+        {UINT32_C(0x0604), UINT16_C(0xffff)},
+        {UINT32_C(0x0606), UINT16_C(0x0000)},
+        {UINT32_C(0x0600), UINT16_C(0x002c)},
+        {UINT32_C(0x0604), UINT16_C(0xffff)},
+        {UINT32_C(0x0600), UINT16_C(0x0030)},
+        {UINT32_C(0x0604), UINT16_C(0xffff)},
+        {UINT32_C(0x0600), UINT16_C(0x0031)},
+        {UINT32_C(0x0604), UINT16_C(0xffff)}
+    };
+    struct pcfx_machine *machine = new_machine();
+    bool passed = machine != NULL &&
+                  execute_writes(machine, writes,
+                                 sizeof(writes) / sizeof(writes[0])) &&
+                  machine->king_bg0.priority == UINT32_C(0xffff) &&
+                  machine->king_bg0.microprogram_address == UINT32_C(0x0f) &&
+                  machine->king_bg0.scroll_mode == UINT32_C(0x0f) &&
+                  machine->king_bg0.bat_base == UINT32_C(0xff) &&
+                  machine->king_bg0.cg_base == UINT32_C(0xff) &&
+                  machine->king_bg0.sub_bat_base == UINT32_C(0xff) &&
+                  machine->king_bg0.sub_cg_base == UINT32_C(0xff) &&
+                  machine->king_bg0.size == UINT32_C(0xffff) &&
+                  machine->king_bg0.x_scroll == UINT32_C(0x7ff) &&
+                  machine->king_bg0.y_scroll == UINT32_C(0x7ff);
+    report_test("every BG0 register stores its reference mask", passed, NULL);
+    free(machine);
+}
+
+/* The two VCE priority registers keep exactly 0x0777 and 0x7777. */
+static void test_vce_priority_masks_are_exact(void)
+{
+    static const struct authored_write writes[] = {
+        {UINT32_C(0x0300), UINT16_C(0x0008)},
+        {UINT32_C(0x0304), UINT16_C(0xffff)},
+        {UINT32_C(0x0300), UINT16_C(0x0009)},
+        {UINT32_C(0x0304), UINT16_C(0xffff)}
+    };
+    struct pcfx_machine *machine = new_machine();
+    bool passed = machine != NULL &&
+                  execute_writes(machine, writes,
+                                 sizeof(writes) / sizeof(writes[0])) &&
+                  machine->video_frame.compositor_priority[0] ==
+                      UINT16_C(0x0777) &&
+                  machine->video_frame.compositor_priority[1] ==
+                      UINT16_C(0x7777);
+    report_test("VCE 0x08 keeps 0x0777 and 0x09 keeps 0x7777", passed, NULL);
+    free(machine);
+}
+
+/* The microprogram address is the low half of 0x13, and one low-half 0x14 data
+ * write advances it from 15 to 0. */
+static void test_microprogram_increment_wraps_from_15_to_0(void)
+{
+    static const struct authored_write writes[] = {
+        {UINT32_C(0x0600), UINT16_C(0x0013)}, /* address 15 */
+        {UINT32_C(0x0604), UINT16_C(0x000f)},
+        {UINT32_C(0x0600), UINT16_C(0x0014)}, /* data */
+        {UINT32_C(0x0604), UINT16_C(0x1000)}
+    };
+    struct pcfx_machine *machine = new_machine();
+    bool passed = machine != NULL &&
+                  execute_writes(machine, writes,
+                                 sizeof(writes) / sizeof(writes[0])) &&
+                  machine->king_bg0.microprogram[15] == UINT16_C(0x1000) &&
+                  machine->king_bg0.microprogram_address == UINT32_C(0);
+    report_test("one 0x14 data write at address 15 wraps the address to 0",
+                passed, NULL);
+    free(machine);
+}
+
+/* Sixteen low-half 0x14 data writes fill every entry once, and a following
+ * high-half 0x14 write changes neither the array nor the address. */
+static void test_microprogram_every_entry_and_high_half_no_op(void)
+{
+    static struct authored_write writes[3U + 16U + 1U];
+    struct pcfx_machine *machine = new_machine();
+    size_t count = 0U;
+    bool passed = true;
+
+    writes[count].port = UINT32_C(0x0600);
+    writes[count++].value = UINT16_C(0x0013);
+    writes[count].port = UINT32_C(0x0604);
+    writes[count++].value = UINT16_C(0x000f);
+    writes[count].port = UINT32_C(0x0600);
+    writes[count++].value = UINT16_C(0x0014);
+    for (unsigned i = 0U; i < 16U; ++i) {
+        writes[count].port = UINT32_C(0x0604);
+        writes[count++].value = (uint16_t)(UINT16_C(0x1000) + i);
+    }
+    writes[count].port = UINT32_C(0x0606); /* high half: must do nothing */
+    writes[count++].value = UINT16_C(0xdead);
+
+    passed = machine != NULL && execute_writes(machine, writes, count) &&
+             machine->king_bg0.microprogram_address == UINT32_C(15);
+    for (unsigned i = 0U; passed && i < 16U; ++i) {
+        uint32_t entry = (15U + i) & UINT32_C(0x0f);
+        passed = machine->king_bg0.microprogram[entry] ==
+                 (uint16_t)(UINT16_C(0x1000) + i);
+    }
+    report_test("sixteen 0x14 writes fill every entry and a high half does nothing",
+                passed, NULL);
+    free(machine);
+}
+
+/* The retained BG0 registers stay unreadable: a data read returns zero and
+ * leaves the kept value alone. Each case asserts both, against the literal
+ * masked value the reference defines. */
+static void test_bg0_registers_are_not_guest_readable(void)
+{
+    static const struct {
+        uint16_t select;
+        uint16_t value;
+        size_t offset;
+        uint32_t expected;
+    } cases[] = {
+        {UINT16_C(0x0012), UINT16_C(0xffff),
+         offsetof(struct pcfx_king_bg0, priority), UINT32_C(0xffff)},
+        {UINT16_C(0x0013), UINT16_C(0xffff),
+         offsetof(struct pcfx_king_bg0, microprogram_address), UINT32_C(0x0f)},
+        {UINT16_C(0x0016), UINT16_C(0xffff),
+         offsetof(struct pcfx_king_bg0, scroll_mode), UINT32_C(0x0f)},
+        {UINT16_C(0x0020), UINT16_C(0xffff),
+         offsetof(struct pcfx_king_bg0, bat_base), UINT32_C(0xff)},
+        {UINT16_C(0x0021), UINT16_C(0xffff),
+         offsetof(struct pcfx_king_bg0, cg_base), UINT32_C(0xff)},
+        {UINT16_C(0x0022), UINT16_C(0xffff),
+         offsetof(struct pcfx_king_bg0, sub_bat_base), UINT32_C(0xff)},
+        {UINT16_C(0x0023), UINT16_C(0xffff),
+         offsetof(struct pcfx_king_bg0, sub_cg_base), UINT32_C(0xff)},
+        {UINT16_C(0x002c), UINT16_C(0xffff),
+         offsetof(struct pcfx_king_bg0, size), UINT32_C(0xffff)},
+        {UINT16_C(0x0030), UINT16_C(0xffff),
+         offsetof(struct pcfx_king_bg0, x_scroll), UINT32_C(0x7ff)},
+        {UINT16_C(0x0031), UINT16_C(0xffff),
+         offsetof(struct pcfx_king_bg0, y_scroll), UINT32_C(0x7ff)}
+    };
+    struct pcfx_machine *machine = new_machine();
+    bool passed = machine != NULL;
+    for (size_t i = 0U; passed && i < sizeof(cases) / sizeof(cases[0]); ++i) {
+        const struct authored_write writes[] = {
+            {UINT32_C(0x0600), cases[i].select},
+            {UINT32_C(0x0604), cases[i].value}
+        };
+        const unsigned char *bg0 = (const unsigned char *)&machine->king_bg0;
+        uint32_t read = 0U;
+        uint32_t kept = 0U;
+
+        passed = execute_read_after_writes(machine, writes,
+                                           sizeof(writes) / sizeof(writes[0]),
+                                           UINT32_C(0x0604), &read) &&
+                 read == 0U;
+        memcpy(&kept, bg0 + cases[i].offset, sizeof(kept));
+        passed = passed && kept == cases[i].expected;
+    }
+    report_test("a read of each retained BG0 register returns zero and keeps it",
+                passed, NULL);
+    free(machine);
+}
+
+/* The registers that were readable before still read back after the change. */
+static void test_previously_readable_king_registers_still_read(void)
+{
+    static const struct {
+        uint16_t select;
+        uint16_t value;
+        uint32_t expected;
+    } cases[] = {
+        {UINT16_C(0x000f), UINT16_C(0x0030), UINT32_C(0x0030)},
+        {UINT16_C(0x0010), UINT16_C(0x1234), UINT32_C(0x1234)},
+        {UINT16_C(0x0015), UINT16_C(0x0001), UINT32_C(0x0001)}
+    };
+    struct pcfx_machine *machine = new_machine();
+    bool passed = machine != NULL;
+    for (size_t i = 0U; passed && i < sizeof(cases) / sizeof(cases[0]); ++i) {
+        const struct authored_write writes[] = {
+            {UINT32_C(0x0600), cases[i].select},
+            {UINT32_C(0x0604), cases[i].value}
+        };
+        uint32_t read = 0U;
+        passed = execute_read_after_writes(machine, writes,
+                                           sizeof(writes) / sizeof(writes[0]),
+                                           UINT32_C(0x0604), &read) &&
+                 read == cases[i].expected;
+    }
+    report_test("KING 0x0f, 0x10 and 0x15 keep their read-back values", passed,
+                NULL);
+    free(machine);
+}
+
+/* A second cold reset clears every new BG0 field and both priority words. */
+static void test_second_reset_clears_bg0_state(void)
+{
+    static const struct authored_write writes[] = {
+        {UINT32_C(0x0600), UINT16_C(0x0012)},
+        {UINT32_C(0x0604), UINT16_C(0xffff)},
+        {UINT32_C(0x0600), UINT16_C(0x0013)},
+        {UINT32_C(0x0604), UINT16_C(0x000f)},
+        {UINT32_C(0x0600), UINT16_C(0x0014)},
+        {UINT32_C(0x0604), UINT16_C(0x1234)},
+        {UINT32_C(0x0604), UINT16_C(0x5678)},
+        {UINT32_C(0x0600), UINT16_C(0x0016)},
+        {UINT32_C(0x0604), UINT16_C(0x000f)},
+        {UINT32_C(0x0600), UINT16_C(0x0020)},
+        {UINT32_C(0x0604), UINT16_C(0x00ff)},
+        {UINT32_C(0x0600), UINT16_C(0x0021)},
+        {UINT32_C(0x0604), UINT16_C(0x00ff)},
+        {UINT32_C(0x0600), UINT16_C(0x0022)},
+        {UINT32_C(0x0604), UINT16_C(0x00ff)},
+        {UINT32_C(0x0600), UINT16_C(0x0023)},
+        {UINT32_C(0x0604), UINT16_C(0x00ff)},
+        {UINT32_C(0x0600), UINT16_C(0x002c)},
+        {UINT32_C(0x0604), UINT16_C(0xffff)},
+        {UINT32_C(0x0600), UINT16_C(0x0030)},
+        {UINT32_C(0x0604), UINT16_C(0x07ff)},
+        {UINT32_C(0x0600), UINT16_C(0x0031)},
+        {UINT32_C(0x0604), UINT16_C(0x07ff)},
+        {UINT32_C(0x0300), UINT16_C(0x0008)},
+        {UINT32_C(0x0304), UINT16_C(0xffff)},
+        {UINT32_C(0x0300), UINT16_C(0x0009)},
+        {UINT32_C(0x0304), UINT16_C(0xffff)}
+    };
+    uint8_t *rom = new_rom();
+    struct pcfx_machine *machine = new_machine();
+    bool passed = rom != NULL && machine != NULL &&
+                  build_writes(rom, writes,
+                               sizeof(writes) / sizeof(writes[0])) &&
+                  pcfx_machine_reset(machine, rom, PCFX_ROM_SIZE) &&
+                  step_n(machine,
+                         (unsigned)(sizeof(writes) / sizeof(writes[0])) * 2U +
+                             16U);
+    if (passed) {
+        struct pcfx_king_bg0 zero_bg0;
+        memset(&zero_bg0, 0, sizeof(zero_bg0));
+        passed = machine->king_bg0.priority != 0U &&
+                 machine->king_bg0.microprogram[0] != 0U &&
+                 machine->king_bg0.microprogram_address != 0U &&
+                 machine->king_bg0.size != 0U &&
+                 machine->video_frame.compositor_priority[0] != 0U &&
+                 machine->video_frame.compositor_priority[1] != 0U &&
+                 pcfx_machine_reset(machine, rom, PCFX_ROM_SIZE) &&
+                 memcmp(&machine->king_bg0, &zero_bg0,
+                        sizeof(zero_bg0)) == 0 &&
+                 machine->video_frame.compositor_priority[0] == 0U &&
+                 machine->video_frame.compositor_priority[1] == 0U;
+    }
+    report_test("a second cold reset clears every BG0 field and both priorities",
+                passed, NULL);
+    free(machine);
+    free(rom);
+}
+
+/* Retention never depends on the host flags: disabling both the seam and the
+ * observation block still retains every guest write. */
+static void test_bg0_retention_ignores_host_flags(void)
+{
+    static const struct authored_write writes[] = {
+        {UINT32_C(0x0600), UINT16_C(0x0012)},
+        {UINT32_C(0x0604), UINT16_C(0x0002)},
+        {UINT32_C(0x0600), UINT16_C(0x0013)},
+        {UINT32_C(0x0604), UINT16_C(0x0000)},
+        {UINT32_C(0x0600), UINT16_C(0x0014)},
+        {UINT32_C(0x0604), UINT16_C(0x0008)},
+        {UINT32_C(0x0604), UINT16_C(0x0009)},
+        {UINT32_C(0x0600), UINT16_C(0x0016)},
+        {UINT32_C(0x0604), UINT16_C(0x0001)},
+        {UINT32_C(0x0600), UINT16_C(0x0020)},
+        {UINT32_C(0x0604), UINT16_C(0x0010)},
+        {UINT32_C(0x0600), UINT16_C(0x0021)},
+        {UINT32_C(0x0604), UINT16_C(0x0020)},
+        {UINT32_C(0x0600), UINT16_C(0x002c)},
+        {UINT32_C(0x0604), UINT16_C(0x3333)},
+        {UINT32_C(0x0600), UINT16_C(0x0030)},
+        {UINT32_C(0x0604), UINT16_C(0x1234)},
+        {UINT32_C(0x0300), UINT16_C(0x0008)},
+        {UINT32_C(0x0304), UINT16_C(0xffff)},
+        {UINT32_C(0x0300), UINT16_C(0x0009)},
+        {UINT32_C(0x0304), UINT16_C(0xffff)}
+    };
+    uint8_t *rom = new_rom();
+    struct pcfx_machine *machine = new_machine();
+    bool passed = rom != NULL && machine != NULL &&
+                  build_writes(rom, writes,
+                               sizeof(writes) / sizeof(writes[0])) &&
+                  pcfx_machine_reset(machine, rom, PCFX_ROM_SIZE);
+    if (passed) {
+        machine->video_frame.enabled = false;
+        machine->video_observation.enabled = false;
+        passed = step_n(machine,
+                        (unsigned)(sizeof(writes) / sizeof(writes[0])) * 2U +
+                            16U) &&
+                 !machine->video_frame.enabled &&
+                 !machine->video_observation.enabled &&
+                 machine->king_bg0.priority == UINT32_C(0x0002) &&
+                 machine->king_bg0.microprogram_address == UINT32_C(2) &&
+                 machine->king_bg0.microprogram[0] == UINT16_C(0x0008) &&
+                 machine->king_bg0.microprogram[1] == UINT16_C(0x0009) &&
+                 machine->king_bg0.scroll_mode == UINT32_C(1) &&
+                 machine->king_bg0.bat_base == UINT32_C(0x10) &&
+                 machine->king_bg0.cg_base == UINT32_C(0x20) &&
+                 machine->king_bg0.size == UINT32_C(0x3333) &&
+                 machine->king_bg0.x_scroll == UINT32_C(0x0234) &&
+                 machine->video_frame.compositor_priority[0] ==
+                     UINT16_C(0x0777) &&
+                 machine->video_frame.compositor_priority[1] ==
+                     UINT16_C(0x7777);
+    }
+    report_test("disabling the seam and observation still retains every write",
+                passed, NULL);
+    free(machine);
+    free(rom);
 }
 
 static void test_refused_encoder_selects_stop_the_guest(void)
@@ -1315,6 +1685,14 @@ int main(int argc, char **argv)
     test_palette_offsets_keep_full_and_masked_bits();
     test_discarded_writes_kept_and_unkept();
     test_bg0_retention_path();
+    test_bg0_masks_are_exact();
+    test_vce_priority_masks_are_exact();
+    test_microprogram_increment_wraps_from_15_to_0();
+    test_microprogram_every_entry_and_high_half_no_op();
+    test_bg0_registers_are_not_guest_readable();
+    test_previously_readable_king_registers_still_read();
+    test_second_reset_clears_bg0_state();
+    test_bg0_retention_ignores_host_flags();
     test_refused_encoder_selects_stop_the_guest();
     test_vce_decode_accessors();
     test_vce_frame_lines_accessor();
