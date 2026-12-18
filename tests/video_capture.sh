@@ -717,6 +717,24 @@ check_in "$root" 0 "$captured_bg0" "$bg0_tool" \
     printf '%s\n' 'The BG0 PPM did not match the expected file.' >&2
     exit 1
 }
+
+# The same canonical eligible image through the waiting --run-vce mode latches on
+# the BG0 layer bit and captures the tile: the unchanged machine's positive case,
+# byte-identical to the independently built all-0x80 PPM and required to differ
+# from the all-zero backdrop. It is the case whose two mutations must fail.
+captured_bg0_vce='frame=captured counter=1 width=512 height=480 pixels=245760 nonblack=245760
+outcome=captured format=ppm bytes=737295 attempts=119776'
+check_in "$root" 0 "$captured_bg0_vce" "$bg0_tool" \
+    --run-vce "$bg0_image" 200000 5000 .local/bg0-vce.ppm
+[ "$(wc -c <"$root/.local/bg0-vce.ppm" | tr -d ' ')" -eq 737295 ] &&
+    cmp -s "$root/.local/bg0-vce.ppm" "$expected_vce_ppm" || {
+    printf '%s\n' 'The canonical BG0 --run-vce PPM did not match the tile.' >&2
+    exit 1
+}
+! cmp -s "$root/.local/bg0-vce.ppm" "$expected_ppm" || {
+    printf '%s\n' 'The canonical BG0 --run-vce PPM did not differ from the backdrop.' >&2
+    exit 1
+}
 captured_bg0_off='frame=captured counter=1 width=512 height=480 pixels=245760 nonblack=0
 outcome=captured format=ppm bytes=737295 attempts=119776'
 check_in "$root" 0 "$captured_bg0_off" "$bg0_off_tool" \
@@ -894,6 +912,18 @@ check_in "$root" 0 "$captured_bg0" asan "$sanitized_bg0" \
     --run "$bg0_image" 200000 5000 .local/bg0.ppm
 cmp -s "$root/.local/bg0.ppm" "$expected_vce_ppm" || {
     printf '%s\n' 'The sanitized BG0 capture did not match.' >&2
+    exit 1
+}
+check_in "$root" 0 "$captured_bg0_vce" asan "$sanitized_bg0" \
+    --run-vce "$bg0_image" 200000 5000 .local/bg0-vce-sanitized.ppm
+cmp -s "$root/.local/bg0-vce-sanitized.ppm" "$expected_vce_ppm" || {
+    printf '%s\n' 'The sanitized canonical BG0 --run-vce capture did not match.' >&2
+    exit 1
+}
+check_in "$root" 0 "$captured_bg0_masked" asan "$sanitized_bg0" \
+    --run-vce-masked "$bg0_image" 200000 5000 .local/bg0-masked-sanitized.ppm
+cmp -s "$root/.local/bg0-masked-sanitized.ppm" "$expected_ppm" || {
+    printf '%s\n' 'The sanitized BG0-masked capture was not the backdrop.' >&2
     exit 1
 }
 check_in "$root" 0 "$captured_bg0_off" asan "$sanitized_bg0_off" \
