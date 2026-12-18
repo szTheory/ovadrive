@@ -447,7 +447,19 @@ static int write_capture(const struct run_spec *spec, const uint32_t *pixels,
         byte_count = view->pixel_count * 4U;
         written = write_raw(out, pixels, view->width, view->height);
     }
-    if (!written || fflush(out) == EOF || fclose(out) != 0) {
+    if (!written) {
+        (void)fclose(out);
+        (void)remove(spec->output);
+        puts("outcome=host-error reason=host");
+        return EXIT_HOST_ERROR;
+    }
+    if (fflush(out) == EOF) {
+        (void)fclose(out);
+        (void)remove(spec->output);
+        puts("outcome=host-error reason=host");
+        return EXIT_HOST_ERROR;
+    }
+    if (fclose(out) != 0) {
         (void)remove(spec->output);
         puts("outcome=host-error reason=host");
         return EXIT_HOST_ERROR;

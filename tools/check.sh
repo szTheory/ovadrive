@@ -255,6 +255,10 @@ irq_identity='-DOVADRIVE_TEST_FIRMWARE_SHA256="34049530c0458c32e56fc30e39dd33b7f
     -Isrc src/pcfx_machine.c src/pcfx_adpcm.c src/pcfx_video.c tools/firmware-runner.c -o "$scratch/drive-runner"
 "$cc_command" -std=c11 -Wall -Wextra -Wpedantic -Werror "$irq_identity" \
     -Isrc src/pcfx_machine.c src/pcfx_adpcm.c src/pcfx_video.c tools/firmware-runner.c -o "$scratch/irq-runner"
+# The private capture tool, plainly built. Its harness owns -O2 and sanitized.
+"$cc_command" -std=c11 -Wall -Wextra -Wpedantic -Werror \
+    -Isrc src/pcfx_machine.c src/pcfx_adpcm.c src/pcfx_video.c tools/video-capture.c \
+    -o "$scratch/video-capture"
 mkdir "$scratch/firmware-controls" "$scratch/firmware-controls-sanitized"
 sh tests/firmware_runner.sh "$scratch/firmware-runner" "$scratch/authored-runner" \
     "$scratch/firmware-controls" "$scratch/jump-runner" "$scratch/sysreg-runner" \
@@ -266,6 +270,11 @@ sh tests/firmware_runner.sh "$scratch/firmware-runner" "$scratch/authored-runner
 mkdir "$scratch/video-probe-harness"
 sh tests/video_probe.sh "$cc_command" "$clang_command" \
     "$scratch/video-probe-harness"
+
+# The private capture's authored fixtures, containment and output files.
+mkdir "$scratch/video-capture-harness"
+sh tests/video_capture.sh "$cc_command" "$clang_command" \
+    "$scratch/video-capture-harness"
 
 # A build for real firmware reports whether the RAM word matched, never the word.
 "$cc_command" -std=c11 -Wall -Wextra -Wpedantic -Werror "$fixture_identity" \
@@ -396,7 +405,7 @@ analyzed='src/pcfx_machine.c src/pcfx_adpcm.c src/pcfx_video.c src/pcfx_diagnost
     tests/data_disc_witness.c tests/libretro_witness.c tests/video_probe_witness.c
     tests/video_frame_witness.c'
 if [ "$posix_runner" = yes ]; then
-    analyzed="$analyzed tools/firmware-runner.c tools/machine-speed.c tools/video-probe.c"
+    analyzed="$analyzed tools/firmware-runner.c tools/machine-speed.c tools/video-probe.c tools/video-capture.c"
 fi
 for source in $analyzed; do
     if ! analyze "$source"; then
