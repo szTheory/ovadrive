@@ -320,12 +320,32 @@ static bool output_path_allowed(const char *path)
 }
 
 /* Re-derive the object actually opened, not the path first checked. macOS
- * names it through F_GETPATH; Linux through /proc/self/fd. Platforms with
- * neither fall back to the admission check plus O_NOFOLLOW, the documented
- * weaker guard against a concurrent parent-component rename. */
+ * names it through F_GETPATH; Linux through /proc/self/fd. Where a mechanism
+ * is compiled in, a failure to name the object is a real signal and refuses
+ * the write. Only platforms with neither mechanism fall back to the admission
+ * check plus O_NOFOLLOW, the documented weaker guard against a concurrent
+ * parent-component rename. The test seams report a path outside the root or a
+ * failure so both refusals are exercised deterministically. */
+#if defined(OVADRIVE_TEST_DESCRIPTOR_ESCAPE) || \
+    defined(OVADRIVE_TEST_DESCRIPTOR_PATH_FAIL)
+#define OUTPUT_DESCRIPTOR_PATH_AVAILABLE 1
+#elif (defined(__APPLE__) && defined(F_GETPATH)) || defined(__linux__)
+#define OUTPUT_DESCRIPTOR_PATH_AVAILABLE 1
+#else
+#define OUTPUT_DESCRIPTOR_PATH_AVAILABLE 0
+#endif
+
 static bool descriptor_path(int fd, char resolved[PATH_BUFFER])
 {
-#if defined(__APPLE__) && defined(F_GETPATH)
+#if defined(OVADRIVE_TEST_DESCRIPTOR_ESCAPE)
+    (void)fd;
+    (void)snprintf(resolved, PATH_BUFFER, "%s", "/");
+    return true;
+#elif defined(OVADRIVE_TEST_DESCRIPTOR_PATH_FAIL)
+    (void)fd;
+    (void)resolved;
+    return false;
+#elif defined(__APPLE__) && defined(F_GETPATH)
     return fcntl(fd, F_GETPATH, resolved) == 0;
 #elif defined(__linux__)
     char link[64];
@@ -477,7 +497,9 @@ static int write_capture(const struct run_spec *spec, const uint32_t *pixels,
                          uint32_t nonblack, uint32_t attempts)
 {
     char header[64];
+#if OUTPUT_DESCRIPTOR_PATH_AVAILABLE
     char resolved[PATH_BUFFER];
+#endif
     struct stat info;
     size_t byte_count;
     bool written;
@@ -493,17 +515,20 @@ static int write_capture(const struct run_spec *spec, const uint32_t *pixels,
         puts("outcome=host-error reason=host");
         return EXIT_HOST_ERROR;
     }
-    /* A parent component renamed between admission and open moves the object;
-     * refuse rather than write outside the root. Do not unlink by path here,
-     * which could now name a different file. Nothing has been truncated yet:
-     * the file was only created if it was absent, so a refusal leaves any
-     * existing contents untouched. */
-    if (descriptor_path(fd, resolved) &&
-        !path_under_local_root(resolved)) {
+    /* A parent component renamed between admission and open moves the object.
+     * Where the platform exposes a descriptor path, both a failure to name the
+     * object and a name outside the root refuse the write. Where it exposes
+     * none, the admission check plus O_NOFOLLOW is the documented weaker
+     * guard. Do not unlink by path here, which could now name a different
+     * file. Nothing has been truncated yet: the file was only created if it
+     * was absent, so a refusal leaves any existing contents untouched. */
+#if OUTPUT_DESCRIPTOR_PATH_AVAILABLE
+    if (!descriptor_path(fd, resolved) || !path_under_local_root(resolved)) {
         (void)close(fd);
         puts("outcome=host-error reason=host");
         return EXIT_HOST_ERROR;
     }
+#endif
     /* Only now mutate the validated object: truncate through the descriptor,
      * never through the path. */
     if (ftruncate(fd, 0) != 0) {
