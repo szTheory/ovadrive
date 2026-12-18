@@ -19,6 +19,7 @@ bg0_image="$scratch/bg0 image"
 bg0_off_image="$scratch/bg0 off image"
 bg0_mode5_image="$scratch/bg0 mode5 image"
 bg0_wrong_palette_image="$scratch/bg0 wrong palette image"
+swapped_image="$scratch/bg0 swapped image"
 vce_disabled_image="$scratch/vce disabled image"
 stop_image="$scratch/guest stop image"
 wrong="$scratch/modified image"
@@ -368,6 +369,39 @@ rom_write 0x0304 0x0500
 rom_jr_self
 new_bg0_image "$bg0_mode5_image"
 
+# The swapped-order fixture enables BG0 (0x0400) alone while no KING BG0 state
+# exists, then runs a countdown that crosses one raster wrap. A same-frame
+# reorder is invisible because composition runs only at the line-0 wrap, so the
+# swap must cross a wrap: the first VCE-enabled composed frame is the uniform
+# entry-0 backdrop, never the tile.
+bg0_swapped_sequence() {
+    rom_write 0x0300 0x0001
+    rom_write 0x0304 0x0000
+    rom_write 0x0300 0x0002
+    rom_write 0x0304 0x0088
+    rom_write 0x0300 0x0000
+    rom_write 0x0304 0x0400
+    # MOVEA r2, 3
+    rom_word 0xa040
+    rom_word 0x0003
+    # outer: MOVEA r1, 0x8000 (sign-extended to -32768)
+    rom_word 0xa020
+    rom_word 0x8000
+    # inner: ADDI 1, r1, r1
+    rom_word 0xa421
+    rom_word 0x0001
+    # BNE inner (-4)
+    rom_word 0x95fc
+    # ADDI -1, r2, r2
+    rom_word 0xa442
+    rom_word 0xffff
+    # BNE outer (-14)
+    rom_word 0x95f2
+    rom_jr_self
+}
+bg0_swapped_sequence
+new_bg0_image "$swapped_image"
+
 # The same eligible mode-2 program with palette entry 17 = 0xFF88 instead of
 # 0x8088: Y 0xFF with neutral U and V converts to white, so the composed frame
 # must differ from the correct all-0x80 one. It is the wrong-palette control.
@@ -403,6 +437,7 @@ bg0_sha=$(digest "$bg0_image")
 bg0_off_sha=$(digest "$bg0_off_image")
 bg0_mode5_sha=$(digest "$bg0_mode5_image")
 bg0_wrong_palette_sha=$(digest "$bg0_wrong_palette_image")
+swapped_sha=$(digest "$swapped_image")
 vce_disabled_sha=$(digest "$vce_disabled_image")
 stop_sha=$(digest "$stop_image")
 
@@ -423,6 +458,7 @@ bg0_tool="$scratch/video-capture-bg0"
 bg0_off_tool="$scratch/video-capture-bg0-off"
 bg0_mode5_tool="$scratch/video-capture-bg0-mode5"
 bg0_wrong_palette_tool="$scratch/video-capture-bg0-wrong-palette"
+swapped_tool="$scratch/video-capture-bg0-swapped"
 vce_disabled_tool="$scratch/video-capture-vce-disabled"
 stop_tool="$scratch/video-capture-stop"
 nofollow_tool="$scratch/video-capture-no-nofollow"
@@ -434,6 +470,7 @@ sanitized_bg0="$scratch/video-capture-bg0-sanitized"
 sanitized_bg0_off="$scratch/video-capture-bg0-off-sanitized"
 sanitized_bg0_mode5="$scratch/video-capture-bg0-mode5-sanitized"
 sanitized_bg0_wrong_palette="$scratch/video-capture-bg0-wrong-palette-sanitized"
+sanitized_swapped="$scratch/video-capture-bg0-swapped-sanitized"
 sanitized_vce_disabled="$scratch/video-capture-vce-disabled-sanitized"
 sanitized_stop="$scratch/video-capture-stop-sanitized"
 
@@ -444,6 +481,7 @@ build "$bg0_tool" "$bg0_sha" "$cc"
 build "$bg0_off_tool" "$bg0_off_sha" "$cc"
 build "$bg0_mode5_tool" "$bg0_mode5_sha" "$cc"
 build "$bg0_wrong_palette_tool" "$bg0_wrong_palette_sha" "$cc"
+build "$swapped_tool" "$swapped_sha" "$cc"
 build "$vce_disabled_tool" "$vce_disabled_sha" "$cc"
 build "$stop_tool" "$stop_sha" "$cc"
 build "$nofollow_tool" "$loop_sha" "$cc" -DOVADRIVE_TEST_NO_NOFOLLOW
@@ -460,6 +498,8 @@ build "$sanitized_bg0_off" "$bg0_off_sha" "$clang" \
 build "$sanitized_bg0_mode5" "$bg0_mode5_sha" "$clang" \
     -fsanitize=address,undefined -fno-sanitize-recover=all
 build "$sanitized_bg0_wrong_palette" "$bg0_wrong_palette_sha" "$clang" \
+    -fsanitize=address,undefined -fno-sanitize-recover=all
+build "$sanitized_swapped" "$swapped_sha" "$clang" \
     -fsanitize=address,undefined -fno-sanitize-recover=all
 build "$sanitized_vce_disabled" "$vce_disabled_sha" "$clang" \
     -fsanitize=address,undefined -fno-sanitize-recover=all
@@ -763,6 +803,25 @@ check_in "$root" 0 "$captured_bg0_masked" "$bg0_tool" \
     exit 1
 }
 
+# The swapped-order control enables BG0 before any KING BG0 state exists and
+# crosses one wrap, so the unchanged --run-vce captures the uniform backdrop:
+# nonblack=0, byte-identical to the independently built all-zero PPM and
+# required to differ from the tile. A regression back to the tile, or a
+# same-frame swap that never crosses a wrap, fails here.
+captured_swapped='frame=captured counter=1 width=512 height=480 pixels=245760 nonblack=0
+outcome=captured format=ppm bytes=737295 attempts=179508'
+check_in "$root" 0 "$captured_swapped" "$swapped_tool" \
+    --run-vce "$swapped_image" 200000 5000 .local/swapped.ppm
+[ "$(wc -c <"$root/.local/swapped.ppm" | tr -d ' ')" -eq 737295 ] &&
+    cmp -s "$root/.local/swapped.ppm" "$expected_ppm" || {
+    printf '%s\n' 'The swapped-order PPM was not the all-zero backdrop.' >&2
+    exit 1
+}
+! cmp -s "$root/.local/swapped.ppm" "$expected_vce_ppm" || {
+    printf '%s\n' 'The swapped-order PPM did not differ from the tile.' >&2
+    exit 1
+}
+
 # The authored mode-5 fixture writes an eligible non-BAT 16M BG0 state before
 # the first wrap, so the unchanged --run captures the linear bitmap over the
 # entry-0 backdrop: every pixel is the direct-colour Y 0x80/U 0x80/V 0x80,
@@ -924,6 +983,16 @@ check_in "$root" 0 "$captured_bg0_masked" asan "$sanitized_bg0" \
     --run-vce-masked "$bg0_image" 200000 5000 .local/bg0-masked-sanitized.ppm
 cmp -s "$root/.local/bg0-masked-sanitized.ppm" "$expected_ppm" || {
     printf '%s\n' 'The sanitized BG0-masked capture was not the backdrop.' >&2
+    exit 1
+}
+check_in "$root" 0 "$captured_swapped" asan "$sanitized_swapped" \
+    --run-vce "$swapped_image" 200000 5000 .local/swapped-sanitized.ppm
+cmp -s "$root/.local/swapped-sanitized.ppm" "$expected_ppm" || {
+    printf '%s\n' 'The sanitized swapped-order capture was not the backdrop.' >&2
+    exit 1
+}
+! cmp -s "$root/.local/swapped-sanitized.ppm" "$expected_vce_ppm" || {
+    printf '%s\n' 'The sanitized swapped-order capture did not differ from the tile.' >&2
     exit 1
 }
 check_in "$root" 0 "$captured_bg0_off" asan "$sanitized_bg0_off" \
