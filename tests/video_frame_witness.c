@@ -1390,7 +1390,7 @@ static void mutate_bg0_mode_two_without_bat_bit(struct pcfx_machine *machine)
 
 static void mutate_bg0_size_width_out_of_range(struct pcfx_machine *machine)
 {
-    machine->king_bg0.size = UINT32_C(0x2233);
+    machine->king_bg0.size = UINT32_C(0x2222);
 }
 
 static void mutate_bg0_size_main_sub_mismatch(struct pcfx_machine *machine)
