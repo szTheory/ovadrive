@@ -321,9 +321,11 @@ static bool descriptor_path(int fd, char resolved[PATH_BUFFER])
 }
 #endif
 
-/* Discard the record only when the path still names the object the descriptor
- * opened (same device and inode). A mismatch leaves the partial file in place
- * and the caller still reports the host error. */
+/* Discard a record this process created. It is removed only when the path still
+ * names the object the descriptor opened (same device and inode), so a file
+ * swapped in at the path is never deleted. A mismatch leaves the file in place
+ * and the caller still reports the host error. This is never called for a
+ * pre-existing file the tool did not create. */
 static void discard_output(const char *path, const struct stat *identity)
 {
     struct stat now;
@@ -413,8 +415,9 @@ static uint32_t count_nonblack(const uint32_t *pixels, size_t count)
 
 /* Open only after admission: create a missing file with O_EXCL, reopen an
  * existing one without creating or truncating, then re-check the opened
- * descriptor and truncate through it. Any failure is a host error with no
- * path or digest in the message. */
+ * descriptor and truncate through it. On any failure a file this process
+ * created is removed and a pre-existing file is never deleted. Any failure is
+ * a host error with no path or digest in the message. */
 static int write_record(const char *path, uint32_t bg0_enabled,
                         uint32_t bg0_draw_priority_nonzero,
                         uint32_t bg0_microprogram_enabled,
@@ -445,16 +448,34 @@ static int write_record(const char *path, uint32_t bg0_enabled,
         puts("outcome=host-error reason=host");
         return EXIT_HOST_ERROR;
     }
-    if (fstat(fd, &info) != 0 || !S_ISREG(info.st_mode)) {
+    if (fstat(fd, &info) != 0) {
         (void)close(fd);
+        /* No identity to compare, but O_EXCL proves this process created the
+         * file, so a created one is removed by path; a pre-existing one is
+         * never touched. */
+        if (created) {
+            (void)remove(path);
+        }
+        puts("outcome=host-error reason=host");
+        return EXIT_HOST_ERROR;
+    }
+    if (!S_ISREG(info.st_mode)) {
+        (void)close(fd);
+        if (created) {
+            discard_output(path, &info);
+        }
         puts("outcome=host-error reason=host");
         return EXIT_HOST_ERROR;
     }
     /* A parent component renamed between admission and open moves the object;
-     * nothing is truncated yet, so a refusal leaves existing contents intact. */
+     * nothing is truncated yet, so a refusal leaves existing contents intact
+     * and removes only a file this process created. */
 #if OUTPUT_DESCRIPTOR_PATH_AVAILABLE
     if (!descriptor_path(fd, resolved) || !path_under_local_root(resolved)) {
         (void)close(fd);
+        if (created) {
+            discard_output(path, &info);
+        }
         puts("outcome=host-error reason=host");
         return EXIT_HOST_ERROR;
     }
@@ -470,7 +491,9 @@ static int write_record(const char *path, uint32_t bg0_enabled,
     out = fdopen(fd, "wb");
     if (out == NULL) {
         (void)close(fd);
-        discard_output(path, &info);
+        if (created) {
+            discard_output(path, &info);
+        }
         puts("outcome=host-error reason=host");
         return EXIT_HOST_ERROR;
     }
@@ -501,7 +524,11 @@ static int write_record(const char *path, uint32_t bg0_enabled,
         written = false;
     }
     if (!written) {
-        discard_output(path, &info);
+        /* A partial write damaged a created file, so remove it; a pre-existing
+         * file the tool did not create is left in place. */
+        if (created) {
+            discard_output(path, &info);
+        }
         puts("outcome=host-error reason=host");
         return EXIT_HOST_ERROR;
     }
