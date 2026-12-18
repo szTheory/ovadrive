@@ -38,6 +38,11 @@ fi
 # path; a directory or suffix prefix would let a capture hide behind it. The
 # history branch reads added paths only, so its cost stays proportional to the
 # commits that touched these suffixes rather than every blob.
+#
+# Record and log rules match the names this project actually derives (the stock
+# observer's record, the release evidence) rather than every *.txt/*.log: a
+# blanket rule would reject LICENSE.txt, CMakeLists.txt or ordinary notes.
+# Raw state keeps its own unambiguous suffixes.
 authored='tests/fixtures/authored-control.ppm'
 set -- \
     ':(top,icase)*.png' ':(top,icase)*.jpg' ':(top,icase)*.jpeg' \
@@ -53,7 +58,9 @@ set -- \
     ':(top,icase)*.flac' ':(top,icase)*.m4a' ':(top,icase)*.ogg' \
     ':(top,icase)*.opus' ':(top,icase)*.aac' ':(top,icase)*.mp3' \
     ':(top,icase)*.aiff' \
-    ':(top,icase)*.txt' ':(top,icase)*.log' \
+    ':(top,icase)*stock*.txt' ':(top,icase)*stock*.log' \
+    ':(top,icase)*record*.txt' ':(top,icase)*record*.log' \
+    ':(top,icase)*evidence*.txt' ':(top,icase)*evidence*.log' \
     ':(top,icase)*.vram' ':(top,icase)*.pal'
 if [ "$mode" = --index ]; then
     captures=$(git ls-files -- "$@" ":(top,exclude)$authored")

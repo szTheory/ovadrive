@@ -127,14 +127,27 @@ public_check=$PWD/tools/check-public-tree.sh
     git -C "$repo" add tests/fixtures/other.ppm
     hygiene_case near-miss-fixture 1 'capture image'
 
-    # A derived record, log, VRAM dump or palette dump is rejected by suffix.
-    # Each suffix gets its own repo so one missing rule cannot be masked.
-    for suffix_case in record.txt frame.vram dump.pal run.log; do
+    # A derived record, log, VRAM dump or palette dump is rejected by its name
+    # or suffix. Each case gets its own repo so one missing rule cannot be
+    # masked. Record and log names match the observer's and release evidence
+    # shapes, not every text file.
+    for suffix_case in record.txt frame.vram dump.pal stock-run.log \
+        stock-observer-record.txt; do
         case_name=$(printf '%s' "$suffix_case" | tr '.' '-')
         repo=$(hygiene_repo "staged-$case_name")
         printf 'derived=1\n' >"$repo/$suffix_case"
         git -C "$repo" add "$suffix_case"
         hygiene_case "staged-$case_name" 1 'capture image'
+    done
+
+    # An ordinary tracked text file is not a derived record: the narrowed rule
+    # must accept it, so the false positive cannot land silently.
+    for ordinary in LICENSE.txt CMakeLists.txt notes.log; do
+        case_name=$(printf '%s' "$ordinary" | tr '.' '-')
+        repo=$(hygiene_repo "ordinary-$case_name")
+        printf 'authored text\n' >"$repo/$ordinary"
+        git -C "$repo" add "$ordinary"
+        hygiene_case "ordinary-$case_name" 0 ''
     done
 
     # The legitimate writers and docs carry the record key names and pass:
