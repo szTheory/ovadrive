@@ -26,6 +26,15 @@
 #define PCFX_ACTIVE_FIRST_LINE UINT32_C(22)
 #define PCFX_ACTIVE_LAST_LINE UINT32_C(261)
 
+/* The largest frame the shared seam declares, its pixel capacity, and the
+ * encoder palette entries the machine owns. A frame reports its own width and
+ * height so a wider mode is never silently cropped. */
+#define PCFX_VIDEO_FRAME_MAX_WIDTH UINT32_C(512)
+#define PCFX_VIDEO_FRAME_MAX_HEIGHT UINT32_C(480)
+#define PCFX_VIDEO_FRAME_MAX_PIXELS \
+    (PCFX_VIDEO_FRAME_MAX_WIDTH * PCFX_VIDEO_FRAME_MAX_HEIGHT)
+#define PCFX_VIDEO_PALETTE_ENTRIES UINT32_C(512)
+
 /* Longest drive command block, and the length of its sense reply. */
 #define PCFX_DRIVE_COMMAND_SIZE 12U
 #define PCFX_DRIVE_SENSE_SIZE 18U
@@ -146,6 +155,27 @@ struct pcfx_video_observation {
     uint32_t king_bg_bat[4];
     uint32_t king_bg_cg[4];
     uint32_t king_writes_since_sample;
+};
+
+/* Machine-owned frame and compositor state. All zero is cold reset: the seam
+ * is disabled and no frame has been composed. A host sets enabled after a cold
+ * reset; the guest cannot read the block. pixels holds the last completed
+ * frame as XRGB8888, a little-endian uint32_t of 0x00RRGGBB, row-major with no
+ * padding. palette and compositor_control are structural storage for the VCE
+ * state Phase 9 retains; nothing writes content into them yet. The machine is
+ * single-threaded: composition publishes valid and counter after the pixels so
+ * a consumer that sees them sees a complete frame. sizeof(struct
+ * pcfx_machine) grows by 984088 bytes (about 28 percent), so machines stay
+ * heap-allocated and are never declared on the stack. */
+struct pcfx_video_frame {
+    bool enabled;
+    bool valid;       /* A frame has been composed since enable/reset. */
+    uint64_t counter; /* Completed frames; monotonic. */
+    uint16_t width;   /* Pixels per row in the last completed frame. */
+    uint16_t height;  /* Rows in the last completed frame. */
+    uint16_t compositor_control;
+    uint16_t palette[PCFX_VIDEO_PALETTE_ENTRIES];
+    uint32_t pixels[PCFX_VIDEO_FRAME_MAX_PIXELS];
 };
 
 struct pcfx_stop {
@@ -305,6 +335,10 @@ struct pcfx_machine {
     bool video_fast_dots;
     /* Derived observation a host tool opts into after a cold reset. */
     struct pcfx_video_observation video_observation;
+    /* Machine-owned frame and compositor seam, gated off until a host enables
+     * it after a cold reset. Kept immediately after the observation block so
+     * the derived-state span is contiguous. */
+    struct pcfx_video_frame video_frame;
     /* Backup memory write enables: bit 0 internal, bit 1 external. */
     uint8_t backup_control;
     /* Blank at every cold reset; nothing is persisted. */

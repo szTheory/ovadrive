@@ -308,8 +308,13 @@ void pcfx_video_advance(struct pcfx_machine *machine, uint64_t clock)
             finish_transfers(machine, chip, next);
         }
         advance_video(raster, next);
-        if (raster->line == 0U && machine->video_observation.enabled) {
-            pcfx_video_observe_frame(machine);
+        if (raster->line == 0U) {
+            if (machine->video_observation.enabled) {
+                pcfx_video_observe_frame(machine);
+            }
+            if (machine->video_frame.enabled) {
+                pcfx_video_compose_frame(machine);
+            }
         }
         for (unsigned chip = 0U; chip < 2U; ++chip) {
             start_line(machine, chip);
@@ -510,6 +515,24 @@ void pcfx_video_observe_frame(struct pcfx_machine *machine)
         observation->nonuniform_pc = machine->pc;
         observation->nonuniform_layers = layers;
     }
+}
+
+void pcfx_video_compose_frame(struct pcfx_machine *machine)
+{
+    struct pcfx_video_frame *frame = &machine->video_frame;
+    uint32_t width = PCFX_VIDEO_FRAME_MAX_WIDTH;
+    uint32_t height = PCFX_VIDEO_FRAME_MAX_HEIGHT;
+
+    /* Nothing retained tells us a palette or a layer yet: black is the honest
+     * frame until Phase 9 retains the VCE palette and Phase 10 renders BG0.
+     * Phase 8 reads no retained state; composition is a function of the wrap
+     * alone. */
+    memset(frame->pixels, 0, sizeof(frame->pixels));
+    frame->width = (uint16_t)width;
+    frame->height = (uint16_t)height;
+    /* Publish last: a consumer that sees valid/counter sees complete pixels. */
+    frame->valid = true;
+    ++frame->counter;
 }
 
 /* A video controller data write at the low port. The port carries only the

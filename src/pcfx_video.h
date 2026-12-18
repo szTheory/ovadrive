@@ -42,5 +42,9 @@ void pcfx_video_observe_vce_mode(struct pcfx_machine *machine, uint32_t word);
 /* Samples the frame predicate at the raster line-0 wrap. Call only while
  * observation is enabled; it changes no raster, clock or status. */
 void pcfx_video_observe_frame(struct pcfx_machine *machine);
+/* Composes a frame at the raster line-0 wrap. Call only at the line-0 wrap
+ * while video_frame.enabled; it writes only machine->video_frame, reads no
+ * port or status path, advances no raster or clock, and makes no host call. */
+void pcfx_video_compose_frame(struct pcfx_machine *machine);
 
 #endif
