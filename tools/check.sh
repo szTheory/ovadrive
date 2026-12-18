@@ -148,7 +148,7 @@ posix_runner=yes
 case $(uname -s) in
     MINGW* | MSYS* | CYGWIN*)
         posix_runner=no
-        printf '%s\n' '# firmware-runner=skipped, machine-speed=skipped, publish-release=skipped (require POSIX)'
+        printf '%s\n' '# firmware-runner=skipped, machine-speed=skipped, publish-release=skipped, stock-observer=skipped (require POSIX)'
         ;;
 esac
 
@@ -272,6 +272,48 @@ sh tests/video_probe.sh "$cc_command" "$clang_command" \
 mkdir "$scratch/video-capture-harness"
 sh tests/video_capture.sh "$cc_command" "$clang_command" \
     "$scratch/video-capture-harness"
+
+# The stock observer links the three machine sources behind the declared query:
+# that build needs no BIOS, so it proves the seam on every run. The two v0.3
+# debts the seam removes are a quoted .c include and an embedded digest; each
+# grep control is proven live on a planted file first.
+half=0123456789abcdef0123456789abcdef
+printf '%s\n' '#include "planted.c"' >"$scratch/planted-include.c"
+printf 'literal=%s%s\n' "$half" "$half" >"$scratch/planted-digest.txt"
+grep -qE '#include[[:space:]]*"[^"]*\.c"' "$scratch/planted-include.c" &&
+    grep -qE '[0-9a-f]{64}' "$scratch/planted-digest.txt" || {
+    printf '%s\n' 'The stock observer static controls did not match their planted copies.' >&2
+    exit 1
+}
+! grep -qE '#include[[:space:]]*"[^"]*\.c"' tools/stock-observer.c ||
+    {
+        printf '%s\n' 'tools/stock-observer.c includes a .c file.' >&2
+        exit 1
+    }
+! grep -qE '[0-9a-f]{64}' tools/stock-observer.c || {
+    printf '%s\n' 'tools/stock-observer.c embeds a firmware digest-like literal.' >&2
+    exit 1
+}
+"$cc_command" -std=c11 -O2 -Wall -Wextra -Wpedantic -Werror -Isrc \
+    src/pcfx_machine.c src/pcfx_adpcm.c src/pcfx_video.c tools/stock-observer.c \
+    -o "$scratch/stock-observer"
+
+# The stock observer: a skip path, then the real two-cold-boot run when a
+# qualified BIOS is configured. Only exit 0 or the skip status 6 is accepted.
+mkdir "$scratch/stock-observer-harness"
+stock_status=0
+sh tests/stock_observer.sh "$cc_command" "$clang_command" \
+    "$scratch/stock-observer-harness" || stock_status=$?
+if [ "$stock_status" -ne 0 ] && [ "$stock_status" -ne 6 ]; then
+    printf 'The stock observer harness failed with status %s.\n' \
+        "$stock_status" >&2
+    exit 1
+fi
+if [ "$stock_status" -eq 6 ]; then
+    printf '%s\n' 'stock-observer=skipped'
+else
+    printf '%s\n' 'stock-observer=passed'
+fi
 
 # A build for real firmware reports whether the RAM word matched, never the word.
 "$cc_command" -std=c11 -Wall -Wextra -Wpedantic -Werror "$fixture_identity" \
@@ -402,7 +444,7 @@ analyzed='src/pcfx_machine.c src/pcfx_adpcm.c src/pcfx_video.c src/pcfx_diagnost
     tests/data_disc_witness.c tests/libretro_witness.c tests/video_probe_witness.c
     tests/video_frame_witness.c'
 if [ "$posix_runner" = yes ]; then
-    analyzed="$analyzed tools/firmware-runner.c tools/machine-speed.c tools/video-probe.c tools/video-capture.c"
+    analyzed="$analyzed tools/firmware-runner.c tools/machine-speed.c tools/video-probe.c tools/video-capture.c tools/stock-observer.c"
 fi
 for source in $analyzed; do
     if ! analyze "$source"; then

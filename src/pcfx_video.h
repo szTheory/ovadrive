@@ -1,4 +1,5 @@
-/* Private to the machine: the video side behind its ports. */
+/* The machine's video side behind its ports, and the host-facing derived
+ * queries the core and the tools share. */
 #ifndef PCFX_VIDEO_H
 #define PCFX_VIDEO_H
 
@@ -41,6 +42,10 @@ bool pcfx_vce_interlaced(uint16_t control);
 uint16_t pcfx_vce_frame_lines(uint16_t control);
 /* Picture mode bits 6 and 7: how the VCE combines the two video controllers. */
 uint16_t pcfx_vce_vdc_combine(uint16_t control);
+/* Whether the retained state passes every reference gate and every
+ * CanDrawBG_Fast condition for BG0, so the next composition draws the layer.
+ * Reads retained state only; changes nothing. */
+bool pcfx_bg0_simple_eligible(const struct pcfx_machine *machine);
 /* A status read, which clears the latched events. */
 uint32_t pcfx_video_read_vdc_status(struct pcfx_machine *machine,
                                     unsigned chip);

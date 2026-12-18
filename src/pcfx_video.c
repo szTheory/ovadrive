@@ -697,7 +697,7 @@ static bool pcfx_bg0_microprogram_is_conventional(
  * never an approximation. This reproduces CanDrawBG_Fast for the two branches
  * this renderer decodes: mode 2 with BAT bit 3 and mode 5 without it. A mode-5
  * state with BAT bit 3 set still declines. */
-static bool pcfx_bg0_simple_eligible(const struct pcfx_machine *machine)
+bool pcfx_bg0_simple_eligible(const struct pcfx_machine *machine)
 {
     const struct pcfx_video_frame *frame = &machine->video_frame;
     const struct pcfx_king_bg0 *bg = &machine->king_bg0;
