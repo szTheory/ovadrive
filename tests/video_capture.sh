@@ -23,7 +23,7 @@ mkdir -p "$o2_objects" "$san_objects"
 for source in pcfx_machine pcfx_adpcm pcfx_video; do
     $cc -std=c11 -O2 -Wall -Wextra -Wpedantic -Werror -Isrc \
         -c "src/$source.c" -o "$o2_objects/$source.o"
-    $clang -std=c11 -Wall -Wextra -Wpedantic -Werror \
+    $clang -std=c11 -O2 -Wall -Wextra -Wpedantic -Werror \
         -fsanitize=address,undefined -fno-sanitize-recover=all \
         -fno-omit-frame-pointer -Isrc -c "src/$source.c" \
         -o "$san_objects/$source.o"
