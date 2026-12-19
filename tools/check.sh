@@ -399,10 +399,10 @@ sh tests/video_capture.sh "$cc_command" "$clang_command" \
     "$scratch/video-capture-harness"
 stage_end
 
-# The stock observer links the three machine sources behind the declared query:
-# that build needs no BIOS, so it proves the seam on every run. The two v0.3
-# debts the seam removes are a quoted .c include and an embedded digest; each
-# grep control is proven live on a planted file first.
+# The stock observer harness builds and runs the three machine sources behind
+# the declared query; that build needs no BIOS, so the seam is proven on every
+# run. The two v0.3 debts the seam removes are a quoted .c include and an
+# embedded digest; each grep control is proven live on a planted file first.
 stage_begin stock-observer
 half=0123456789abcdef0123456789abcdef
 printf '%s\n' '#include "planted.c"' >"$scratch/planted-include.c"
@@ -424,8 +424,6 @@ pass stock-observer-no-c-include
     exit 1
 }
 pass stock-observer-no-digest
-link_o2_plain "$cc_command" tools/stock-observer.c \
-    -o "$scratch/stock-observer"
 
 # The stock observer: a skip path, then the real two-cold-boot run when a
 # qualified BIOS is configured. Only exit 0 or the skip status 6 is accepted.
