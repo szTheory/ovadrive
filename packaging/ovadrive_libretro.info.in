@@ -1,6 +1,6 @@
 display_name = "Ovadrive PC-FX Preview"
 corename = "Ovadrive"
-display_version = "0.1"
+display_version = "@VERSION@"
 supported_extensions = "ovd|ovm"
 supports_no_game = "false"
 firmware_count = "0"

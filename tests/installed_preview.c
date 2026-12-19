@@ -12,6 +12,13 @@
 
 #include <dlfcn.h>
 
+/* The version has one tracked source, the VERSION file at the repository root,
+ * supplied by the package script as -DOVADRIVE_VERSION. There is no compiled
+ * default, so a build that omits the define fails here. */
+#ifndef OVADRIVE_VERSION
+#error "OVADRIVE_VERSION must be defined by the build (see VERSION)"
+#endif
+
 #define EXPECTED_NEUTRAL_PIXEL UINT32_C(0xff000000)
 #define EXPECTED_A_PIXEL UINT32_C(0xff010101)
 #define EXPECTED_NEUTRAL_PCM INT16_C(-8192)
@@ -262,7 +269,7 @@ static bool metadata_matches_abi(const char *path,
     struct metadata_field fields[] = {
         {"display_name", "Ovadrive PC-FX Preview", 0U, false},
         {"corename", "Ovadrive", 0U, false},
-        {"display_version", "0.1", 0U, false},
+        {"display_version", OVADRIVE_VERSION, 0U, false},
         {"supported_extensions", "ovd|ovm", 0U, false},
         {"supports_no_game", "false", 0U, false},
         {"firmware_count", "0", 0U, false},

@@ -88,10 +88,17 @@ version_define="-DOVADRIVE_VERSION=\"$version\""
     src/pcfx_machine.c src/pcfx_adpcm.c src/pcfx_video.c src/pcfx_diagnostic.c src/ovadrive_libretro.c \
     -o "$stage/ovadrive_libretro.so"
 "$cc_command" -std=c11 -Wall -Wextra -Wpedantic -Werror \
-    -Isrc -Itests -Ithird_party/libretro tests/installed_preview.c -ldl \
-    -o "$work/installed-preview"
+    -Isrc -Itests -Ithird_party/libretro "$version_define" \
+    tests/installed_preview.c -ldl -o "$work/installed-preview"
 
-cp packaging/ovadrive_libretro.info "$stage/ovadrive_libretro.info"
+# Generate the installed info file from the tracked template. The placeholder
+# must be gone; a surviving placeholder means the substitution failed.
+sed "s/@VERSION@/$version/" packaging/ovadrive_libretro.info.in \
+    > "$stage/ovadrive_libretro.info"
+! grep -Fq '@VERSION@' "$stage/ovadrive_libretro.info" || {
+    printf '%s\n' 'The generated info file kept the version placeholder.' >&2
+    exit 1
+}
 "$work/installed-preview" --write-fixture diagnostic "$stage/diagnostic.ovd"
 "$work/installed-preview" --write-fixture seam "$stage/seam.ovm"
 "$work/installed-preview" --write-fixture seam-control "$stage/seam-control.ovm"
