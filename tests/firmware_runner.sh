@@ -287,5 +287,9 @@ check 2 'outcome=wrong-result pc=0xffffff32 stepped-pc=0xffffff30 ram-address=0x
 check 4 'outcome=budget-exhausted limit=attempts pc=0xffffff30 attempts=47' \
     "$irq" --run "$irq_fixture" 47 5000 0xffffff32 0x40 0xfe90
 
-printf 'pass firmware-runner cases=%s\n' "$cases"
+if [ "${OVADRIVE_SANITIZED:-}" = 1 ]; then
+    printf 'pass sanitized-firmware-runner cases=%s\n' "$cases"
+else
+    printf 'pass firmware-runner cases=%s\n' "$cases"
+fi
 printf '%s\n' '# firmware admission and bounded cold-reset replay passed'

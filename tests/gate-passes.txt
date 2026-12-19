@@ -376,6 +376,7 @@ extended fetch at top of ROM stops before wraparound
 firmware-runner cases=55
 floating point is unsupported
 fresh KING memory reads zero
+gate-passes-recorded
 guest reads authored sector and drives independent pad A/V
 hygiene-authored-fixture
 hygiene-bare-base64
@@ -491,6 +492,13 @@ reset replays guest and output deterministically
 reset returns the picture mode to zero
 reset selects encoder register zero
 restarting loads a full period
+sanitized-data-disc
+sanitized-firmware-runner cases=55
+sanitized-libretro
+sanitized-reset
+sanitized-v810
+sanitized-video-frame
+sanitized-video-probe
 sanitizers
 select 0x0a is still discarded while select 0x01 is kept
 select-2 writes land at consecutive entries from offset 0

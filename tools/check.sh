@@ -24,10 +24,15 @@ stage_end() {
     printf 'stage=%s elapsed-ms=%s\n' "$stage_name" \
         $(( (stage_stop - stage_start) / 1000 ))
 }
-pass() { printf 'pass %s\n' "$1"; }
+pass() {
+    printf 'pass %s\n' "$1"
+    printf '%s\n' "$1" >>"$pass_names"
+}
 gate_start=$(now_us)
 
 scratch=$(mktemp -d "${TMPDIR:-/tmp}/ovadrive-check.XXXXXX")
+pass_names=$scratch/pass-names
+: >"$pass_names"
 cleanup() {
     if [ -n "${scratch:-}" ]; then
         rm -rf "$scratch"
@@ -37,6 +42,22 @@ trap cleanup EXIT
 trap 'cleanup; exit 129' HUP
 trap 'cleanup; exit 130' INT
 trap 'cleanup; exit 143' TERM
+
+# run_captured FILE COMMAND...: run a witness or harness with its output on
+# stdout and capture the TAP and pass names it emits, so the gate can verify
+# its own pass set against tests/gate-passes.txt.
+run_captured() {
+    captured_output=$1
+    shift
+    captured_status=0
+    "$@" >"$captured_output" 2>&1 || captured_status=$?
+    cat "$captured_output"
+    grep -E '^ok [0-9]+ - ' "$captured_output" |
+        sed -E 's/^ok [0-9]+ - //' >>"$pass_names" || :
+    grep -E '^pass ' "$captured_output" |
+        sed 's/^pass //' >>"$pass_names" || :
+    return "$captured_status"
+}
 
 stage_begin public-tree
 tools/check-public-tree.sh --index
@@ -328,12 +349,12 @@ stage_begin witnesses
 for witness in reset video_probe video_frame v810 data_disc; do
     link_o2 "$cc_command" "tests/${witness}_witness.c" \
         -o "$scratch/$witness-witness"
-    "$scratch/$witness-witness"
+    run_captured "$scratch/$witness.tap" "$scratch/$witness-witness"
 done
 link_o2 "$cc_command" -Itests -Ithird_party/libretro "$version_define" \
     "$obj/o2/ovadrive_libretro.o" tests/libretro_witness.c \
     -o "$scratch/libretro-witness"
-"$scratch/libretro-witness"
+run_captured "$scratch/libretro.tap" "$scratch/libretro-witness"
 stage_end
 
 if [ "$posix_runner" = yes ]; then
@@ -378,8 +399,10 @@ link_o0 "$cc_command" "$irq_identity" \
     tools/firmware-runner.c -o "$scratch/irq-runner"
 # The private capture tool is built only by its own harness.
 mkdir "$scratch/firmware-controls" "$scratch/firmware-controls-sanitized"
-sh tests/firmware_runner.sh "$scratch/firmware-runner" "$scratch/authored-runner" \
-    "$scratch/firmware-controls" "$scratch/jump-runner" "$scratch/sysreg-runner" \
+run_captured "$scratch/firmware.log" \
+    sh tests/firmware_runner.sh "$scratch/firmware-runner" \
+    "$scratch/authored-runner" "$scratch/firmware-controls" \
+    "$scratch/jump-runner" "$scratch/sysreg-runner" \
     "$scratch/window-runner" "$scratch/backup-runner" "$scratch/raster-runner" \
     "$scratch/select-runner" "$scratch/king-runner" "$scratch/other-stop-runner" \
     "$scratch/drive-runner" "$scratch/irq-runner" "$scratch/atn-runner"
@@ -388,14 +411,16 @@ stage_end
 # The video probe's authored fixtures, admission cases and per-layer records.
 stage_begin video-probe
 mkdir "$scratch/video-probe-harness"
-sh tests/video_probe.sh "$cc_command" "$clang_command" \
+run_captured "$scratch/video-probe.log" \
+    sh tests/video_probe.sh "$cc_command" "$clang_command" \
     "$scratch/video-probe-harness"
 stage_end
 
 # The private capture's authored fixtures, containment and output files.
 stage_begin video-capture
 mkdir "$scratch/video-capture-harness"
-sh tests/video_capture.sh "$cc_command" "$clang_command" \
+run_captured "$scratch/video-capture.log" \
+    sh tests/video_capture.sh "$cc_command" "$clang_command" \
     "$scratch/video-capture-harness"
 stage_end
 
@@ -613,6 +638,7 @@ if ! ASAN_OPTIONS=detect_leaks=0:halt_on_error=1 \
     cat "$scratch/sanitized.tap" >&2
     exit 1
 fi
+pass sanitized-reset
 link_san "$clang_command" tests/v810_witness.c \
     -o "$scratch/v810-witness-sanitized"
 if ! ASAN_OPTIONS=detect_leaks=0:halt_on_error=1 \
@@ -622,6 +648,7 @@ if ! ASAN_OPTIONS=detect_leaks=0:halt_on_error=1 \
     cat "$scratch/v810-sanitized.tap" >&2
     exit 1
 fi
+pass sanitized-v810
 link_san "$clang_command" tests/video_probe_witness.c \
     -o "$scratch/video-probe-witness-sanitized"
 if ! ASAN_OPTIONS=detect_leaks=0:halt_on_error=1 \
@@ -631,6 +658,7 @@ if ! ASAN_OPTIONS=detect_leaks=0:halt_on_error=1 \
     cat "$scratch/video-probe-sanitized.tap" >&2
     exit 1
 fi
+pass sanitized-video-probe
 link_san "$clang_command" tests/video_frame_witness.c \
     -o "$scratch/video-frame-witness-sanitized"
 if ! ASAN_OPTIONS=detect_leaks=0:halt_on_error=1 \
@@ -640,6 +668,7 @@ if ! ASAN_OPTIONS=detect_leaks=0:halt_on_error=1 \
     cat "$scratch/video-frame-sanitized.tap" >&2
     exit 1
 fi
+pass sanitized-video-frame
 link_san "$clang_command" tests/data_disc_witness.c \
     -o "$scratch/data-disc-witness-sanitized"
 if ! ASAN_OPTIONS=detect_leaks=0:halt_on_error=1 \
@@ -649,6 +678,7 @@ if ! ASAN_OPTIONS=detect_leaks=0:halt_on_error=1 \
     cat "$scratch/data-disc-sanitized.tap" >&2
     exit 1
 fi
+pass sanitized-data-disc
 link_san "$clang_command" -Itests -Ithird_party/libretro "$version_define" \
     "$obj/san/ovadrive_libretro.o" tests/libretro_witness.c \
     -o "$scratch/libretro-witness-sanitized"
@@ -659,6 +689,7 @@ if ! ASAN_OPTIONS=detect_leaks=0:halt_on_error=1 \
     cat "$scratch/libretro-sanitized.tap" >&2
     exit 1
 fi
+pass sanitized-libretro
 if [ "$posix_runner" = yes ]; then
 link_san_plain "$clang_command" "$fixture_identity" \
     tools/firmware-runner.c -o "$scratch/authored-runner-sanitized"
@@ -684,14 +715,17 @@ link_san_plain "$clang_command" "$drive_identity" \
     tools/firmware-runner.c -o "$scratch/drive-runner-sanitized"
 link_san_plain "$clang_command" "$irq_identity" \
     tools/firmware-runner.c -o "$scratch/irq-runner-sanitized"
-ASAN_OPTIONS=detect_leaks=0:halt_on_error=1 UBSAN_OPTIONS=halt_on_error=1 \
+run_captured "$scratch/firmware-sanitized.log" \
+    env ASAN_OPTIONS=detect_leaks=0:halt_on_error=1 \
+        UBSAN_OPTIONS=halt_on_error=1 OVADRIVE_SANITIZED=1 \
     sh tests/firmware_runner.sh "$scratch/firmware-runner" \
     "$scratch/authored-runner-sanitized" "$scratch/firmware-controls-sanitized" \
     "$scratch/jump-runner-sanitized" "$scratch/sysreg-runner-sanitized" \
     "$scratch/window-runner-sanitized" "$scratch/backup-runner-sanitized" \
     "$scratch/raster-runner-sanitized" "$scratch/select-runner-sanitized" \
     "$scratch/king-runner-sanitized" "$scratch/other-stop-runner-sanitized" \
-    "$scratch/drive-runner-sanitized" "$scratch/irq-runner-sanitized" "$scratch/atn-runner-sanitized"
+    "$scratch/drive-runner-sanitized" "$scratch/irq-runner-sanitized" \
+    "$scratch/atn-runner-sanitized"
 fi
 pass sanitizers
 stage_end
@@ -829,6 +863,25 @@ if ! "$scratch/libretro-witness-planted" >"$scratch/planted-witness.log" 2>&1; t
 fi
 pass version-planted-define
 stage_end
+
+# The pass set is the phase's identity contract. Compare the names this run
+# emitted against the recorded list so a dropped control or sanitized block
+# fails the gate instead of only going stale.
+if [ "$posix_runner" = yes ]; then
+    gate_fresh=$scratch/gate-passes-fresh.txt
+    {
+        cat "$pass_names"
+        printf '%s\n' 'gate-passes-recorded'
+    } | LC_ALL=C sort -u >"$gate_fresh"
+    if ! diff tests/gate-passes.txt "$gate_fresh" \
+        >"$scratch/gate-passes.diff" 2>&1; then
+        printf '%s\n' \
+            'The gate pass set differs from tests/gate-passes.txt:' >&2
+        cat "$scratch/gate-passes.diff" >&2
+        exit 1
+    fi
+    pass gate-passes-recorded
+fi
 
 gate_stop=$(now_us)
 printf 'stage=total elapsed-ms=%s\n' $(( (gate_stop - gate_start) / 1000 ))
