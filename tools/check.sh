@@ -469,6 +469,17 @@ stage_begin media
     git -C "$repo" add blob.dat
     media_case binary 1 'media-rule=binary'
 
+    # A tracked filename containing a space must still have its content
+    # scanned: the whole path reaches git cat-file as one argument rather than
+    # word-split fragments. The clean a and b files make the split bug resolve
+    # silently instead of failing, so this control fails on the old loop.
+    repo=$(media_repo space-name)
+    printf 'clean\n' >"$repo/a"
+    printf 'clean\n' >"$repo/b"
+    { printf 'hello world\n'; printf 'x\000y\n'; } >"$repo/a b"
+    git -C "$repo" add a b 'a b'
+    media_case space-name 1 'media-rule=binary'
+
     # An archive name is rejected in index mode.
     repo=$(media_repo archive-suffix)
     printf 'authored stand-in\n' >"$repo/bundle.zip"

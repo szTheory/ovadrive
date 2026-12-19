@@ -171,7 +171,12 @@ if [ "$mode" = --index ]; then
     trap 'cleanup; exit 143' TERM
 
     blob=$scratch/blob
-    for f in $(git ls-files); do
+    # Read one path per line so a tracked filename containing whitespace reaches
+    # git cat-file as one argument instead of word-split fragments. Git leaves a
+    # space unquoted and quotes newline/tab names, so this line form covers the
+    # space case; an exotic quoted name fails closed in git cat-file.
+    git ls-files >"$scratch/files"
+    while IFS= read -r f; do
         [ "$f" = "$authored" ] && continue
         size=$(git cat-file -s ":$f")
         git cat-file blob ":$f" >"$blob"
@@ -212,7 +217,7 @@ if [ "$mode" = --index ]; then
             grep -q ' 00'; then
             media_rule binary
         fi
-    done
+    done <"$scratch/files"
 
     # A bare base64 run of 512 or more characters with no data-URI preamble.
     # Two 255-character chunks plus two characters are required because the
