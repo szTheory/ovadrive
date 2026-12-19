@@ -892,6 +892,66 @@ sh tools/check-release-notes.sh "$notes_tree" >/dev/null 2>&1 || {
     exit 1
 }
 pass release-notes
+
+# Planted missing file: an empty tree must fail notes-file.
+notes_empty=$scratch/release-notes-empty
+rm -rf "$notes_empty"
+mkdir -p "$notes_empty"
+notes_status=0
+sh tools/check-release-notes.sh "$notes_empty" >"$scratch/notes.log" 2>&1 ||
+    notes_status=$?
+if [ "$notes_status" -ne 1 ] ||
+    ! grep -Fq 'notes-rule=notes-file' "$scratch/notes.log"; then
+    cat "$scratch/notes.log" >&2
+    printf '%s\n' 'The notes check accepted a missing notes file.' >&2
+    exit 1
+fi
+pass release-notes-missing-file
+
+# Planted missing authored statement.
+notes_copy "$notes_tree"
+sed 's/authored content only/authored content/' RELEASE-NOTES.md \
+    >"$notes_tree/RELEASE-NOTES.md"
+notes_status=0
+sh tools/check-release-notes.sh "$notes_tree" >"$scratch/notes.log" 2>&1 ||
+    notes_status=$?
+if [ "$notes_status" -ne 1 ] ||
+    ! grep -Fq 'notes-rule=notes-authored' "$scratch/notes.log"; then
+    cat "$scratch/notes.log" >&2
+    printf '%s\n' 'The notes check accepted a missing authored statement.' >&2
+    exit 1
+fi
+pass release-notes-missing-authored
+
+# Planted stock claim.
+notes_copy "$notes_tree"
+printf '\nIncludes stock video of the boot sequence.\n' \
+    >>"$notes_tree/RELEASE-NOTES.md"
+notes_status=0
+sh tools/check-release-notes.sh "$notes_tree" >"$scratch/notes.log" 2>&1 ||
+    notes_status=$?
+if [ "$notes_status" -ne 1 ] ||
+    ! grep -Fq 'notes-rule=notes-stock-claim' "$scratch/notes.log"; then
+    cat "$scratch/notes.log" >&2
+    printf '%s\n' 'The notes check accepted a stock-claim sentence.' >&2
+    exit 1
+fi
+pass release-notes-stock-claim
+
+# Planted stale version: 0.1 must fail because the body names no earlier
+# package version and the rule's leading boundary excludes a preceding letter.
+notes_copy "$notes_tree"
+printf '0.1\n' >"$notes_tree/VERSION"
+notes_status=0
+sh tools/check-release-notes.sh "$notes_tree" >"$scratch/notes.log" 2>&1 ||
+    notes_status=$?
+if [ "$notes_status" -ne 1 ] ||
+    ! grep -Fq 'notes-rule=notes-version' "$scratch/notes.log"; then
+    cat "$scratch/notes.log" >&2
+    printf '%s\n' 'The notes check accepted a stale package version.' >&2
+    exit 1
+fi
+pass release-notes-stale-version
 stage_end
 
 # The pass set is the phase's identity contract. Compare the names this run
