@@ -84,6 +84,11 @@ frontend contract, the migration sites and the firmware digest policy. It is
 the upstream input for the Phase 19d migration, not a description of the
 current core.
 
+The version axes are stated there too: `VERSION` is the package version
+(`0.1.1`), while the `v0.1`-`v0.4` tags are source milestones. v0.5 is
+source-only, so `VERSION` is not bumped and the notes and tags stay as they
+are. The milestone tag is not the package version.
+
 The hooks and CI reject reserved private paths in the source index and
 reachable history. Hooks can be bypassed, so configure branch protection on
 `main` to require the `required` check.
