@@ -6,3 +6,11 @@
 /out/
 /dist/
 .DS_Store
+*.bin
+*.cue
+*.iso
+*.rom
+*.chd
+*.m3u
+*.pcfx
+*.img

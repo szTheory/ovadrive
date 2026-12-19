@@ -333,6 +333,87 @@ stage_begin hygiene
 )
 stage_end
 
+stage_begin media
+# Media hygiene: every rule must reject its planted case with its own
+# media-rule= token, and the clean case must pass, so a broken rule cannot pass
+# silently. This stage emits only media-control= diagnostics and no pass name,
+# so tests/gate-passes.txt stays byte-identical.
+(
+    # A hook's GIT_DIR or GIT_INDEX_FILE must not leak into the scratch repos.
+    # shellcheck disable=SC2046
+    unset $(git rev-parse --local-env-vars)
+    media_root=$scratch/media
+    mkdir -p "$media_root"
+
+    media_repo() {
+        git init -q "$media_root/$1"
+        printf '%s' "$media_root/$1"
+    }
+    # media_case NAME WANT TOKEN: run the index check in the prepared repo.
+    media_case() {
+        media_status=0
+        (cd "$media_root/$1" && "$public_check" --index) >"$scratch/media.log" 2>&1 ||
+            media_status=$?
+        if [ "$media_status" -ne "$2" ]; then
+            cat "$scratch/media.log" >&2
+            printf 'The media check returned %s for %s, expected %s.\n' \
+                "$media_status" "$1" "$2" >&2
+            exit 1
+        fi
+        if [ -n "$3" ] && ! grep -Fq "$3" "$scratch/media.log"; then
+            cat "$scratch/media.log" >&2
+            printf 'The media check did not name %s for %s.\n' "$3" "$1" >&2
+            exit 1
+        fi
+        printf 'media-control=%s\n' "$1"
+    }
+    # media_history_case NAME WANT TOKEN: run the added-history check.
+    media_history_case() {
+        media_status=0
+        (cd "$media_root/$1" && "$public_check" --history HEAD) \
+            >"$scratch/media.log" 2>&1 || media_status=$?
+        if [ "$media_status" -ne "$2" ]; then
+            cat "$scratch/media.log" >&2
+            printf 'The media history check returned %s for %s, expected %s.\n' \
+                "$media_status" "$1" "$2" >&2
+            exit 1
+        fi
+        if [ -n "$3" ] && ! grep -Fq "$3" "$scratch/media.log"; then
+            cat "$scratch/media.log" >&2
+            printf 'The media history check did not name %s for %s.\n' \
+                "$3" "$1" >&2
+            exit 1
+        fi
+        printf 'media-control=%s\n' "$1"
+    }
+
+    repo=$(media_repo media-suffix)
+    : >"$repo/game.bin"
+    git -C "$repo" add game.bin
+    media_case media-suffix 1 'media-rule=media-suffix'
+
+    repo=$(media_repo pcfx-rom)
+    : >"$repo/pcfx.rom"
+    git -C "$repo" add pcfx.rom
+    media_case pcfx-rom 1 'media-rule=pcfx-rom'
+
+    # An ordinary tracked text file is not media: the rule must accept it.
+    repo=$(media_repo clean-text)
+    printf 'authored text\n' >"$repo/notes.md"
+    git -C "$repo" add notes.md
+    media_case clean-text 0 ''
+
+    # A committed media file fails the added-history scan. The identity is
+    # explicit because CI runs this gate with no configured Git identity.
+    repo=$(media_repo history-media)
+    : >"$repo/game.bin"
+    git -C "$repo" add game.bin
+    git -C "$repo" -c user.name=media-check \
+        -c user.email=media-check@example.invalid commit -qm control
+    media_history_case history-media 1 'media-rule=media-suffix'
+)
+stage_end
+
 stage_begin build
 # One object set per compiler and flag flavour. The three core sources are
 # compiled once into each set; every binary below links the matching set.

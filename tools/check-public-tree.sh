@@ -4,6 +4,14 @@ set -eu
 root=$(git rev-parse --show-toplevel)
 cd "$root"
 
+# A media or archive path is denied by default. Every rule prints one stable
+# media-rule= token so a planted control can assert which rule fired, not just
+# that the script exited non-zero.
+media_rule() {
+    printf 'media-rule=%s\n' "$1" >&2
+    exit 1
+}
+
 case "${1:-}" in
     --index) [ "$#" -eq 1 ] ;;
     --history)
@@ -73,6 +81,27 @@ if [ -n "$captures" ]; then
     printf '%s\n' 'Public Git contains a capture image, video, raw file or derived record outside authored fixtures.' >&2
     exit 1
 fi
+
+# Media and archive names are denied by default: a ROM image, disc image or the
+# exact firmware file must not enter public Git even at zero bytes. The exact
+# firmware name is checked first so it reports its own token rather than the
+# broader suffix rule. History reads added paths only, so its cost stays
+# proportional to the commits that touched these suffixes.
+set -- \
+    ':(top,icase)*.bin' ':(top,icase)*.cue' ':(top,icase)*.iso' \
+    ':(top,icase)*.rom' ':(top,icase)*.chd' ':(top,icase)*.m3u' \
+    ':(top,icase)*.pcfx' ':(top,icase)*.img'
+if [ "$mode" = --index ]; then
+    exact_media=$(git ls-files -- ':(top,icase)pcfx.rom')
+    media_names=$(git ls-files -- "$@")
+else
+    exact_media=$(git log --full-history --diff-filter=A --name-only \
+        --pretty=format: "$revision" -- ':(top,icase)pcfx.rom')
+    media_names=$(git log --full-history --diff-filter=A --name-only \
+        --pretty=format: "$revision" -- "$@")
+fi
+[ -z "$exact_media" ] || media_rule pcfx-rom
+[ -z "$media_names" ] || media_rule media-suffix
 
 # Inline captures on the index only: the image data-URI prefix at any length,
 # or the base64 preamble followed by at least 128 base64 characters. A bare
