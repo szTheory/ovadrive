@@ -97,5 +97,11 @@ Keep machine-specific assets in ignored local directories or external storage.
 The source-only clone contains everything needed to run the source gate.
 
 The publish job runs `tools/publish-release.sh`, which checks the downloaded
-checksum and evidence before anything else. The workflow's `dry_run` input
-defaults to true and creates nothing; clear it, on `main`, to create the draft.
+checksum and evidence before anything else and refuses a missing notes file.
+The release body is the tracked `RELEASE-NOTES.md`, passed to `gh release
+create` as the notes-file argument, so the published wording is the reviewed
+file rather than generated notes. The workflow's `dry_run` input defaults to
+true and creates nothing; clear it, on `main`, to create the draft. The v0.4
+rehearsal run and its close state are recorded in
+[docs/release-rehearsal.md](release-rehearsal.md); read the run's job durations
+with the `gh api .../jobs` recipe above rather than duplicating it here.
