@@ -9,6 +9,14 @@
 #include <stdlib.h>
 #include <string.h>
 
+/* The version has one tracked source, the VERSION file at the repository
+ * root. Every build site passes it as -DOVADRIVE_VERSION; there is no compiled
+ * default, so a build that omits the define fails here instead of shipping a
+ * stale literal. */
+#ifndef OVADRIVE_VERSION
+#error "OVADRIVE_VERSION must be defined by the build (see VERSION)"
+#endif
+
 #define OVADRIVE_GUEST_INSTRUCTION_BUDGET UINT32_C(50000)
 /* A seam frame interval is about 119,665 guest instructions (measured), so the
  * diagnostic budget cannot reach one; this cap still bounds every call. */
@@ -332,7 +340,7 @@ void retro_get_system_info(struct retro_system_info *info)
         return;
     }
     info->library_name = "Ovadrive";
-    info->library_version = "0.1";
+    info->library_version = OVADRIVE_VERSION;
     info->valid_extensions = "ovd|ovm";
     info->need_fullpath = false;
     info->block_extract = false;

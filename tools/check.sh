@@ -252,6 +252,16 @@ if ! command -v "$clang_command" >/dev/null 2>&1; then
     exit 1
 fi
 
+# One tracked version source. Validate the value before it reaches sed or a
+# compiler flag, then build the define as one quoted word. OVADRIVE_VERSION
+# reaches every build site that compiles a source referencing it.
+version=$(sed -n '1p' VERSION)
+printf '%s\n' "$version" | grep -Eq '^[0-9]+\.[0-9]+(\.[0-9]+)?$' || {
+    printf '%s\n' 'VERSION must hold MAJOR.MINOR[.PATCH] for OVADRIVE_VERSION.' >&2
+    exit 1
+}
+version_define="-DOVADRIVE_VERSION=\"$version\""
+
 stage_begin build
 # One object set per compiler and flag flavour. The three core sources are
 # compiled once into each set; every binary below links the matching set.
@@ -267,10 +277,10 @@ for source in pcfx_machine pcfx_adpcm pcfx_video; do
     "$clang_command" $san_flags -c "src/$source.c" -o "$obj/san/$source.o"
 done
 "$cc_command" $o2_flags -c src/pcfx_diagnostic.c -o "$obj/o2/pcfx_diagnostic.o"
-"$cc_command" $o2_flags -Itests -Ithird_party/libretro \
+"$cc_command" $o2_flags -Itests -Ithird_party/libretro "$version_define" \
     -c src/ovadrive_libretro.c -o "$obj/o2/ovadrive_libretro.o"
 "$clang_command" $san_flags -c src/pcfx_diagnostic.c -o "$obj/san/pcfx_diagnostic.o"
-"$clang_command" $san_flags -Itests -Ithird_party/libretro \
+"$clang_command" $san_flags -Itests -Ithird_party/libretro "$version_define" \
     -c src/ovadrive_libretro.c -o "$obj/san/ovadrive_libretro.o"
 o0_objects="$obj/o0/pcfx_machine.o $obj/o0/pcfx_adpcm.o $obj/o0/pcfx_video.o"
 o2_objects="$obj/o2/pcfx_machine.o $obj/o2/pcfx_adpcm.o $obj/o2/pcfx_video.o"
@@ -287,7 +297,7 @@ for witness in reset video_probe video_frame v810 data_disc; do
         -o "$scratch/$witness-witness"
     "$scratch/$witness-witness"
 done
-"$cc_command" $o2_flags -Itests -Ithird_party/libretro $o2_link \
+"$cc_command" $o2_flags -Itests -Ithird_party/libretro "$version_define" $o2_link \
     "$obj/o2/ovadrive_libretro.o" tests/libretro_witness.c \
     -o "$scratch/libretro-witness"
 "$scratch/libretro-witness"
@@ -525,10 +535,12 @@ fi
 # -Werror does not cover analyzer findings; -analyzer-werror does.
 stage_begin analysis
 analyze() {
+    source=$1
+    shift
     "$clang_command" --analyze -std=c11 -Wall -Wextra -Wpedantic -Werror \
         -Xanalyzer -analyzer-werror -Xanalyzer -analyzer-output=text \
-        -Isrc -Itests -Ithird_party/libretro -o "$scratch/analysis.plist" "$1" \
-        >"$scratch/analyzer.log" 2>&1
+        -Isrc -Itests -Ithird_party/libretro -o "$scratch/analysis.plist" \
+        "$@" "$source" >"$scratch/analyzer.log" 2>&1
 }
 
 # Planted failure: a null dereference must be rejected.
@@ -548,10 +560,14 @@ if [ "$posix_runner" = yes ]; then
     analyzed="$analyzed tools/firmware-runner.c tools/machine-speed.c tools/video-probe.c tools/video-capture.c tools/stock-observer.c"
 fi
 for source in $analyzed; do
-    if ! analyze "$source"; then
-        cat "$scratch/analyzer.log" >&2
-        exit 1
-    fi
+    case $source in
+        src/ovadrive_libretro.c | tests/libretro_witness.c)
+            analyze "$source" "$version_define" ||
+                { cat "$scratch/analyzer.log" >&2; exit 1; } ;;
+        *)
+            analyze "$source" ||
+                { cat "$scratch/analyzer.log" >&2; exit 1; } ;;
+    esac
 done
 pass analysis
 stage_end
@@ -602,7 +618,7 @@ if ! ASAN_OPTIONS=detect_leaks=0:halt_on_error=1 \
     cat "$scratch/data-disc-sanitized.tap" >&2
     exit 1
 fi
-"$clang_command" $san_flags -Itests -Ithird_party/libretro $san_link \
+"$clang_command" $san_flags -Itests -Ithird_party/libretro "$version_define" $san_link \
     "$obj/san/ovadrive_libretro.o" tests/libretro_witness.c \
     -o "$scratch/libretro-witness-sanitized"
 if ! ASAN_OPTIONS=detect_leaks=0:halt_on_error=1 \

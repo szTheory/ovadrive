@@ -74,8 +74,17 @@ if ! command -v "$cc_command" >/dev/null 2>&1; then
     exit 1
 fi
 
+# One tracked version source, validated before it reaches sed or a compiler
+# flag. The define is one quoted word; OVADRIVE_VERSION has no compiled default.
+version=$(sed -n '1p' VERSION)
+printf '%s\n' "$version" | grep -Eq '^[0-9]+\.[0-9]+(\.[0-9]+)?$' || {
+    printf '%s\n' 'VERSION must hold MAJOR.MINOR[.PATCH] for OVADRIVE_VERSION.' >&2
+    exit 1
+}
+version_define="-DOVADRIVE_VERSION=\"$version\""
+
 "$cc_command" -std=c11 -O2 -Wall -Wextra -Wpedantic -Werror \
-    -fPIC -shared -Wl,-z,defs -Isrc -Ithird_party/libretro \
+    -fPIC -shared -Wl,-z,defs -Isrc -Ithird_party/libretro "$version_define" \
     src/pcfx_machine.c src/pcfx_adpcm.c src/pcfx_video.c src/pcfx_diagnostic.c src/ovadrive_libretro.c \
     -o "$stage/ovadrive_libretro.so"
 "$cc_command" -std=c11 -Wall -Wextra -Wpedantic -Werror \

@@ -310,6 +310,8 @@ static bool test_system_contract_and_format_gate(uint8_t *track)
     clear_outputs();
     if (system_info.library_name == NULL ||
         strcmp(system_info.library_name, "Ovadrive") != 0 ||
+        system_info.library_version == NULL ||
+        strcmp(system_info.library_version, OVADRIVE_VERSION) != 0 ||
         system_info.valid_extensions == NULL ||
         strcmp(system_info.valid_extensions, "ovd|ovm") != 0 ||
         system_info.need_fullpath || retro_api_version() != RETRO_API_VERSION ||
