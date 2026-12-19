@@ -12,6 +12,20 @@ media_rule() {
     exit 1
 }
 
+# The vendored ABI header is compared to its recorded SHA-256. A one-byte
+# mutation changes the contract without a visible source diff.
+header_digest() {
+    if command -v sha256sum >/dev/null 2>&1; then
+        header_sha256=$(sha256sum "$1")
+    else
+        header_sha256=$(shasum -a 256 "$1")
+    fi
+    header_sha256=${header_sha256%% *}
+    [ "$header_sha256" = \
+        '469b0fbe2919ca9f5372b48a94ff8af51f70ee00c364798ec70670ecf6b7f9da' ] ||
+        media_rule header-digest
+}
+
 case "${1:-}" in
     --index) [ "$#" -eq 1 ] ;;
     --history)
@@ -22,7 +36,12 @@ case "${1:-}" in
             exit 1
         fi
         ;;
-    *) printf '%s\n' "Usage: $0 --index | --history <commit>" >&2; exit 2 ;;
+    --header-digest)
+        [ "$#" -eq 2 ]
+        header_digest "$2"
+        exit 0
+        ;;
+    *) printf '%s\n' "Usage: $0 --index | --history <commit> | --header-digest <file>" >&2; exit 2 ;;
 esac
 
 set -- "$@" ':(top,icase).planning' ':(top,icase).local' ':(top,icase).gsd'
@@ -103,6 +122,20 @@ fi
 [ -z "$exact_media" ] || media_rule pcfx-rom
 [ -z "$media_names" ] || media_rule media-suffix
 
+# Archive names are denied by default in both modes; archive magic and members
+# are checked by content below on the index only.
+set -- \
+    ':(top,icase)*.zip' ':(top,icase)*.gz' ':(top,icase)*.tgz' \
+    ':(top,icase)*.bz2' ':(top,icase)*.xz' ':(top,icase)*.7z' \
+    ':(top,icase)*.rar' ':(top,icase)*.tar'
+if [ "$mode" = --index ]; then
+    archive_names=$(git ls-files -- "$@")
+else
+    archive_names=$(git log --full-history --diff-filter=A --name-only \
+        --pretty=format: "$revision" -- "$@")
+fi
+[ -z "$archive_names" ] || media_rule archive-suffix
+
 # Inline captures on the index only: the image data-URI prefix at any length,
 # or the base64 preamble followed by at least 128 base64 characters. A bare
 # base64 run is handled by its own 512-character rule below, and a hex digest
@@ -152,8 +185,29 @@ if [ "$mode" = --index ]; then
             [ "$(dd if="$blob" bs=1 skip="$offset" count=5 2>/dev/null)" != 'CD001' ] ||
                 media_rule cd001
         done
+        # Archive magic and tar members run before the generic binary rule: a
+        # tar header carries NUL bytes, so it must report its archive token
+        # rather than binary. Archives are rejected by magic; only tar members
+        # are inspected, with no unzip dependency.
+        magic=$(dd if="$blob" bs=1 count=8 2>/dev/null | od -An -tx1 |
+            tr -d ' \n')
+        case $magic in
+            504b0304*) media_rule archive ;;     # zip PK\x03\x04
+            1f8b*) media_rule archive ;;         # gzip
+            425a68*) media_rule archive ;;       # bzip2 BZh
+            fd377a585a00*) media_rule archive ;; # xz
+            377abcaf271c*) media_rule archive ;; # 7z
+            52617221*) media_rule archive ;;     # rar Rar!
+        esac
+        if [ "$(dd if="$blob" bs=1 skip=257 count=5 2>/dev/null)" = 'ustar' ]; then
+            if tar -tf - <"$blob" 2>/dev/null |
+                grep -Eiq '\.(bin|cue|iso|rom|chd|m3u|pcfx|img)$'; then
+                media_rule archive-member
+            fi
+            media_rule archive
+        fi
         # The generic binary rule runs last so a tar header's NUL bytes cannot
-        # mask the specific archive token added below.
+        # mask the specific archive token above.
         if dd if="$blob" bs=8192 count=1 2>/dev/null | od -An -tx1 |
             grep -q ' 00'; then
             media_rule binary
@@ -169,5 +223,14 @@ if [ "$mode" = --index ]; then
         ":(top,exclude)$authored" || true)
     if [ -n "$bare_base64" ]; then
         media_rule base64
+    fi
+
+    # The vendored ABI header is hashed from the index blob, so a mutation
+    # staged in the index fails even when the working tree still holds the
+    # original. A scratch repo without the header skips the rule, keeping the
+    # public-tree and hygiene clean controls green.
+    if git cat-file -e :third_party/libretro/libretro.h 2>/dev/null; then
+        git cat-file blob :third_party/libretro/libretro.h >"$scratch/header"
+        header_digest "$scratch/header"
     fi
 fi

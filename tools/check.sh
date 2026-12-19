@@ -468,6 +468,64 @@ stage_begin media
     printf 'text\000more\n' >"$repo/blob.dat"
     git -C "$repo" add blob.dat
     media_case binary 1 'media-rule=binary'
+
+    # An archive name is rejected in index mode.
+    repo=$(media_repo archive-suffix)
+    printf 'authored stand-in\n' >"$repo/bundle.zip"
+    git -C "$repo" add bundle.zip
+    media_case archive-suffix 1 'media-rule=archive-suffix'
+
+    # Archive magic with a non-media member: the .dat name avoids the suffix
+    # rule, and the tar header's NULs must report archive, never binary.
+    repo=$(media_repo archive-magic)
+    mkdir -p "$scratch/media-tar"
+    printf 'authored notes\n' >"$scratch/media-tar/notes.txt"
+    tar -cf "$repo/bundle.dat" -C "$scratch/media-tar" notes.txt
+    git -C "$repo" add bundle.dat
+    media_case archive-magic 1 'media-rule=archive'
+
+    # A tar member named like media is rejected as an archive member.
+    repo=$(media_repo archive-member)
+    mkdir -p "$scratch/media-member"
+    : >"$scratch/media-member/pcfx.rom"
+    tar -cf "$repo/bundle.dat" -C "$scratch/media-member" pcfx.rom
+    git -C "$repo" add bundle.dat
+    media_case archive-member 1 'media-rule=archive-member'
+
+    # The real vendored header passes; a one-byte mutation fails the digest.
+    header_status=0
+    "$public_check" --header-digest third_party/libretro/libretro.h \
+        >"$scratch/media.log" 2>&1 || header_status=$?
+    if [ "$header_status" -ne 0 ]; then
+        cat "$scratch/media.log" >&2
+        printf '%s\n' 'The real vendored header failed the digest check.' >&2
+        exit 1
+    fi
+    printf '%s\n' 'media-control=header-real'
+
+    cp third_party/libretro/libretro.h "$scratch/media-mutated.h"
+    printf 'x' | dd of="$scratch/media-mutated.h" bs=1 seek=0 conv=notrunc 2>/dev/null
+    header_status=0
+    "$public_check" --header-digest "$scratch/media-mutated.h" \
+        >"$scratch/media.log" 2>&1 || header_status=$?
+    if [ "$header_status" -ne 1 ] ||
+        ! grep -Fq 'media-rule=header-digest' "$scratch/media.log"; then
+        cat "$scratch/media.log" >&2
+        printf '%s\n' 'The header digest check accepted a mutated header.' >&2
+        exit 1
+    fi
+    printf '%s\n' 'media-control=header-mutated'
+
+    # A mutation staged in the index while the working tree holds the original
+    # must fail --index: the check hashes the index blob, not the file on disk.
+    repo=$(media_repo header-index)
+    mkdir -p "$repo/third_party/libretro"
+    cp third_party/libretro/libretro.h "$repo/third_party/libretro/libretro.h"
+    printf 'x' | dd of="$repo/third_party/libretro/libretro.h" bs=1 seek=0 \
+        conv=notrunc 2>/dev/null
+    git -C "$repo" add third_party/libretro/libretro.h
+    cp third_party/libretro/libretro.h "$repo/third_party/libretro/libretro.h"
+    media_case header-index 1 'media-rule=header-digest'
 )
 stage_end
 

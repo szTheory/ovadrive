@@ -14,3 +14,11 @@
 *.m3u
 *.pcfx
 *.img
+*.zip
+*.gz
+*.tgz
+*.bz2
+*.xz
+*.7z
+*.rar
+*.tar
