@@ -128,4 +128,7 @@ file rather than generated notes. The workflow's `dry_run` input defaults to
 true and creates nothing; clear it, on `main`, to create the draft. The v0.4
 rehearsal run and its close state are recorded in
 [docs/release-rehearsal.md](release-rehearsal.md); read the run's job durations
-with the `gh api .../jobs` recipe above rather than duplicating it here.
+with the `gh api .../jobs` recipe above rather than duplicating it here. The
+one real Deck smoke of that preview artifact is recorded in
+[docs/deck-smoke.md](deck-smoke.md); the receipt is `pending` until Deck QA
+collects the launch and outcome.
