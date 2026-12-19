@@ -189,11 +189,14 @@ build() {
     digest_value=$2
     compiler=$3
     shift 3
-    if [ "$compiler" = "$clang" ]; then
-        objects=$san_objects
-    else
-        objects=$o2_objects
-    fi
+    # The object flavour follows the flags the caller asks for, never the
+    # compiler's name: CC=clang must still link the optimized objects.
+    objects=$o2_objects
+    for build_flag do
+        case $build_flag in
+            -fsanitize=*) objects=$san_objects ;;
+        esac
+    done
     $compiler -std=c11 -O2 -Wall -Wextra -Wpedantic -Werror -Isrc \
         "$objects/pcfx_machine.o" "$objects/pcfx_adpcm.o" "$objects/pcfx_video.o" \
         tools/video-probe.c -DOVADRIVE_TEST_FIRMWARE_SHA256="\"$digest_value\"" \
