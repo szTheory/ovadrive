@@ -56,6 +56,9 @@ Phase 19d changes these sites. File and line numbers are from the current tree.
 | `tests/libretro_witness.c:298` | Loads through the `{NULL, track, size, NULL}` route. | Keep the direct `game->data` route valid. |
 | `tests/libretro_witness.c:317` | Asserts `!need_fullpath`. | Assert `need_fullpath` and the retained test route. |
 | `tests/installed_preview.c:295` | Asserts `!need_fullpath && !block_extract`. | Assert the new true/true values and the `.info` metadata. |
+| `src/ovadrive_libretro.c:344` | `info->valid_extensions = "ovd|ovm"`. | Add the media extensions to the core's advertised set. |
+| `tests/libretro_witness.c:315-316` | Asserts `valid_extensions == "ovd|ovm"`. | Assert the migrated extension set. |
+| `tests/installed_preview.c:273` | Expects `supported_extensions = "ovd|ovm"`; compared to the core's `valid_extensions` at `tests/installed_preview.c:294`. | Update the expected `.info` value and the core comparison together. |
 | `packaging/ovadrive_libretro.info.in` | Lists `supported_extensions = "ovd\|ovm"`; the `.info` key is `needs_fullpath` and there is no `block_extract` key. | Add the media extensions and the `needs_fullpath` value; no `block_extract` key exists to change. |
 
 ## Firmware digest policy
