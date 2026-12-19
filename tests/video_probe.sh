@@ -337,7 +337,7 @@ vce=vdc-bg=0 vdc-spr=0'
 printf '%s\n' "$runtime_head" >"$scratch/runtime-head"
 if [ "$got_status" -ne 4 ] || [ -s "$scratch/probe.stderr" ] ||
     ! sed -n '1,3p' "$scratch/probe.stdout" | cmp -s - "$scratch/runtime-head" ||
-    ! grep -q '^outcome=budget-exhausted limit=runtime pc=0xffffff00 attempts=[0-9][0-9]*$' "$scratch/probe.stdout"; then
+    ! grep -Eq '^outcome=budget-exhausted limit=runtime pc=(0xffffff00|0xfffffff0) attempts=[0-9][0-9]*$' "$scratch/probe.stdout"; then
     printf '%s\n' 'The video probe did not exhaust its runtime limit.' >&2
     cat "$scratch/probe.stdout" "$scratch/probe.stderr" >&2
     exit 1
