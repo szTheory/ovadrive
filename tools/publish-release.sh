@@ -2,7 +2,9 @@
 # Usage: publish-release.sh ASSET_DIR
 # Verifies the downloaded assets, then creates the draft release. Reads TAG,
 # DRY_RUN (true or false), GITHUB_REF, GITHUB_SHA and GITHUB_REPOSITORY. GH
-# names the creation command (default gh). The release workflow runs this.
+# names the creation command (default gh). NOTES_FILE names the release body,
+# defaulting to the tracked RELEASE-NOTES.md at the repository root; the gate
+# sets it to exercise the missing-notes refusal. The release workflow runs this.
 set -eu
 
 refuse() {
@@ -32,6 +34,9 @@ grep -qx "Archive SHA-256: $digest" "$dir/$evidence" ||
 grep -qx "Source revision: ${GITHUB_SHA:?}" "$dir/$evidence" ||
     refuse evidence-revision-mismatch
 
+notes=${NOTES_FILE:-RELEASE-NOTES.md}
+[ -f "$notes" ] && [ -s "$notes" ] || refuse missing-notes
+
 case ${DRY_RUN:-} in
     true)
         echo "publish=dry-run"
@@ -44,4 +49,4 @@ esac
 
 "${GH:-gh}" release create "${TAG:?}" --repo "${GITHUB_REPOSITORY:?}" \
     --target "$GITHUB_SHA" --draft --prerelease --title "Ovadrive $TAG" \
-    --generate-notes "$dir/$archive" "$dir/$checksum" "$dir/$evidence"
+    --notes-file "$notes" "$dir/$archive" "$dir/$checksum" "$dir/$evidence"

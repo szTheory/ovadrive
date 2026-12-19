@@ -1,0 +1,369 @@
+#!/bin/sh
+# Authored video-probe fixtures and exact-output harness. Builds the probe
+# with each fixture's independently computed digest (the machine is
+# unchanged), then proves admission, the bounded run, every attributed layer
+# and the negative controls. Every positive case compares the complete stdout,
+# so record-format drift fails the gate.
+# Usage: tests/video_probe.sh <cc> <clang> <scratch>
+set -eu
+
+cc=$1
+clang=$2
+scratch=$3
+# One count per case the harness runs, including the direct block below that
+# bypasses the shared check helper, so the gate's pass set changes if a case
+# is dropped.
+cases=0
+# The three core sources are compiled once per flavour and reused by every
+# fixture build below; only the tool source carries the per-fixture digest.
+o2_objects="$scratch/objects-o2"
+san_objects="$scratch/objects-san"
+mkdir -p "$o2_objects" "$san_objects"
+for source in pcfx_machine pcfx_adpcm pcfx_video; do
+    $cc -std=c11 -O2 -Wall -Wextra -Wpedantic -Werror -Isrc \
+        -c "src/$source.c" -o "$o2_objects/$source.o"
+    $clang -std=c11 -O2 -Wall -Wextra -Wpedantic -Werror \
+        -fsanitize=address,undefined -fno-sanitize-recover=all \
+        -fno-omit-frame-pointer -Isrc -c "src/$source.c" \
+        -o "$san_objects/$source.o"
+done
+positive="$scratch/vdc-a image"
+negative="$scratch/uniform image"
+vdcb="$scratch/vdc-b image"
+bg0="$scratch/bg0 image"
+bg3="$scratch/bg3 image"
+bg0_uniform="$scratch/bg0 uniform image"
+rainbow="$scratch/rainbow image"
+looping="$scratch/looping image"
+king_stop="$scratch/king stop image"
+stop="$scratch/guest stop image"
+wrong="$scratch/modified image"
+short="$scratch/short image"
+oversized="$scratch/oversized image"
+pipe="$scratch/non-regular image"
+
+# Authored instruction stream. Reset is JR -0xf0 to 0xffffff00 and the handler
+# loops at its end, so every event's attempt and PC are fixed by the program.
+rom_bytes=
+rom_word() {
+    rom_bytes="$rom_bytes$(printf '\\%03o\\%03o' $(($1 & 255)) $((($1 >> 8) & 255)))"
+}
+rom_movea() { rom_word $((0xa000 | ($1 << 5))); rom_word $2; }
+rom_out_h() { rom_word $((0xf400 | ($1 << 5))); rom_word $2; }
+# rom_write PORT VALUE: MOVEA imm16, r0, r1 then OUT.H r1, PORT.
+rom_write() { rom_movea 1 "$2"; rom_out_h 1 "$1"; }
+rom_jr_self() { rom_word 0xa800; rom_word 0x0000; }
+
+new_image() {
+    image=$1
+    dd if=/dev/zero of="$image" bs=1048576 count=1 2>/dev/null
+    printf '\377\253\020\377' |
+        dd of="$image" bs=1 seek=1048560 conv=notrunc 2>/dev/null
+    printf '%b' "$rom_bytes" |
+        dd of="$image" bs=1 seek=1048320 conv=notrunc 2>/dev/null
+    rom_bytes=
+}
+
+# VDC-A: register 5 display bits 0x00c0, then two distinct non-zero halfwords.
+rom_write 0x0400 0x0005
+rom_write 0x0404 0x00c0
+rom_write 0x0400 0x0002
+rom_write 0x0404 0x1111
+rom_write 0x0404 0x2222
+rom_jr_self
+new_image "$positive"
+
+# The same path without a control write: register 2 holds two identical
+# non-zero halfwords and no layer is enabled.
+rom_write 0x0400 0x0002
+rom_write 0x0404 0x1111
+rom_write 0x0404 0x1111
+rom_jr_self
+new_image "$negative"
+
+# VDC-B control bits latch the vdc-b layer instead.
+rom_write 0x0500 0x0005
+rom_write 0x0504 0x00c0
+rom_write 0x0500 0x0002
+rom_write 0x0504 0x1111
+rom_write 0x0504 0x2222
+rom_jr_self
+new_image "$vdcb"
+
+# KING window helper: retain BAT and CG bases for one BG and write two
+# distinct halfwords at the base (base units of 1024 halfwords, 2 KiB).
+king_bg() {
+    bat=$1
+    cg=$2
+    base=$3
+    second=$4
+    rom_write 0x0600 0x000d
+    rom_write 0x0604 $(($3 * 1024))
+    rom_write 0x0606 0x0004
+    rom_write 0x0600 0x000e
+    rom_write 0x0604 0x1111
+    rom_write 0x0604 "$second"
+    rom_write 0x0600 "$bat"
+    rom_write 0x0604 "$base"
+    rom_write 0x0600 "$cg"
+    rom_write 0x0604 "$base"
+}
+
+# BG0: VCE picture mode bit 10 enables it, with a distinct KING window.
+king_bg 0x0020 0x0021 0 0x2222
+rom_write 0x0300 0x0000
+rom_write 0x0304 0x0400
+rom_jr_self
+new_image "$bg0"
+
+# BG3: VCE bit 13, bases at KING register 0x2a/0x2b in a later window.
+king_bg 0x002a 0x002b 1 0x2222
+rom_write 0x0300 0x0000
+rom_write 0x0304 0x2000
+rom_jr_self
+new_image "$bg3"
+
+# Enabled but empty: BG0's bit is set and the window holds identical
+# halfwords, so no frame line may appear.
+king_bg 0x0020 0x0021 0 0x1111
+rom_write 0x0300 0x0000
+rom_write 0x0304 0x0400
+rom_jr_self
+new_image "$bg0_uniform"
+
+# RAINBOW: two distinct KING halfwords, the KING 0x40 transfer enable and
+# VCE picture mode bit 14.
+king_bg 0x0020 0x0021 0 0x2222
+rom_write 0x0600 0x0040
+rom_write 0x0604 0x0001
+rom_write 0x0300 0x0000
+rom_write 0x0304 0x4000
+rom_jr_self
+new_image "$rainbow"
+
+# A tight loop that never enables a layer, for the runtime limit.
+rom_jr_self
+new_image "$looping"
+
+# KING memory activity followed by the reserved opcode, which stops.
+rom_write 0x0600 0x000d
+rom_write 0x0604 0x0000
+rom_write 0x0606 0x0004
+rom_write 0x0600 0x000e
+rom_write 0x0604 0x1111
+rom_word 0x6c00
+new_image "$king_stop"
+
+# The reserved opcode alone.
+rom_word 0x6c00
+new_image "$stop"
+
+cp "$positive" "$wrong"
+printf '\001' | dd of="$wrong" bs=1 conv=notrunc 2>/dev/null
+printf '\000' >"$short"
+cp "$positive" "$oversized"
+printf '\000' >>"$oversized"
+mkfifo "$pipe"
+
+digest() {
+    if command -v sha256sum >/dev/null 2>&1; then
+        sha256sum "$1" | cut -d' ' -f1
+    else
+        shasum -a 256 "$1" | cut -d' ' -f1
+    fi
+}
+
+positive_sha=$(digest "$positive")
+negative_sha=$(digest "$negative")
+vdcb_sha=$(digest "$vdcb")
+bg0_sha=$(digest "$bg0")
+bg3_sha=$(digest "$bg3")
+bg0_uniform_sha=$(digest "$bg0_uniform")
+rainbow_sha=$(digest "$rainbow")
+looping_sha=$(digest "$looping")
+king_stop_sha=$(digest "$king_stop")
+stop_sha=$(digest "$stop")
+
+build() {
+    binary=$1
+    digest_value=$2
+    compiler=$3
+    shift 3
+    # The object flavour follows the flags the caller asks for, never the
+    # compiler's name: CC=clang must still link the optimized objects.
+    objects=$o2_objects
+    for build_flag do
+        case $build_flag in
+            -fsanitize=*) objects=$san_objects ;;
+        esac
+    done
+    $compiler -std=c11 -O2 -Wall -Wextra -Wpedantic -Werror -Isrc \
+        "$objects/pcfx_machine.o" "$objects/pcfx_adpcm.o" "$objects/pcfx_video.o" \
+        tools/video-probe.c -DOVADRIVE_TEST_FIRMWARE_SHA256="\"$digest_value\"" \
+        "$@" -o "$binary"
+}
+
+production="$scratch/video-probe-production"
+authored="$scratch/video-probe-authored"
+negative_probe="$scratch/video-probe-negative"
+vdcb_probe="$scratch/video-probe-vdcb"
+bg0_probe="$scratch/video-probe-bg0"
+bg3_probe="$scratch/video-probe-bg3"
+bg0_uniform_probe="$scratch/video-probe-bg0-uniform"
+rainbow_probe="$scratch/video-probe-rainbow"
+looping_probe="$scratch/video-probe-looping"
+king_stop_probe="$scratch/video-probe-king-stop"
+stop_probe="$scratch/video-probe-stop"
+
+build "$production" "unused" "$cc"
+build "$authored" "$positive_sha" "$cc"
+build "$negative_probe" "$negative_sha" "$cc"
+build "$vdcb_probe" "$vdcb_sha" "$cc"
+build "$bg0_probe" "$bg0_sha" "$cc"
+build "$bg3_probe" "$bg3_sha" "$cc"
+build "$bg0_uniform_probe" "$bg0_uniform_sha" "$cc"
+build "$rainbow_probe" "$rainbow_sha" "$cc"
+build "$looping_probe" "$looping_sha" "$cc"
+build "$king_stop_probe" "$king_stop_sha" "$cc"
+build "$stop_probe" "$stop_sha" "$cc"
+
+sanitized="$scratch/video-probe-sanitized"
+sanitized_negative="$scratch/video-probe-sanitized-negative"
+sanitized_bg0="$scratch/video-probe-sanitized-bg0"
+sanitized_rainbow="$scratch/video-probe-sanitized-rainbow"
+build "$sanitized" "$positive_sha" "$clang" \
+    -fsanitize=address,undefined -fno-sanitize-recover=all -fno-omit-frame-pointer
+build "$sanitized_negative" "$negative_sha" "$clang" \
+    -fsanitize=address,undefined -fno-sanitize-recover=all -fno-omit-frame-pointer
+build "$sanitized_bg0" "$bg0_sha" "$clang" \
+    -fsanitize=address,undefined -fno-sanitize-recover=all -fno-omit-frame-pointer
+build "$sanitized_rainbow" "$rainbow_sha" "$clang" \
+    -fsanitize=address,undefined -fno-sanitize-recover=all -fno-omit-frame-pointer
+
+check() {
+    cases=$((cases + 1))
+    want_status=$1
+    want_output=$2
+    shift 2
+    got_status=0
+    "$@" >"$scratch/probe.stdout" 2>"$scratch/probe.stderr" || got_status=$?
+    if [ "$got_status" -ne "$want_status" ] ||
+        [ -s "$scratch/probe.stderr" ] ||
+        ! printf '%s\n' "$want_output" | cmp -s - "$scratch/probe.stdout"; then
+        printf 'Video probe expected status %s and %s, got status %s\n' \
+            "$want_status" "$want_output" "$got_status" >&2
+        cat "$scratch/probe.stdout" "$scratch/probe.stderr" >&2
+        exit 1
+    fi
+}
+
+check 0 'outcome=qualified size=1048576' "$authored" --qualify "$positive"
+check 1 'outcome=rejected-admission reason=missing' "$authored" --qualify "$scratch/missing image"
+check 1 'outcome=rejected-admission reason=short' "$authored" --qualify "$short"
+check 1 'outcome=rejected-admission reason=oversized' "$authored" --qualify "$oversized"
+check 1 'outcome=rejected-admission reason=not-regular' "$authored" --qualify "$pipe"
+check 1 'outcome=rejected-admission reason=wrong-identity' "$authored" --qualify "$wrong"
+check 1 'outcome=rejected-admission reason=wrong-identity' "$production" \
+    --run "$positive" 4 5000
+check 5 'outcome=host-error reason=usage' "$authored" --run "$positive" 0 5000
+check 5 'outcome=host-error reason=usage' "$authored" --run "$positive" 200000001 5000
+check 5 'outcome=host-error reason=usage' "$authored" --run "$positive" 4 120001
+check 5 'outcome=host-error reason=usage' "$authored"
+
+reached='event=video-enable attempt=5 pc=0xffffff0c layer=vdc-a
+frame=non-uniform-vram attempt=119673 pc=0xffffff28 layer=vdc-a
+counts=vdc-a=2/1 vdc-b=0/0 bg0=0/0 bg1=0/0 bg2=0/0 bg3=0/0 rainbow=0/0
+layers=vdc-a=1 vdc-b=0 bg0=0 bg1=0 bg2=0 bg3=0 rainbow=0
+vce=vdc-bg=0 vdc-spr=0
+outcome=reached layer=vdc-a'
+check 0 "$reached" "$authored" --run "$positive" 200000 5000
+check 0 "$reached" "$authored" --run "$positive" 200000 5000
+
+vdcb_reached='event=video-enable attempt=5 pc=0xffffff0c layer=vdc-b
+frame=non-uniform-vram attempt=119673 pc=0xffffff28 layer=vdc-b
+counts=vdc-a=0/0 vdc-b=2/1 bg0=0/0 bg1=0/0 bg2=0/0 bg3=0/0 rainbow=0/0
+layers=vdc-a=0 vdc-b=1 bg0=0 bg1=0 bg2=0 bg3=0 rainbow=0
+vce=vdc-bg=0 vdc-spr=0
+outcome=reached layer=vdc-b'
+check 0 "$vdcb_reached" "$vdcb_probe" --run "$vdcb" 200000 5000
+
+bg0_reached='event=video-enable attempt=25 pc=0xffffff5c layer=bg0
+frame=non-uniform-vram attempt=119682 pc=0xffffff60 layer=bg0
+counts=vdc-a=0/0 vdc-b=0/0 bg0=2/1 bg1=0/0 bg2=0/0 bg3=0/0 rainbow=0/0
+layers=vdc-a=0 vdc-b=0 bg0=1 bg1=0 bg2=0 bg3=0 rainbow=0
+vce=vdc-bg=0 vdc-spr=0
+outcome=reached layer=bg0'
+check 0 "$bg0_reached" "$bg0_probe" --run "$bg0" 200000 5000
+
+bg3_reached='event=video-enable attempt=25 pc=0xffffff5c layer=bg3
+frame=non-uniform-vram attempt=119682 pc=0xffffff60 layer=bg3
+counts=vdc-a=0/0 vdc-b=0/0 bg0=0/0 bg1=0/0 bg2=0/0 bg3=2/1 rainbow=0/0
+layers=vdc-a=0 vdc-b=0 bg0=0 bg1=0 bg2=0 bg3=1 rainbow=0
+vce=vdc-bg=0 vdc-spr=0
+outcome=reached layer=bg3'
+check 0 "$bg3_reached" "$bg3_probe" --run "$bg3" 200000 5000
+
+rainbow_reached='event=video-enable attempt=29 pc=0xffffff6c layer=rainbow
+frame=non-uniform-vram attempt=119685 pc=0xffffff70 layer=rainbow
+counts=vdc-a=0/0 vdc-b=0/0 bg0=0/0 bg1=0/0 bg2=0/0 bg3=0/0 rainbow=2/1
+layers=vdc-a=0 vdc-b=0 bg0=0 bg1=0 bg2=0 bg3=0 rainbow=1
+vce=vdc-bg=0 vdc-spr=0
+outcome=reached layer=rainbow'
+check 0 "$rainbow_reached" "$rainbow_probe" --run "$rainbow" 200000 5000
+
+budget='counts=vdc-a=0/0 vdc-b=0/0 bg0=0/0 bg1=0/0 bg2=0/0 bg3=0/0 rainbow=0/0
+layers=vdc-a=0 vdc-b=0 bg0=0 bg1=0 bg2=0 bg3=0 rainbow=0
+vce=vdc-bg=0 vdc-spr=0
+outcome=budget-exhausted limit=attempts pc=0xffffff18 attempts=5000'
+check 4 "$budget" "$negative_probe" --run "$negative" 5000 5000
+
+# Enabled but empty: the enable line appears, no frame line, and the run ends
+# on its attempt budget.
+empty='event=video-enable attempt=25 pc=0xffffff5c layer=bg0
+counts=vdc-a=0/0 vdc-b=0/0 bg0=2/0 bg1=0/0 bg2=0/0 bg3=0/0 rainbow=0/0
+layers=vdc-a=0 vdc-b=0 bg0=1 bg1=0 bg2=0 bg3=0 rainbow=0
+vce=vdc-bg=0 vdc-spr=0
+outcome=budget-exhausted limit=attempts pc=0xffffff60 attempts=200000'
+check 4 "$empty" "$bg0_uniform_probe" --run "$bg0_uniform" 200000 5000
+
+# The runtime limit's attempt count and PC depend on host speed, so only the
+# fixed lines and the outcome prefix are compared.
+got_status=0
+"$looping_probe" --run "$looping" 200000 1 >"$scratch/probe.stdout" \
+    2>"$scratch/probe.stderr" || got_status=$?
+runtime_head='counts=vdc-a=0/0 vdc-b=0/0 bg0=0/0 bg1=0/0 bg2=0/0 bg3=0/0 rainbow=0/0
+layers=vdc-a=0 vdc-b=0 bg0=0 bg1=0 bg2=0 bg3=0 rainbow=0
+vce=vdc-bg=0 vdc-spr=0'
+printf '%s\n' "$runtime_head" >"$scratch/runtime-head"
+if [ "$got_status" -ne 4 ] || [ -s "$scratch/probe.stderr" ] ||
+    ! sed -n '1,3p' "$scratch/probe.stdout" | cmp -s - "$scratch/runtime-head" ||
+    ! grep -Eq '^outcome=budget-exhausted limit=runtime pc=(0xffffff00|0xfffffff0) attempts=[0-9][0-9]*$' "$scratch/probe.stdout"; then
+    printf '%s\n' 'The video probe did not exhaust its runtime limit.' >&2
+    cat "$scratch/probe.stdout" "$scratch/probe.stderr" >&2
+    exit 1
+fi
+cases=$((cases + 1))
+
+check 3 'outcome=guest-stop fault=unsupported-opcode pc=0xffffff28 address=0xffffff28 opcode=0x1b attempts=12' \
+    "$king_stop_probe" --run "$king_stop" 20 5000
+check 3 'outcome=guest-stop fault=unsupported-opcode pc=0xffffff00 address=0xffffff00 opcode=0x1b attempts=2' \
+    "$stop_probe" --run "$stop" 10 5000
+
+echo "$positive_sha" >"$scratch/positive.sha256"
+echo "$negative_sha" >"$scratch/negative.sha256"
+echo "$stop_sha" >"$scratch/stop.sha256"
+
+# The sanitized builds must produce the same records with no report.
+check 0 "$reached" env ASAN_OPTIONS=detect_leaks=0:halt_on_error=1 \
+    UBSAN_OPTIONS=halt_on_error=1 "$sanitized" --run "$positive" 200000 5000
+check 4 "$budget" env ASAN_OPTIONS=detect_leaks=0:halt_on_error=1 \
+    UBSAN_OPTIONS=halt_on_error=1 "$sanitized_negative" \
+    --run "$negative" 5000 5000
+check 0 "$bg0_reached" env ASAN_OPTIONS=detect_leaks=0:halt_on_error=1 \
+    UBSAN_OPTIONS=halt_on_error=1 "$sanitized_bg0" --run "$bg0" 200000 5000
+check 0 "$rainbow_reached" env ASAN_OPTIONS=detect_leaks=0:halt_on_error=1 \
+    UBSAN_OPTIONS=halt_on_error=1 "$sanitized_rainbow" \
+    --run "$rainbow" 200000 5000
+
+printf 'pass video-probe cases=%s\n' "$cases"
+printf '%s\n' '# authored video probe admission and bounded observation passed'

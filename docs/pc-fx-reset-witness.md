@@ -93,15 +93,15 @@ attached; with one attached, the callbacks alone decide.
 | even ports `0x100` to `0x13E` | writes | sound registers, discarded, since they change only what is heard; reads stop |
 | even ports `0x200` to `0x216` | writes | RAINBOW decoder settings, discarded; reads stop |
 | port `0x300` | writes, halfword reads | write: the selected encoder register, low 5 bits kept, 0 at reset; read: video encoder status from the [machine clock](#machine-clock-and-video-status), with the selected encoder register in bits 0 to 4; byte reads stop |
-| port `0x304` | writes | video encoder data for the selected register: `0x00` sets picture mode bits 0 and 1; `0x01`, `0x02` and `0x04` to `0x15` are display settings, discarded; every other register and all reads stop |
+| port `0x304` | writes | video encoder data for the selected register: `0x00` keeps the full 16-bit picture mode; `0x01` keeps a 9-bit palette write offset; `0x02` keeps one 16-bit Y8U4V4 palette entry at the masked offset and advances the offset modulo 512; `0x04` to `0x06` keep a full 16-bit palette offset and `0x07` keeps eight bits; `0x08` and `0x09` keep 11 and 15 bits (`0x0777` and `0x7777`); `0x0a` through `0x15` are accepted and discarded; `0x03` and every other register and all reads stop |
 | ports `0x400`, `0x500` | writes, byte and halfword reads | write: register select of the two video display controllers, low 5 bits kept, 0 at reset; read: the [vertical blank](#vertical-blank-interrupt) status in bit 5 and the [transfer](#video-memory-and-transfers) status in bits 3 and 4, all cleared by the read; bit 6 shows a held video memory write; the other bits are 0, since their enables stop |
 | ports `0x404`, `0x504` | writes | video display controller data: `0x00` and `0x02` write [video memory](#video-memory-and-transfers); `0x05` is kept with the collision, overflow and raster enables clear; `0x0C` and `0x0D` time the [vertical blank](#vertical-blank-interrupt); `0x0F` to `0x13` drive the [transfers](#video-memory-and-transfers); `0x06` to `0x0B` and `0x0E` are accepted and discarded; a byte write sets the whole register to the byte; every other register and all reads stop |
 | port `0x600` | writes, halfword reads | write: KING register select, low 7 bits kept, 0 at reset; read: the selected number, plus bit 11 for a pending [raster interrupt](#raster-line-interrupt), which the read clears, and bit 10 for a pending [ADPCM interrupt](#adpcm-playback), which it does not; every other source needs an enable, DMA transfer or disc that stops; taken from pinned emulator behavior; byte reads stop |
-| ports `0x604`, `0x606` | writes | KING data, low and high half: accepted for registers that only keep a value (`0x09`, `0x0A`, `0x0C`, `0x0D`, `0x0F`, `0x10`, `0x12` to `0x16`, `0x20` to `0x25`, `0x28` to `0x3D`, `0x41` to `0x43`, `0x61`), `0x00` to `0x03` drive the [empty CD drive](#empty-cd-drive), for `0x08` when bits 0 and 1 of the written half are clear, and for `0x0B` when the low half enables and starts nothing, `0x50` to `0x52`, `0x58` to `0x5A` and `0x5C` to `0x5E` drive [ADPCM playback](#adpcm-playback), `0x40` and `0x44` drive the [raster interrupt](#raster-line-interrupt); every other register stops |
+| ports `0x604`, `0x606` | writes | KING data, low and high half: accepted for registers that only keep a value (`0x09`, `0x0A`, `0x0C`, `0x0D`, `0x0F`, `0x10`, `0x12` to `0x16`, `0x20` to `0x25`, `0x28` to `0x3D`, `0x41` to `0x43`, `0x61`); of these the BG0 subset `0x12` to `0x16`, `0x20` to `0x23`, `0x2c` and `0x30`/`0x31` is retained, with `0x12`, `0x13` and `0x14` low-half-only, `0x14` write-only and auto-incrementing through a four-bit address, the four base registers keeping eight bits and ignoring the high half, `0x16` four bits, `0x2c` sixteen bits and `0x30`/`0x31` eleven bits each; `0x00` to `0x03` drive the [empty CD drive](#empty-cd-drive), for `0x08` when bits 0 and 1 of the written half are clear, and for `0x0B` when the low half enables and starts nothing, `0x50` to `0x52`, `0x58` to `0x5A` and `0x5C` to `0x5E` drive [ADPCM playback](#adpcm-playback), `0x40` and `0x44` drive the [raster interrupt](#raster-line-interrupt); every other register stops |
 | ports `0x604`, `0x606` | reads | KING sub-channel data, register `0x08`: 0, since no medium delivers any and enabling its capture stops; taken from pinned emulator behavior; the drive and kept registers are below; every other register and all other reads stop |
 | ports `0x604`, `0x606` | halfword reads and writes | KING memory data, register `0x0E`: one halfword at the kept read address (`0x0C`) or write address (`0x0D`), which then moves by its signed 10-bit step (bits 18 to 27) inside its low 17 bits; bit 31 picks one of two pages of 262144 halfwords, zeroed at reset (the pinned emulator preloads a fill value); emulator behavior; byte reads stop |
 | ports `0x604`, `0x606` | halfword reads | nothing to report: the [sound status](#adpcm-playback) for register `0x53`, and 0 for numbers with no readable register (any but `0x00` to `0x10`, `0x15` and `0x53`); emulator behavior; byte reads stop |
-| ports `0x604`, `0x606` | halfword reads | what was written to the selected register, 0 at reset, for `0x09` (DMA address, 18 bits), `0x0A` (DMA size, 18 bits, even), `0x0C` and `0x0D` (KRAM addresses), `0x0F` (page setting, low half at either port), `0x10` (background mode, 16 bits) and `0x15` (1 bit, either port); `0x0B` reads 0, no transfer interrupt, since starting a transfer stops; apart from `0x00` to `0x08` and the reads with nothing to report, every other register and byte reads stop; no transfer is modeled; a port write carries only its access width |
+| ports `0x604`, `0x606` | halfword reads | what was written to the selected register, 0 at reset, for `0x09` (DMA address, 18 bits), `0x0A` (DMA size, 18 bits, even), `0x0C` and `0x0D` (KRAM addresses), `0x0F` (page setting, low half at either port), `0x10` (background mode, 16 bits) and `0x15` (1 bit, either port); `0x0B` reads 0, no transfer interrupt, since starting a transfer stops; apart from `0x00` to `0x08` and the reads with nothing to report, every other register and byte reads stop; no transfer is modeled; a port write carries only its access width. The retained BG0 registers `0x12` to `0x16`, `0x20` to `0x23`, `0x2c` and `0x30`/`0x31` are kept but not guest-readable, because the existing rule still returns 0 for numbers above `0x10` other than `0x15` |
 | port `0x602`; ports `0x604`, `0x606` | reads | [empty CD drive](#empty-cd-drive): the lines at `0x602`, and registers `0x00` to `0x07` at the data ports |
 | ports `0xE00`, `0xE40`, `0xE80`, `0xEC0` | halfword reads and writes | [interrupt controller](#timer-and-interrupts): pending (read only), mask and two priorities; byte accesses stop |
 | ports `0xF00`, `0xF80`, `0xFC0` | halfword reads and writes | [timer](#timer-and-interrupts): control, period and counter (read only); byte accesses stop |
@@ -215,19 +215,89 @@ The video encoder status follows one pinned emulator, not hardware:
 | Bit 15 | 1 in the active span |
 
 The picture mode is 0 at reset and is written through port `0x304` with encoder
-register `0x00`. The machine keeps the current line, the tick at which it began
-and the field, and steps them forward line by line under the old mode before a
-mode write takes effect, so a write never moves the line or tick. The frame
-length applies at each line step; a write that shortens the frame while line 262
-is current is followed by line 1. Interlace is sampled when the line wraps to 0,
-and the field changes only between two interlaced frames, so the first
-interlaced frame is even. Ovadrive
-puts clock 0 at the start of line 0 of an even field. The emulator's start
-offset is not copied, and the hardware phase at reset is unknown.
+register `0x00`. The machine keeps the whole 16-bit word. Bit 0 selects 262
+lines, bit 1 interlace and bit 3 the 3:1 dot clock; bits 6 and 7 select the
+video display controller combine; bits 8 and 9 enable its background and
+sprites; bits 10 to 13 enable KING backgrounds 0 to 3 and bit 14 enables
+RAINBOW. Bits 4, 5 and 15 are kept and not consulted by the pinned emulator;
+its color depth is in the video display controller control register. The
+machine keeps the current line, the tick at which it began and the field, and
+steps them forward line by line under the old mode before a mode write takes
+effect, so a write never moves the line or tick. The frame length applies at
+each line step; a write that shortens the frame while line 262 is current is
+followed by line 1. Interlace is sampled when the line wraps to 0, and the
+field changes only between two interlaced frames, so the first interlaced
+frame is even. Ovadrive puts clock 0 at the start of line 0 of an even field.
+The emulator's start offset is not copied, and the hardware phase at reset is
+unknown.
 
 The video display controller can stay busy for a few dot clocks after a VRAM
 data write. Ovadrive completes that write at once unless a
 [transfer](#video-memory-and-transfers) is running.
+
+## Palette and backdrop
+
+The machine keeps the 512-entry Y8U4V4 palette and the four palette offset
+registers (encoder registers `0x04` to `0x07`) exactly as the guest writes them.
+Encoder register `0x01` holds the write offset and register `0x02` writes one
+entry and then advances that offset, wrapping at 512. The offset registers are
+kept for the layer renderer; they do not change the backdrop.
+
+Every uncovered pixel is converted palette entry 0 when
+`picture_mode & 0x7F00` is non-zero, and `0x00000000` when no layer bit is set.
+Until a layer is rendered, entry 0 is therefore the whole frame.
+
+An entry holds Y in the high byte, U in the high nibble and V in the low nibble,
+with the two nibbles expanded to eight bits and both taken relative to 128. Each
+channel is Y plus a chroma term computed from two integer coefficients in units
+of 1/65536, truncated toward zero and clamped to 0 to 255; the result is
+`0x00RRGGBB`. The conversion is reference-derived, not hardware-verified. It
+reproduces the pinned beetle-pcfx palette conversion (`mednafen/pcfx/king.cpp`,
+`FXVCE_Write16` and the `YUV888_TO_PF` path) as integer arithmetic, and no
+hardware measurement confirms it.
+
+### Background layer 0
+
+This section is reference-derived, not hardware-verified. KING BG0 is composed
+over the entry-0 backdrop only when the VCE picture-mode bit `0x0400`, KING
+`0x15` bit 0 and a KING `0x12` BG0 priority nibble of 1 to 7 all hold, and the
+VCE `0x09` BG0 nibble is not `0xF`. The conventional case additionally requires
+mode 2 with BAT bit 3, BGSize nibbles 3 to 10 with the main and sub sizes equal,
+no affine master enable, matching endless sub-bases and a microprogram with the
+canonical CG and BAT fetch order.
+
+A BAT entry supplies the palette bank in bits 12 to 15 and a 12-bit tile number.
+A tile is 8x8 KING pixels, sixteen halfwords at two per row, and its row is
+`YOffset & 7`. Palette index 0 is transparent. The renderer doubles the
+register-0x05 offset, the `palette_offsets[1] << 1` computation in
+`src/pcfx_video.c`, before adding the bank and pixel, so the composed palette
+index is `(2 * (offset from register 0x05) + bank * 16 + pixel) & 0x1ff`. The
+video frame witness already pins an offset of 1 to composed palette entry 3.
+The 256x240 reference window is drawn at 2x into the 512x480 seam, and only the
+main page is read. An
+unconventional mode, size, base relationship or microprogram declines to the
+backdrop. The host-only `bg0_masked` ablation suppresses the layer without
+changing machine state.
+
+A second fast-path branch covers mode 5 (16M direct colour) with BAT bit 3
+clear. It is selected only when the same gates hold: the VCE picture-mode bit
+`0x0400`, KING `0x15` bit 0, a KING `0x12` BG0 priority nibble of 1 to 7, the
+VCE `0x09` BG0 nibble not `0xF`, BGSize nibbles 3 to 10 with the main and sub
+sizes equal, no affine master enable, matching endless sub-bases, and a
+conventional microprogram with eight CG fetches and no BAT fetch. This is the
+branch the qualified stock BG0 state selects.
+
+Mode 5 decodes a linear CG bitmap and looks nothing up in a BAT or the palette.
+The window holds 2 raised to the width nibble by 2 raised to the height nibble
+source pixels at one halfword address each. Each pair of two adjacent pixels
+shares one U and V halfword as a YUV 4:2:2 pair: the pair's high byte is the
+even pixel's Y and its low byte the odd pixel's, and the next halfword holds U
+in the high byte and V in the low. Y 0 is transparent; every other pixel is converted as full-range
+YUV888 through the same fixed-point integer arithmetic as the palette
+converter. The 256x240 reference window is drawn at 2x into the 512x480 seam,
+and only the main page is read. A mode-5 state with BAT bit 3 set, any other
+mode, or any gate failure declines to the backdrop. The host-only `bg0_masked`
+ablation suppresses either branch without changing machine state.
 
 ## Timer and interrupts
 
@@ -436,7 +506,9 @@ Ubuntu toolchain list.
 ## Firmware admission and bounded runner
 
 Build the POSIX maintainer runner from the checkout root. The runner uses
-the same portable C machine as the authored witnesses and libretro.
+the same portable C machine as the authored witnesses and libretro. See
+`docs/stock-observer.md` for the derived-only first-frame observer built on the
+same admission and bound rules.
 
 ```sh
 cc -std=c11 -O2 -Wall -Wextra -Wpedantic -Werror -Isrc \
@@ -455,9 +527,14 @@ expected digest is
 `discarded-writes=N`: how many writes the machine accepted and kept nothing
 from, with no addresses or values. Counted are RAINBOW and sound ports, the bus
 reset port, a priority write while a source is unmasked, video controller
-registers `0x06` to `0x0B` and `0x0E`, encoder settings other than register 0,
-accepted KING registers with no storage, and stores above RAM or into the
-ignored window. A word port write counts twice. Kept and refused writes, writes
+registers `0x06` to `0x0B` and `0x0E`, encoder registers `0x0a` to `0x15`,
+accepted KING registers with no storage such as `0x24` (the BG1 BAT base), and
+stores above RAM or into the ignored window. Encoder registers `0x00` to `0x02`
+and `0x04` to `0x09` keep a value and are not counted; the KING BG0 subset
+`0x12` to `0x16`, `0x20` to `0x23`, `0x2c` and `0x30`/`0x31` is retained and is
+not counted. The discarded encoder range is now 0x0a through 0x15; register
+0x0a is the first discarded encoder example. A word
+port write counts twice. Kept and refused writes, writes
 to attached port callbacks, and behaviour a modeled device is meant to have
 (disabled backup writes, ignored high halves, the unkept RAINBOW enable bit) are
 not counted.

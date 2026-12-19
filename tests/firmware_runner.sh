@@ -15,6 +15,8 @@ other_stop=${11}
 drive=${12}
 irq=${13}
 atn=${14}
+# One count per case, so the gate's pass set changes if a case is dropped.
+cases=0
 fixture="$scratch/authored image"
 wrong="$scratch/modified image"
 short="$scratch/short image"
@@ -154,6 +156,7 @@ printf '\144\164\140\334\100\000\000\364\000\017\000\144' |
     dd of="$irq_fixture" bs=1 seek=1048208 conv=notrunc 2>/dev/null
 
 check() {
+    cases=$((cases + 1))
     want_status=$1
     want_output=$2
     shift 2
@@ -284,4 +287,9 @@ check 2 'outcome=wrong-result pc=0xffffff32 stepped-pc=0xffffff30 ram-address=0x
 check 4 'outcome=budget-exhausted limit=attempts pc=0xffffff30 attempts=47' \
     "$irq" --run "$irq_fixture" 47 5000 0xffffff32 0x40 0xfe90
 
+if [ "${OVADRIVE_SANITIZED:-}" = 1 ]; then
+    printf 'pass sanitized-firmware-runner cases=%s\n' "$cases"
+else
+    printf 'pass firmware-runner cases=%s\n' "$cases"
+fi
 printf '%s\n' '# firmware admission and bounded cold-reset replay passed'

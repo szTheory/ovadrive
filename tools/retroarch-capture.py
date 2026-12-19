@@ -22,6 +22,14 @@ from pathlib import Path
 ARCHIVE = "ovadrive-preview-linux-x86_64.tar.gz"
 WIDTH, HEIGHT, SAMPLE_RATE, SAMPLES_PER_FRAME = 32, 24, 48000, 800
 RUN_FRAMES, PRESS_FRAME, RELEASE_FRAME = 120, 40, 80
+# The authored seam fixture and its shipped wrong-palette control.
+SEAM_WIDTH, SEAM_HEIGHT = 512, 480
+SEAM_DIRECT = bytes((128, 128, 128))        # Y=U=V=0x80 -> 0x808080
+SEAM_BACKDROP = bytes((64, 64, 64))         # palette entry 0 = 0x4088 -> 0x404040
+CONTROL_BACKDROP = bytes((192, 192, 192))   # entry 0 = 0xC088 -> 0xC0C0C0
+SEAM_BACKDROP_PIXELS = 30720
+SEAM_DIRECT_PIXELS = 215040
+SEAM_PIXELS = SEAM_WIDTH * SEAM_HEIGHT      # 245760
 # Frames the frontend and guest pad scan may take to show an input change.
 INPUT_SLACK = 4
 RETRO_A = 8  # RETRO_DEVICE_ID_JOYPAD_A
@@ -52,7 +60,7 @@ def extract(package, destination):
     return actual
 
 
-def record(retroarch, install, case, press):
+def record(retroarch, install, case, content, press):
     """Run RetroArch in an empty profile and return the recording's path."""
     case.mkdir()
     steps = [{"frame": 0, "action": 1, "param_num": 0,
@@ -87,7 +95,7 @@ def record(retroarch, install, case, press):
             [str(retroarch), "--config", str(case / "retroarch.cfg"), "--verbose",
              "-L", str(core), f"--max-frames={RUN_FRAMES}",
              "--record", str(movie), "--recordconfig", str(case / "record.cfg"),
-             str(install / "diagnostic.ovd")],
+             str(install / content)],
             cwd=case, env=env, stdout=log, stderr=subprocess.STDOUT, timeout=120)
     text = log_path.read_text(errors="replace")
     if result.returncode != 0 or str(core) not in text or not movie.is_file():
@@ -100,20 +108,20 @@ def tool(*command):
     return subprocess.run(command, check=True, capture_output=True, timeout=60).stdout
 
 
-def decode(movie):
+def decode(movie, width, height):
     """Return the recording's RGB frames and interleaved signed 16-bit PCM."""
     streams = json.loads(tool("ffprobe", "-v", "error", "-show_streams",
                               "-of", "json", str(movie)))["streams"]
     found = sorted(
         (s["codec_name"], s.get("width"), s.get("height"),
          s.get("sample_rate"), s.get("channels")) for s in streams)
-    need(found == [("ffv1", WIDTH, HEIGHT, None, None),
+    need(found == [("ffv1", width, height, None, None),
                    ("pcm_s16le", None, None, str(SAMPLE_RATE), 2)],
          f"unexpected recording streams: {found}")
     video = tool("ffmpeg", "-v", "error", "-i", str(movie), "-map", "0:v:0",
                  "-fps_mode", "passthrough", "-pix_fmt", "rgb24",
                  "-f", "rawvideo", "-")
-    size = WIDTH * HEIGHT * 3
+    size = width * height * 3
     need(len(video) % size == 0, "the video ends inside a frame")
     frames = [video[i:i + size] for i in range(0, len(video), size)]
     pcm = array.array("h", tool("ffmpeg", "-v", "error", "-i", str(movie),
@@ -170,9 +178,37 @@ def judge(frames, pcm):
     return pressed, released
 
 
-def must_reject(label, reason, frames, pcm):
+def judge_seam(frames, pcm, backdrop):
+    """Accept only the authored 512x480 seam frame in the given palette."""
+    need(len(frames) == RUN_FRAMES, f"expected {RUN_FRAMES} frames, got {len(frames)}")
+    first = frames[0]
+    need(len(first) == SEAM_PIXELS * 3,
+         f"frame size is {len(first)} bytes, expected {SEAM_PIXELS * 3}")
+    need(all(frame == first for frame in frames), "the seam frames changed")
+    # Classify whole pixels: a byte-pattern count can be inflated by a match
+    # that straddles a pixel boundary, so only a per-pixel pass can prove that
+    # no third colour is present.
+    pixels = [first[offset:offset + 3] for offset in range(0, len(first), 3)]
+    direct = pixels.count(SEAM_DIRECT)
+    backdrop_pixels = pixels.count(backdrop)
+    others = len(pixels) - direct - backdrop_pixels
+    need(others == 0,
+         f"the seam frame contains a third colour in {others} pixels")
+    need(direct == SEAM_DIRECT_PIXELS,
+         f"direct pixels are {direct}, expected {SEAM_DIRECT_PIXELS}")
+    need(backdrop_pixels == SEAM_BACKDROP_PIXELS,
+         f"backdrop pixels are {backdrop_pixels}, "
+         f"expected {SEAM_BACKDROP_PIXELS}")
+    left, right = pcm[0::2], pcm[1::2]
+    need(len(left) == RUN_FRAMES * SAMPLES_PER_FRAME,
+         f"expected {RUN_FRAMES * SAMPLES_PER_FRAME} stereo samples, got {len(left)}")
+    need(left == right, "the seam stereo channels differ")
+    need(set(left) == {0}, f"the seam audio levels are {sorted(set(left))[:8]}")
+
+
+def must_reject(label, reason, judge_case, frames, pcm):
     try:
-        judge(frames, pcm)
+        judge_case(frames, pcm)
     except Rejected as error:
         need(reason in str(error), f"{label} was rejected for another reason: {error}")
         print(f"planted {label}: rejected ({error})")
@@ -194,7 +230,9 @@ def main():
         install = out / "installed"
         print(f"archive sha256={extract(args.package.resolve(), install)}")
 
-        frames, pcm = decode(record(retroarch, install, out / "press", True))
+        frames, pcm = decode(
+            record(retroarch, install, out / "press", "diagnostic.ovd", True),
+            WIDTH, HEIGHT)
         pressed, released = judge(frames, pcm)
         print(f"capture accepted: {len(frames)} frames, {len(pcm) // 2} stereo "
               f"samples at {SAMPLE_RATE} Hz; black, gray from frame {pressed}, "
@@ -203,13 +241,46 @@ def main():
         # The same pipeline without the press, its unchanged pitch under the
         # good video, and the good video with no sound.
         plain_frames, plain_pcm = decode(
-            record(retroarch, install, out / "no-press", False))
-        must_reject("run without the A press", "no press-A change",
+            record(retroarch, install, out / "no-press", "diagnostic.ovd", False),
+            WIDTH, HEIGHT)
+        must_reject("run without the A press", "no press-A change", judge,
                     plain_frames, plain_pcm)
         must_reject("audio without the A press", "audio pitch while A is held",
-                    frames, plain_pcm)
-        must_reject("silent audio", "audio levels",
-                    frames, array.array("h", bytes(len(pcm) * pcm.itemsize)))
+                    judge, frames, plain_pcm)
+        must_reject("silent audio", "audio levels", judge, frames,
+                    array.array("h", bytes(len(pcm) * pcm.itemsize)))
+
+        # The packaged core on the authored seam fixture and its shipped
+        # wrong-palette control: same geometry, one different colour.
+        seam_frames, seam_pcm = decode(
+            record(retroarch, install, out / "seam", "seam.ovm", False),
+            SEAM_WIDTH, SEAM_HEIGHT)
+        judge_seam(seam_frames, seam_pcm, SEAM_BACKDROP)
+        control_frames, control_pcm = decode(
+            record(retroarch, install, out / "seam-control", "seam-control.ovm",
+                   False),
+            SEAM_WIDTH, SEAM_HEIGHT)
+        judge_seam(control_frames, control_pcm, CONTROL_BACKDROP)
+        need(seam_frames[0] != control_frames[0],
+             "the wrong-palette control matches the expected recording")
+        must_reject("wrong-palette recording as the expected seam",
+                    "third colour",
+                    lambda f, p: judge_seam(f, p, SEAM_BACKDROP),
+                    control_frames, control_pcm)
+        # One planted third-colour pixel, in an otherwise accepted recording,
+        # must fail the per-pixel classification.
+        third = bytes((0x81, 0x81, 0x81))
+        planted = seam_frames[0].replace(SEAM_DIRECT, third, 1)
+        need(planted != seam_frames[0], "could not plant a third colour")
+        must_reject("seam with a planted third colour", "third colour",
+                    lambda f, p: judge_seam(f, p, SEAM_BACKDROP),
+                    [planted] * RUN_FRAMES, seam_pcm)
+        must_reject("32x24 diagnostic recording as the seam", "frame size",
+                    lambda f, p: judge_seam(f, p, SEAM_BACKDROP), frames, pcm)
+        print(f"capture accepted: {len(frames)} diagnostic frames; "
+              f"{len(seam_frames)} seam frames at {SEAM_WIDTH}x{SEAM_HEIGHT} "
+              f"with {SEAM_BACKDROP_PIXELS} backdrop and {SEAM_DIRECT_PIXELS} "
+              f"direct pixels; the control differs only in the backdrop")
     except (Rejected, OSError, subprocess.SubprocessError, tarfile.TarError) as error:
         print(f"retroarch capture failed: {error}", file=sys.stderr)
         return 1

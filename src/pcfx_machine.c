@@ -254,9 +254,39 @@ static uint32_t *king_kept_register(struct pcfx_machine *machine,
     case 0x10U:
         *mask = UINT32_C(0xffff);
         return &machine->king_background_mode;
+    case 0x12U:
+        *mask = UINT32_C(0xffff);
+        return &machine->king_bg0.priority;
+    case 0x13U:
+        *mask = UINT32_C(0x0f);
+        return &machine->king_bg0.microprogram_address;
     case 0x15U:
         *mask = UINT32_C(1);
         return &machine->king_program_control;
+    case 0x16U:
+        *mask = UINT32_C(0x0f);
+        return &machine->king_bg0.scroll_mode;
+    case 0x20U:
+        *mask = UINT32_C(0xff);
+        return &machine->king_bg0.bat_base;
+    case 0x21U:
+        *mask = UINT32_C(0xff);
+        return &machine->king_bg0.cg_base;
+    case 0x22U:
+        *mask = UINT32_C(0xff);
+        return &machine->king_bg0.sub_bat_base;
+    case 0x23U:
+        *mask = UINT32_C(0xff);
+        return &machine->king_bg0.sub_cg_base;
+    case 0x2cU:
+        *mask = UINT32_C(0xffff);
+        return &machine->king_bg0.size;
+    case 0x30U:
+        *mask = UINT32_C(0x7ff);
+        return &machine->king_bg0.x_scroll;
+    case 0x31U:
+        *mask = UINT32_C(0x7ff);
+        return &machine->king_bg0.y_scroll;
     default:
         return NULL;
     }
@@ -1123,6 +1153,77 @@ static void write_king_raster_register(struct pcfx_machine *machine,
     }
 }
 
+/* Derived KING observation: the RAINBOW transfer enable, the retained BG
+ * BAT/CG window bases, an incremental KING-memory non-zero count and the
+ * first enable event when the transfer enable rises. A refused or kept write
+ * is observed alike; no return value, stop record or clock changes. Call only
+ * while observation is enabled. */
+static void observe_king_write(struct pcfx_machine *machine,
+                               bool high,
+                               uint32_t value)
+{
+    struct pcfx_video_observation *observation = &machine->video_observation;
+    unsigned select = machine->king_select;
+    bool bg_base = select == 0x20U || select == 0x21U ||
+                   select == 0x24U || select == 0x25U ||
+                   select == 0x28U || select == 0x29U ||
+                   select == 0x2aU || select == 0x2bU;
+    /* BG0's sub bases only feed the endless-scroll equality gate; the renderer
+     * draws from the main bases, so these are kept apart from the scanned
+     * window. */
+    bool bg0_sub_base = select == 0x22U || select == 0x23U;
+
+    observation->write_pc = machine->pc;
+    if (select == 0x0eU) { /* KING memory data: count the store's transition */
+        uint16_t before = *king_halfword(machine, machine->king_write_address);
+        if (before == 0U && (uint16_t)value != 0U) {
+            ++observation->king_nonzero;
+        } else if (before != 0U && (uint16_t)value == 0U) {
+            --observation->king_nonzero;
+        }
+        ++observation->king_writes_since_sample;
+        observation->rainbow_counts_valid = false;
+        return;
+    }
+    if (select == 0x40U && !high) {
+        bool enable = (value & UINT32_C(1)) != 0U;
+        if (enable != observation->rainbow_transfer_enable) {
+            observation->rainbow_counts_valid = false;
+            observation->rainbow_transfer_enable = enable;
+            if (enable && observation->rainbow_layer_enable &&
+                !observation->enable_seen) {
+                observation->enable_seen = true;
+                observation->enable_attempt = observation->attempt;
+                observation->enable_pc = machine->pc;
+                observation->enable_layers |= PCFX_OBSERVE_RAINBOW;
+            }
+        }
+        return;
+    }
+    if ((bg_base || bg0_sub_base) && !high) {
+        unsigned index = select >= 0x2aU ? 3U : (select - 0x20U) / 4U;
+        uint32_t base = (value & UINT32_C(0xff)) * UINT32_C(1024);
+        if (base >= PCFX_KING_PAGE_HALFWORDS) {
+            base = PCFX_KING_PAGE_HALFWORDS - 1U;
+        }
+        if (bg0_sub_base) {
+            if ((select & 1U) != 0U) {
+                observation->king_bg_sub_cg = base;
+                observation->king_bg_sub_cg_seen = true;
+            } else {
+                observation->king_bg_sub_bat = base;
+                observation->king_bg_sub_bat_seen = true;
+            }
+        } else if ((select & 1U) != 0U) {
+            observation->king_bg_cg[index] = base;
+            observation->king_bg_cg_seen[index] = true;
+        } else {
+            observation->king_bg_bat[index] = base;
+            observation->king_bg_bat_seen[index] = true;
+        }
+    }
+}
+
 /* Ports served while no device callbacks are attached, following the pinned
  * reference. Each latch is named; anything else is refused. */
 static bool write_builtin_port(struct pcfx_machine *machine,
@@ -1183,11 +1284,29 @@ static bool write_builtin_port(struct pcfx_machine *machine,
                 machine->king_select == 1U && (value & PCFX_DRIVE_ATN) != 0U;
             return false;
         }
+        /* Observed before the register-specific handling, so registers 0x0e
+         * and 0x40 that return early are seen as well. */
+        if (machine->video_observation.enabled) {
+            observe_king_write(machine, address != PCFX_PORT_KING_DATA, value);
+        }
         if (machine->king_select == 0x0eU) { /* KING memory data */
             *king_halfword(machine, machine->king_write_address) =
                 (uint16_t)value;
             machine->king_write_address =
                 next_king_address(machine->king_write_address);
+            return true;
+        }
+        if (machine->king_select == 0x14U) { /* microprogram data */
+            /* The reference stores the low half at the current address and
+             * then advances it, wrapping after sixteen entries; a high-half
+             * write does nothing. The address is masked at every use. */
+            if (address == PCFX_PORT_KING_DATA) {
+                uint32_t entry = machine->king_bg0.microprogram_address &
+                                 UINT32_C(0x0f);
+                machine->king_bg0.microprogram[entry] = (uint16_t)value;
+                machine->king_bg0.microprogram_address =
+                    (entry + 1U) & UINT32_C(0x0f);
+            }
             return true;
         }
         if (machine->king_select == 0x40U || machine->king_select == 0x44U) {

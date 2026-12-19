@@ -5,6 +5,61 @@ After cloning, run `git config core.hooksPath .githooks` once. Run
 source checkout. Add the implementation's checks to this entry point when
 they become available.
 
+## Gate baseline
+
+Measured on one host: Darwin 25.6.0 arm64 with Apple clang 21.0.0
+(clang-2100.1.1.101). Wall time is host- and load-dependent, so only the
+same-host pair below is a comparison; the hosted durations are separate.
+
+| Measure | Before | After |
+|---------|--------|-------|
+| Revision | `aeb6910` (15-01 baseline) | `bc08627` (compile-once and version stage) |
+| Gate total (wrapper run) | 110,067 ms | 44,282 ms (`stage=total elapsed-ms=44282`) |
+| Compiler invocations | 100 | 120 |
+| Core-source compiles (source-file count) | 267 | 31 |
+| Pass set | 678 | 682 |
+
+The wrapper pair logs each `cc`/`clang` invocation; because it adds a shell
+exec per invocation, its total is the controlled comparison, not the gate's
+own wall time. The gate prints its own `stage=total elapsed-ms=<n>` line
+immediately before the unchanged final line. Reproduce the measurement with:
+
+```sh
+mkdir -p /tmp/ovadrive-wrappers
+printf '%s\n' '#!/bin/sh' 'printf "%s\n" "$*" >> "$COMPILER_LOG"' 'exec cc "$@"' >/tmp/ovadrive-wrappers/cc
+printf '%s\n' '#!/bin/sh' 'printf "%s\n" "$*" >> "$COMPILER_LOG"' 'exec clang "$@"' >/tmp/ovadrive-wrappers/clang
+chmod +x /tmp/ovadrive-wrappers/cc /tmp/ovadrive-wrappers/clang
+rm -f /tmp/ovadrive-cc.log
+COMPILER_LOG=/tmp/ovadrive-cc.log CC=/tmp/ovadrive-wrappers/cc CLANG=/tmp/ovadrive-wrappers/clang tools/check.sh
+```
+
+The same host produced 57,845 ms at `d154c18` (after the compile refactor,
+before the version stage); the spread against 44,282 ms is host load, not a
+code change. The historical 88.9 s / 92-invocation figure was measured on a
+different host before Phases 12-14 and is kept as a historical reference, not
+a comparison point.
+
+### Hosted critical path
+
+Read from the Actions API; no push was performed for this record.
+
+| Run | Branch | Date | Critical job | Job duration | Run total |
+|-----|--------|------|--------------|--------------|-----------|
+| 50149279787 | fix/no-ram-word | 2026-12-17 | retroarch / capture (private-paths equal) | 39 s (39 s) | 52 s |
+| 50149517568 | main | 2026-12-17 | retroarch / capture | 53 s (private-paths 43 s) | 64 s |
+
+Both runs predate Phases 12-14 and ran on a faster hosted runner than the
+local host, so their durations are recorded beside the local numbers, not
+compared as a speedup. Reproduce with:
+
+```sh
+gh api repos/szTheory/ovadrive/actions/runs/50149279787/jobs --jq '.jobs[] | [.name,.started_at,.completed_at] | @tsv'
+gh api repos/szTheory/ovadrive/actions/runs/50149517568/jobs --jq '.jobs[] | [.name,.started_at,.completed_at] | @tsv'
+```
+
+A current-branch hosted measurement requires a maintainer source-only push
+that Phase 15 does not perform. **Fresh hosted run: maintainer-gated.**
+
 To build the Linux x86-64 preview from a clean checkout, run
 `sh tools/package-preview.sh dist/preview`. The command publishes the archive,
 checksum and evidence together after smoke checks pass; `OUTPUT_DIR` must not
@@ -42,5 +97,11 @@ Keep machine-specific assets in ignored local directories or external storage.
 The source-only clone contains everything needed to run the source gate.
 
 The publish job runs `tools/publish-release.sh`, which checks the downloaded
-checksum and evidence before anything else. The workflow's `dry_run` input
-defaults to true and creates nothing; clear it, on `main`, to create the draft.
+checksum and evidence before anything else and refuses a missing notes file.
+The release body is the tracked `RELEASE-NOTES.md`, passed to `gh release
+create` as the notes-file argument, so the published wording is the reviewed
+file rather than generated notes. The workflow's `dry_run` input defaults to
+true and creates nothing; clear it, on `main`, to create the draft. The v0.4
+rehearsal run and its close state are recorded in
+[docs/release-rehearsal.md](release-rehearsal.md); read the run's job durations
+with the `gh api .../jobs` recipe above rather than duplicating it here.

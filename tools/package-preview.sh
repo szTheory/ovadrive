@@ -74,16 +74,34 @@ if ! command -v "$cc_command" >/dev/null 2>&1; then
     exit 1
 fi
 
+# One tracked version source, validated before it reaches sed or a compiler
+# flag. The define is one quoted word; OVADRIVE_VERSION has no compiled default.
+version=$(sed -n '1p' VERSION)
+printf '%s\n' "$version" | grep -Eq '^[0-9]+\.[0-9]+(\.[0-9]+)?$' || {
+    printf '%s\n' 'VERSION must hold MAJOR.MINOR[.PATCH] for OVADRIVE_VERSION.' >&2
+    exit 1
+}
+version_define="-DOVADRIVE_VERSION=\"$version\""
+
 "$cc_command" -std=c11 -O2 -Wall -Wextra -Wpedantic -Werror \
-    -fPIC -shared -Wl,-z,defs -Isrc -Ithird_party/libretro \
+    -fPIC -shared -Wl,-z,defs -Isrc -Ithird_party/libretro "$version_define" \
     src/pcfx_machine.c src/pcfx_adpcm.c src/pcfx_video.c src/pcfx_diagnostic.c src/ovadrive_libretro.c \
     -o "$stage/ovadrive_libretro.so"
 "$cc_command" -std=c11 -Wall -Wextra -Wpedantic -Werror \
-    -Itests -Ithird_party/libretro tests/installed_preview.c -ldl \
-    -o "$work/installed-preview"
+    -Isrc -Itests -Ithird_party/libretro "$version_define" \
+    tests/installed_preview.c -ldl -o "$work/installed-preview"
 
-cp packaging/ovadrive_libretro.info "$stage/ovadrive_libretro.info"
-"$work/installed-preview" --write-fixture "$stage/diagnostic.ovd"
+# Generate the installed info file from the tracked template. The placeholder
+# must be gone; a surviving placeholder means the substitution failed.
+sed "s/@VERSION@/$version/" packaging/ovadrive_libretro.info.in \
+    > "$stage/ovadrive_libretro.info"
+! grep -Fq '@VERSION@' "$stage/ovadrive_libretro.info" || {
+    printf '%s\n' 'The generated info file kept the version placeholder.' >&2
+    exit 1
+}
+"$work/installed-preview" --write-fixture diagnostic "$stage/diagnostic.ovd"
+"$work/installed-preview" --write-fixture seam "$stage/seam.ovm"
+"$work/installed-preview" --write-fixture seam-control "$stage/seam-control.ovm"
 cp docs/pc-fx-preview.md "$stage/README.md"
 cp LICENSE "$stage/LICENSE"
 awk 'NR <= 28 { print }' third_party/libretro/libretro.h \
@@ -92,19 +110,19 @@ chmod 0755 "$stage"
 chmod 0644 "$stage"/*
 
 expected_members=$(printf '%s\n' \
-    LIBRETRO-MIT.txt LICENSE README.md diagnostic.ovd \
-    ovadrive_libretro.info ovadrive_libretro.so | LC_ALL=C sort)
+    LIBRETRO-MIT.txt LICENSE README.md diagnostic.ovd seam-control.ovm \
+    seam.ovm ovadrive_libretro.info ovadrive_libretro.so | LC_ALL=C sort)
 staged_members=$(find "$stage" -mindepth 1 -maxdepth 1 -type f \
     -print | sed 's|.*/||' | LC_ALL=C sort)
 staged_count=$(find "$stage" -mindepth 1 -maxdepth 1 -print | wc -l | tr -d ' ')
-if [ "$staged_count" != 6 ] || [ "$staged_members" != "$expected_members" ]; then
-    printf '%s\n' 'The staged package does not match the six-file allowlist.' >&2
+if [ "$staged_count" != 8 ] || [ "$staged_members" != "$expected_members" ]; then
+    printf '%s\n' 'The staged package does not match the eight-file allowlist.' >&2
     exit 1
 fi
 
 tar -czf "$archive_path" -C "$stage" \
     ovadrive_libretro.so ovadrive_libretro.info diagnostic.ovd \
-    README.md LICENSE LIBRETRO-MIT.txt
+    seam.ovm seam-control.ovm README.md LICENSE LIBRETRO-MIT.txt
 tar -tvzf "$archive_path" > "$scratch/archive-verbose"
 if ! awk 'NF > 0 && substr($1, 1, 1) == "-" { print $NF; next }
           { exit 1 }' "$scratch/archive-verbose" \
@@ -113,16 +131,16 @@ if ! awk 'NF > 0 && substr($1, 1, 1) == "-" { print $NF; next }
     exit 1
 fi
 LC_ALL=C sort "$scratch/archive-regulars" > "$scratch/archive-members"
-if [ "$(wc -l < "$scratch/archive-members" | tr -d ' ')" != 6 ] ||
+if [ "$(wc -l < "$scratch/archive-members" | tr -d ' ')" != 8 ] ||
    [ "$(cat "$scratch/archive-members")" != "$expected_members" ]; then
-    printf '%s\n' 'The archive members do not match the six-file allowlist.' >&2
+    printf '%s\n' 'The archive members do not match the eight-file allowlist.' >&2
     exit 1
 fi
 
 tar -xzf "$archive_path" -C "$install"
-if [ "$(find "$install" -mindepth 1 -maxdepth 1 -type f | wc -l | tr -d ' ')" != 6 ] ||
+if [ "$(find "$install" -mindepth 1 -maxdepth 1 -type f | wc -l | tr -d ' ')" != 8 ] ||
    [ -n "$(find "$install" -mindepth 1 -maxdepth 1 ! -type f -print)" ]; then
-    printf '%s\n' 'The extracted install does not contain six regular files.' >&2
+    printf '%s\n' 'The extracted install does not contain eight regular files.' >&2
     exit 1
 fi
 
@@ -131,7 +149,9 @@ fi
     ./installed-preview --smoke \
         "$install/ovadrive_libretro.so" \
         "$install/ovadrive_libretro.info" \
-        "$install/diagnostic.ovd"
+        "$install/diagnostic.ovd" \
+        "$install/seam.ovm" \
+        "$install/seam-control.ovm"
 )
 
 sed 's/^corename = "Ovadrive"$/corename = "Mismatch"/' \
@@ -144,7 +164,8 @@ if (
     cd "$work"
     ./installed-preview --smoke \
         "$install/ovadrive_libretro.so" "$scratch/mismatch.info" \
-        "$install/diagnostic.ovd"
+        "$install/diagnostic.ovd" "$install/seam.ovm" \
+        "$install/seam-control.ovm"
 ) > "$scratch/metadata-negative.log" 2>&1; then
     printf '%s\n' 'The metadata mismatch control unexpectedly passed.' >&2
     exit 1
@@ -180,7 +201,7 @@ digest=$(awk '{ print $1 }' "$scratch/$archive_name.sha256")
     printf 'Compiler: %s\n' "$compiler"
     printf 'Archive: %s\n' "$archive_name"
     printf 'Archive SHA-256: %s\n' "$digest"
-    printf '%s\n' 'Verified scope: exact extracted package; six regular members; ABI and metadata identity; bounded authored fixture; wrong-magic refusal; neutral and port-0 A video callbacks; 800 stereo PCM frames at 48 kHz; unload and deinit output suppression; metadata mismatch negative control.'
+    printf '%s\n' 'Verified scope: exact extracted package; eight regular members; ABI and metadata identity; authored diagnostic, 512x480 authored seam frame and its wrong-palette control fixtures; wrong-magic refusal; neutral and port-0 A video callbacks; 800 stereo PCM frames at 48 kHz; unload and deinit output suppression; metadata mismatch negative control.'
     printf '%s\n' "$core_speed"
     printf '%s\n' 'Frontend launch: not part of this smoke. Presented output: pending.'
     printf '%s\n' 'Steam Deck core selection, physical controls, presented video, audible sound and quit: pending.'

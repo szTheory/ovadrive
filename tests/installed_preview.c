@@ -1,5 +1,7 @@
+#include "authored_seam_fixture.h"
 #include "authored_track.h"
 #include "libretro.h"
+#include "pcfx_machine.h"
 
 #include <stdarg.h>
 #include <stdbool.h>
@@ -9,6 +11,13 @@
 #include <string.h>
 
 #include <dlfcn.h>
+
+/* The version has one tracked source, the VERSION file at the repository root,
+ * supplied by the package script as -DOVADRIVE_VERSION. There is no compiled
+ * default, so a build that omits the define fails here. */
+#ifndef OVADRIVE_VERSION
+#error "OVADRIVE_VERSION must be defined by the build (see VERSION)"
+#endif
 
 #define EXPECTED_NEUTRAL_PIXEL UINT32_C(0xff000000)
 #define EXPECTED_A_PIXEL UINT32_C(0xff010101)
@@ -72,6 +81,10 @@ struct host_state {
     unsigned video_height;
     size_t video_pitch;
     uint32_t first_pixel;
+    /* The whole delivered frame, sized for the seam's fixed maximum. */
+    uint32_t *frame;
+    size_t frame_capacity;
+    size_t frame_pixels;
     size_t audio_frames;
     int16_t samples[EXPECTED_AUDIO_FRAMES * 2U];
     enum retro_log_level last_log_level;
@@ -86,19 +99,65 @@ static bool fail(const char *reason)
     return false;
 }
 
-static bool write_fixture(const char *path)
+enum fixture_kind {
+    FIXTURE_DIAGNOSTIC = 0,
+    FIXTURE_SEAM,
+    FIXTURE_SEAM_CONTROL
+};
+
+static bool fixture_kind_parse(const char *name, enum fixture_kind *kind)
 {
-    uint8_t track[AUTHORED_TRACK_SIZE];
+    if (strcmp(name, "diagnostic") == 0) {
+        *kind = FIXTURE_DIAGNOSTIC;
+        return true;
+    }
+    if (strcmp(name, "seam") == 0) {
+        *kind = FIXTURE_SEAM;
+        return true;
+    }
+    if (strcmp(name, "seam-control") == 0) {
+        *kind = FIXTURE_SEAM_CONTROL;
+        return true;
+    }
+    return false;
+}
+
+static size_t fixture_size(enum fixture_kind kind)
+{
+    return kind == FIXTURE_DIAGNOSTIC ? (size_t)AUTHORED_TRACK_SIZE
+                                      : (size_t)AUTHORED_SEAM_ROM_SIZE;
+}
+
+/* Fills bytes (fixture_size(kind) long) from the tracked builder. */
+static bool fixture_build(enum fixture_kind kind, uint8_t *bytes)
+{
+    if (kind == FIXTURE_DIAGNOSTIC) {
+        authored_track_build(bytes);
+        return true;
+    }
+    return authored_seam_fixture_build(bytes,
+                                       kind == FIXTURE_SEAM ? 0U : 1U);
+}
+
+static bool write_fixture(enum fixture_kind kind, const char *path)
+{
+    size_t size = fixture_size(kind);
+    uint8_t *bytes = (uint8_t *)malloc(size);
     FILE *file;
     size_t written;
 
-    authored_track_build(track);
+    if (bytes == NULL || !fixture_build(kind, bytes)) {
+        free(bytes);
+        return fail("fixture output could not be prepared");
+    }
     file = fopen(path, "wb");
     if (file == NULL) {
+        free(bytes);
         return fail("fixture output could not be opened");
     }
-    written = fwrite(track, 1U, sizeof(track), file);
-    if (fclose(file) != 0 || written != sizeof(track)) {
+    written = fwrite(bytes, 1U, size, file);
+    free(bytes);
+    if (fclose(file) != 0 || written != size) {
         return fail("fixture output could not be written completely");
     }
     return true;
@@ -210,8 +269,8 @@ static bool metadata_matches_abi(const char *path,
     struct metadata_field fields[] = {
         {"display_name", "Ovadrive PC-FX Preview", 0U, false},
         {"corename", "Ovadrive", 0U, false},
-        {"display_version", "0.1", 0U, false},
-        {"supported_extensions", "ovd", 0U, false},
+        {"display_version", OVADRIVE_VERSION, 0U, false},
+        {"supported_extensions", "ovd|ovm", 0U, false},
         {"supports_no_game", "false", 0U, false},
         {"firmware_count", "0", 0U, false},
         {"license", "Apache-2.0", 0U, false},
@@ -324,9 +383,22 @@ static void RETRO_CALLCONV host_video_refresh(const void *data,
     host.video_height = height;
     host.video_pitch = pitch;
     host.first_pixel = 0U;
+    host.frame_pixels = 0U;
     if (data != NULL && width != 0U && height != 0U &&
         pitch >= sizeof(host.first_pixel)) {
         memcpy(&host.first_pixel, data, sizeof(host.first_pixel));
+        if (host.frame != NULL &&
+            (size_t)width * height <= host.frame_capacity &&
+            pitch >= (size_t)width * sizeof(host.frame[0])) {
+            const unsigned char *bytes = (const unsigned char *)data;
+            unsigned row;
+            for (row = 0U; row < height; ++row) {
+                memcpy(&host.frame[(size_t)row * width],
+                       bytes + (size_t)row * pitch,
+                       (size_t)width * sizeof(host.frame[0]));
+            }
+            host.frame_pixels = (size_t)width * height;
+        }
     }
 }
 
@@ -378,8 +450,41 @@ static void outputs_clear(void)
     host.video_height = 0U;
     host.video_pitch = 0U;
     host.first_pixel = 0U;
+    host.frame_pixels = 0U;
     host.audio_frames = 0U;
     memset(host.samples, 0, sizeof(host.samples));
+}
+
+/* How many words of the last delivered frame equal value. */
+static size_t count_frame_word(uint32_t value)
+{
+    size_t count = 0U;
+    size_t index;
+
+    for (index = 0U; index < host.frame_pixels; ++index) {
+        if (host.frame[index] == value) {
+            ++count;
+        }
+    }
+    return count;
+}
+
+/* A seam frame at the fixed maximum with the measured two-colour split and
+ * silent PCM pacing. */
+static bool seam_output_matches(uint32_t backdrop)
+{
+    return host.video_calls == 1U && host.audio_batch_calls == 1U &&
+           host.audio_sample_calls == 0U &&
+           host.video_width == PCFX_VIDEO_FRAME_MAX_WIDTH &&
+           host.video_height == PCFX_VIDEO_FRAME_MAX_HEIGHT &&
+           host.video_pitch ==
+               (size_t)PCFX_VIDEO_FRAME_MAX_WIDTH * sizeof(uint32_t) &&
+           host.frame_pixels == PCFX_VIDEO_FRAME_MAX_PIXELS &&
+           host.first_pixel == backdrop &&
+           count_frame_word(backdrop) == 30720U &&
+           count_frame_word(UINT32_C(0x00808080)) == 215040U &&
+           host.audio_frames == EXPECTED_AUDIO_FRAMES &&
+           host.samples[0] == 0 && host.samples[1] == 0;
 }
 
 static bool audio_is_expected(void)
@@ -413,31 +518,52 @@ static bool output_matches(uint32_t expected_pixel)
            host.first_pixel == expected_pixel && audio_is_expected();
 }
 
-static bool read_fixture(const char *path, uint8_t track[AUTHORED_TRACK_SIZE])
+/* Reads the whole file, requires EOF and compares it with the same tracked
+ * builder that wrote it. Returns heap bytes the caller frees, or NULL. */
+static uint8_t *read_fixture(enum fixture_kind kind, const char *path)
 {
-    uint8_t expected[AUTHORED_TRACK_SIZE];
-    FILE *file = fopen(path, "rb");
+    size_t size = fixture_size(kind);
+    uint8_t *expected = (uint8_t *)malloc(size);
+    uint8_t *bytes = (uint8_t *)malloc(size);
+    FILE *file;
     bool ok;
     int extra;
 
-    if (file == NULL) {
-        return false;
+    if (expected == NULL || bytes == NULL || !fixture_build(kind, expected)) {
+        free(expected);
+        free(bytes);
+        return NULL;
     }
-    ok = fread(track, 1U, AUTHORED_TRACK_SIZE, file) == AUTHORED_TRACK_SIZE;
+    file = fopen(path, "rb");
+    if (file == NULL) {
+        free(expected);
+        free(bytes);
+        return NULL;
+    }
+    ok = fread(bytes, 1U, size, file) == size;
     extra = ok ? fgetc(file) : EOF;
     ok = ok && extra == EOF && ferror(file) == 0;
     if (fclose(file) != 0) {
         ok = false;
     }
-    authored_track_build(expected);
-    return ok && memcmp(track, expected, sizeof(expected)) == 0;
+    ok = ok && memcmp(bytes, expected, size) == 0;
+    free(expected);
+    if (!ok) {
+        free(bytes);
+        return NULL;
+    }
+    return bytes;
 }
 
 static bool run_smoke(const char *module_path, const char *metadata_path,
-                      const char *fixture_path)
+                      const char *diagnostic_path, const char *seam_path,
+                      const char *control_path)
 {
-    uint8_t track[AUTHORED_TRACK_SIZE];
     uint8_t wrong_magic[AUTHORED_TRACK_SIZE];
+    uint8_t *diagnostic = NULL;
+    uint8_t *seam = NULL;
+    uint8_t *control = NULL;
+    uint8_t *magicless = NULL;
     struct retro_system_info system_info;
     struct retro_system_av_info av_info;
     struct retro_game_info game;
@@ -449,11 +575,21 @@ static bool run_smoke(const char *module_path, const char *metadata_path,
 
     memset(&host, 0, sizeof(host));
     memset(&api, 0, sizeof(api));
+    host.frame = (uint32_t *)malloc((size_t)PCFX_VIDEO_FRAME_MAX_PIXELS *
+                                    sizeof(uint32_t));
+    if (host.frame == NULL) {
+        return fail("host frame buffer could not be allocated");
+    }
+    host.frame_capacity = PCFX_VIDEO_FRAME_MAX_PIXELS;
     if (library == NULL) {
+        free(host.frame);
+        host.frame = NULL;
         return fail("relocated module could not be loaded");
     }
     if (!core_api_load(library, &api)) {
         (void)dlclose(library);
+        free(host.frame);
+        host.frame = NULL;
         return fail("a mandatory libretro ABI entry point is missing");
     }
     api_ready = true;
@@ -467,7 +603,10 @@ static bool run_smoke(const char *module_path, const char *metadata_path,
         (void)fail("metadata does not match the ABI and preview contract");
         goto done;
     }
-    if (!read_fixture(fixture_path, track)) {
+    diagnostic = read_fixture(FIXTURE_DIAGNOSTIC, diagnostic_path);
+    seam = read_fixture(FIXTURE_SEAM, seam_path);
+    control = read_fixture(FIXTURE_SEAM_CONTROL, control_path);
+    if (diagnostic == NULL || seam == NULL || control == NULL) {
         (void)fail("fixture length or authored contents do not match");
         goto done;
     }
@@ -481,7 +620,7 @@ static bool run_smoke(const char *module_path, const char *metadata_path,
     api.init();
     initialized = true;
 
-    memcpy(wrong_magic, track, sizeof(wrong_magic));
+    memcpy(wrong_magic, diagnostic, sizeof(wrong_magic));
     wrong_magic[0] ^= UINT8_C(1);
     host.accept_xrgb8888 = true;
     game.path = NULL;
@@ -503,8 +642,8 @@ static bool run_smoke(const char *module_path, const char *metadata_path,
         goto done;
     }
 
-    game.data = track;
-    game.size = sizeof(track);
+    game.data = diagnostic;
+    game.size = AUTHORED_TRACK_SIZE;
     if (!api.load_game(&game) || host.pixel_format_requests != 2U) {
         (void)fail("authored memory-backed content was not admitted");
         goto done;
@@ -517,8 +656,8 @@ static bool run_smoke(const char *module_path, const char *metadata_path,
     api.get_system_av_info(&av_info);
     if (av_info.geometry.base_width != 32U ||
         av_info.geometry.base_height != 24U ||
-        av_info.geometry.max_width != 32U ||
-        av_info.geometry.max_height != 24U ||
+        av_info.geometry.max_width != 512U ||
+        av_info.geometry.max_height != 480U ||
         av_info.timing.sample_rate != 48000.0 ||
         av_info.timing.fps != 60.0) {
         (void)fail("installed timing or frame geometry differs");
@@ -547,6 +686,56 @@ static bool run_smoke(const char *module_path, const char *metadata_path,
         goto done;
     }
 
+    game.path = NULL;
+    game.data = seam;
+    game.size = AUTHORED_SEAM_ROM_SIZE;
+    outputs_clear();
+    if (!api.load_game(&game) || host.pixel_format_requests != 3U) {
+        (void)fail("authored seam content was not admitted");
+        goto done;
+    }
+    api.run();
+    if (!seam_output_matches(UINT32_C(0x00404040))) {
+        (void)fail("seam frame geometry, pixels or PCM differ");
+        goto done;
+    }
+
+    game.data = control;
+    game.size = AUTHORED_SEAM_ROM_SIZE;
+    outputs_clear();
+    if (!api.load_game(&game) || host.pixel_format_requests != 4U) {
+        (void)fail("authored seam control was not admitted");
+        goto done;
+    }
+    api.run();
+    if (!seam_output_matches(UINT32_C(0x00C0C0C0))) {
+        (void)fail("wrong-palette control frame differs");
+        goto done;
+    }
+
+    magicless = (uint8_t *)malloc((size_t)AUTHORED_SEAM_ROM_SIZE);
+    if (magicless == NULL) {
+        (void)fail("magic-less seam media could not be prepared");
+        goto done;
+    }
+    memcpy(magicless, seam, (size_t)AUTHORED_SEAM_ROM_SIZE);
+    magicless[0] = (uint8_t)(magicless[0] ^ UINT8_C(1));
+    game.data = magicless;
+    game.size = AUTHORED_SEAM_ROM_SIZE;
+    outputs_clear();
+    if (api.load_game(&game) || host.last_log_level != RETRO_LOG_WARN ||
+        strstr(host.last_log, "OVASEAM1") == NULL ||
+        strchr(host.last_log, '/') != NULL) {
+        (void)fail("magic-less 1 MiB media was not refused path-free");
+        goto done;
+    }
+    outputs_clear();
+    api.run();
+    if (!seam_output_matches(UINT32_C(0x00C0C0C0))) {
+        (void)fail("refused replacement destroyed the active seam session");
+        goto done;
+    }
+
     api.unload_game();
     outputs_clear();
     api.run();
@@ -569,26 +758,40 @@ done:
     if (initialized && api_ready) {
         api.deinit();
     }
+    free(magicless);
+    free(control);
+    free(seam);
+    free(diagnostic);
+    free(host.frame);
+    host.frame = NULL;
+    host.frame_capacity = 0U;
     if (dlclose(library) != 0) {
         result = false;
         (void)fail("relocated module could not be closed");
     }
     if (result) {
-        (void)puts("installed preview smoke passed: metadata, ABI, authored fixture, wrong-magic refusal, neutral/A frame callbacks, 800 stereo PCM frames, unload and deinit");
+        (void)puts("installed preview smoke passed: metadata, ABI, authored diagnostic fixture, wrong-magic refusal, neutral/A frame callbacks, 800 stereo PCM frames, authored seam fixture at 512x480 with its wrong-palette control, magic-less 1 MiB refusal, unload and deinit");
     }
     return result;
 }
 
 int main(int argc, char **argv)
 {
-    if (argc == 3 && strcmp(argv[1], "--write-fixture") == 0) {
-        return write_fixture(argv[2]) ? EXIT_SUCCESS : EXIT_FAILURE;
+    if (argc == 4 && strcmp(argv[1], "--write-fixture") == 0) {
+        enum fixture_kind kind;
+        if (!fixture_kind_parse(argv[2], &kind)) {
+            (void)fprintf(stderr, "unknown fixture kind: %s\n", argv[2]);
+            return EXIT_FAILURE;
+        }
+        return write_fixture(kind, argv[3]) ? EXIT_SUCCESS : EXIT_FAILURE;
     }
-    if (argc == 5 && strcmp(argv[1], "--smoke") == 0) {
-        return run_smoke(argv[2], argv[3], argv[4]) ?
+    if (argc == 7 && strcmp(argv[1], "--smoke") == 0) {
+        return run_smoke(argv[2], argv[3], argv[4], argv[5], argv[6]) ?
                    EXIT_SUCCESS : EXIT_FAILURE;
     }
     (void)fprintf(stderr,
-                  "usage: installed-preview --write-fixture OUTPUT | --smoke MODULE INFO FIXTURE\n");
+                  "usage: installed-preview --write-fixture KIND OUTPUT | "
+                  "--smoke MODULE INFO DIAGNOSTIC SEAM SEAM_CONTROL\n"
+                  "KIND: diagnostic | seam | seam-control\n");
     return EXIT_FAILURE;
 }

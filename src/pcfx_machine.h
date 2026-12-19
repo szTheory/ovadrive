@@ -26,6 +26,27 @@
 #define PCFX_ACTIVE_FIRST_LINE UINT32_C(22)
 #define PCFX_ACTIVE_LAST_LINE UINT32_C(261)
 
+/* The largest frame the shared seam declares, its pixel capacity, and the
+ * encoder palette entries the machine owns. A frame reports its own width and
+ * height so a wider mode is never silently cropped. */
+#define PCFX_VIDEO_FRAME_MAX_WIDTH UINT32_C(512)
+#define PCFX_VIDEO_FRAME_MAX_HEIGHT UINT32_C(480)
+#define PCFX_VIDEO_FRAME_MAX_PIXELS \
+    (PCFX_VIDEO_FRAME_MAX_WIDTH * PCFX_VIDEO_FRAME_MAX_HEIGHT)
+#define PCFX_VIDEO_PALETTE_ENTRIES UINT32_C(512)
+
+/* VCE picture-mode fields the pinned reference consults: layer enables in
+ * 0x7f00, the VDC combine bits 6 and 7, the fast dot clock in bit 3, the
+ * interlace mode in bit 1 and the 262-line frame in bit 0. Palette indices are
+ * nine bits wide; offset register 0x07 keeps eight. */
+#define PCFX_VCE_LAYER_BITS UINT32_C(0x00007f00)
+#define PCFX_VCE_VDC_COMBINE UINT32_C(0x000000c0)
+#define PCFX_VCE_DOT_CLOCK_FAST UINT32_C(0x00000008)
+#define PCFX_VCE_INTERLACE UINT32_C(0x00000002)
+#define PCFX_VCE_262_LINES UINT32_C(0x00000001)
+#define PCFX_VCE_PALETTE_INDEX_MASK UINT32_C(0x000001ff)
+#define PCFX_VCE_PALETTE_OFFSET3_MASK UINT32_C(0x000000ff)
+
 /* Longest drive command block, and the length of its sense reply. */
 #define PCFX_DRIVE_COMMAND_SIZE 12U
 #define PCFX_DRIVE_SENSE_SIZE 18U
@@ -100,6 +121,104 @@ struct pcfx_video_raster {
     uint8_t mode; /* Picture mode bits 0 (262 lines) and 1 (interlace). */
     bool interlaced; /* Mode bit 1 as sampled at the last frame start. */
     bool field_is_odd;
+};
+
+/* Layer bits for the derived observation block, in reporting order. */
+#define PCFX_OBSERVE_VDC_A UINT32_C(0x01)
+#define PCFX_OBSERVE_VDC_B UINT32_C(0x02)
+#define PCFX_OBSERVE_BG0 UINT32_C(0x04)
+#define PCFX_OBSERVE_BG1 UINT32_C(0x08)
+#define PCFX_OBSERVE_BG2 UINT32_C(0x10)
+#define PCFX_OBSERVE_BG3 UINT32_C(0x20)
+#define PCFX_OBSERVE_RAINBOW UINT32_C(0x40)
+
+/* Derived video state a host tool may observe: booleans, counts, guest
+ * attempts and PCs only, never a register word, a halfword or a hash. The
+ * guest cannot read it and nothing depends on it until a host tool enables it
+ * after a cold reset. All zero at every cold reset. */
+struct pcfx_video_observation {
+    bool enabled;
+    uint32_t attempt;  /* The step the observer is currently inside. */
+    uint32_t write_pc; /* The PC of the last observed write. */
+    bool enable_seen;
+    uint32_t enable_attempt;
+    uint32_t enable_pc;
+    uint32_t enable_layers;
+    bool nonuniform_seen;
+    uint32_t nonuniform_attempt;
+    uint32_t nonuniform_pc;
+    uint32_t nonuniform_layers;
+    bool vdc_enabled[2];
+    uint32_t vdc_nonzero[2];
+    uint32_t vdc_distinct[2];
+    bool bg_enabled[4];
+    uint32_t bg_nonzero[4];
+    uint32_t bg_distinct[4];
+    bool vce_vdc_bg_enable;
+    bool vce_vdc_spr_enable;
+    bool rainbow_transfer_enable;
+    bool rainbow_layer_enable;
+    uint32_t king_nonzero;
+    uint32_t rainbow_nonzero;
+    uint32_t rainbow_distinct;
+    bool rainbow_counts_valid;
+    bool king_bg_bat_seen[4];
+    bool king_bg_cg_seen[4];
+    /* Each main base is a halfword index into the KING page the retained page
+     * setting selects (page 1 when bit 0x10 is set), derived from the eight-bit
+     * register at 1024 halfwords (2 KiB) per register unit, as the reference
+     * and the renderer address it. The BG0 sub bases (registers 0x22 and 0x23)
+     * are retained separately: the renderer draws from the main bases above
+     * and consults the sub bases only for the endless-scroll equality gate, so
+     * a sub write must never redirect the scanned main window. */
+    uint32_t king_bg_bat[4];
+    uint32_t king_bg_cg[4];
+    bool king_bg_sub_bat_seen;
+    bool king_bg_sub_cg_seen;
+    uint32_t king_bg_sub_bat;
+    uint32_t king_bg_sub_cg;
+    uint32_t king_writes_since_sample;
+};
+
+/* Machine-owned frame and compositor state. All zero is cold reset: the seam
+ * is disabled and no frame has been composed. A host sets enabled after a cold
+ * reset; the guest cannot read the block. pixels holds the last completed
+ * frame as XRGB8888, a little-endian uint32_t of 0x00RRGGBB, row-major with no
+ * padding. palette, compositor_control, compositor_priority, palette_offsets
+ * and palette_write_offset are populated only by guest VCE writes to encoder
+ * registers 0x00 to 0x02 and 0x04 to 0x09, so all zero is exactly the cold
+ * reset state. bg0_masked is host-only: it is never guest-writable, changes no
+ * guest state, and zero at cold reset means a KING BG0 layer is composed. The
+ * machine is single-threaded: composition publishes valid and
+ * counter after the pixels, so a consumer that sees them sees a complete
+ * frame. sizeof(struct pcfx_machine) grows by about 984 KB (about 28 percent),
+ * so machines stay heap-allocated and are never declared on the stack. */
+struct pcfx_video_frame {
+    bool enabled;
+    bool valid;       /* A frame has been composed since enable/reset. */
+    /* Host-only stock-ablation mask for the composed KING BG0 layer: a host may
+     * set it to suppress the layer without changing any guest state or the
+     * retained registers. Zero at cold reset means the layer is composed. */
+    bool bg0_masked;
+    uint64_t counter; /* Completed frames; monotonic. */
+    uint16_t width;   /* Pixels per row in the last completed frame. */
+    uint16_t height;  /* Rows in the last completed frame. */
+    uint16_t compositor_control;
+    uint16_t compositor_priority[2]; /* VCE registers 0x08 and 0x09. */
+    uint16_t palette_offsets[4];     /* VCE registers 0x04 to 0x07. */
+    uint16_t palette_write_offset;   /* VCE register 0x01, nine bits. */
+    bool palette_entry_zero_written; /* Entry 0 was written since reset. */
+    uint16_t palette[PCFX_VIDEO_PALETTE_ENTRIES];
+    uint32_t pixels[PCFX_VIDEO_FRAME_MAX_PIXELS];
+};
+
+/* What a successful frame copy-out reports. All four fields describe the same
+ * completed frame the pixels came from. */
+struct pcfx_video_frame_view {
+    size_t width;
+    size_t height;
+    size_t pixel_count;
+    uint64_t counter;
 };
 
 struct pcfx_stop {
@@ -185,6 +304,29 @@ struct pcfx_vdc {
     uint8_t status;
 };
 
+/* KING BG0 state: the retained half of KING registers 0x12 to 0x16, 0x20 to
+ * 0x23, 0x2C and 0x30/0x31. Each field is masked exactly as the pinned
+ * reference masks the register: 0x12 keeps all 16 bits, 0x13 and 0x16 keep
+ * four, 0x20 to 0x23 keep eight (the reference declares them uint8, so their
+ * high half is a no-op), 0x2C keeps all 16 and 0x30/0x31 keep eleven. They are
+ * stored as uint32_t so the generic half writer can apply the mask after the
+ * shifted write. Register 0x14 is the sixteen-halfword microprogram, stored at
+ * microprogram_address and then auto-incremented. All zero is cold reset,
+ * which draws nothing. The guest cannot read any of these fields. */
+struct pcfx_king_bg0 {
+    uint32_t priority;            /* 0x12: BG draw priorities, full 16 bits. */
+    uint32_t microprogram_address; /* 0x13: 4 bits. */
+    uint32_t scroll_mode;         /* 0x16: 4 bits. */
+    uint32_t bat_base;            /* 0x20 low half: 8 bits. */
+    uint32_t cg_base;             /* 0x21 low half: 8 bits. */
+    uint32_t sub_bat_base;        /* 0x22 low half: 8 bits. */
+    uint32_t sub_cg_base;         /* 0x23 low half: 8 bits. */
+    uint32_t size;                /* 0x2C: full 16 bits. */
+    uint32_t x_scroll;            /* 0x30: 11 bits. */
+    uint32_t y_scroll;            /* 0x31: 11 bits. */
+    uint16_t microprogram[16];    /* 0x14: sixteen halfwords. */
+};
+
 /* One pad port's scan, with no controller attached. All zero after a cold
  * reset. */
 struct pcfx_pad_scan {
@@ -238,8 +380,9 @@ struct pcfx_machine {
      * (even, 18 bits), KRAM read and write address, page setting, background
      * mode (16 bits) and microprogram control (1 bit). KING memory accesses
      * use and advance the two addresses: halfword index in bits 0 to 17,
-     * signed 10-bit step in bits 18 to 27, page in bit 31. Nothing else uses
-     * these registers yet. */
+     * signed 10-bit step in bits 18 to 27, page in bit 31. The BG0 block below
+     * holds the rest of the BG0 registers the reference draws from; it is kept
+     * but not guest-readable. */
     uint32_t king_dma_address;
     uint32_t king_dma_size;
     uint32_t king_read_address;
@@ -247,6 +390,8 @@ struct pcfx_machine {
     uint32_t king_page_setting;
     uint32_t king_background_mode;
     uint32_t king_program_control;
+    /* The KING BG0 registers the reference's BG0 draw reads. */
+    struct pcfx_king_bg0 king_bg0;
     /* The KING's raster line interrupt: register 0x40 bit 1, register 0x44's
      * line and the flag a status read clears. */
     bool king_raster_enabled;
@@ -257,6 +402,12 @@ struct pcfx_machine {
     struct pcfx_video_raster video_raster;
     /* Picture mode bit 3: a video clock is 3 master clocks in place of 4. */
     bool video_fast_dots;
+    /* Derived observation a host tool opts into after a cold reset. */
+    struct pcfx_video_observation video_observation;
+    /* Machine-owned frame and compositor seam, gated off until a host enables
+     * it after a cold reset. Kept immediately after the observation block so
+     * the derived-state span is contiguous. */
+    struct pcfx_video_frame video_frame;
     /* Backup memory write enables: bit 0 internal, bit 1 external. */
     uint8_t backup_control;
     /* Blank at every cold reset; nothing is persisted. */
@@ -393,5 +544,18 @@ uint16_t pcfx_video_status(struct pcfx_video_raster *raster, uint64_t clock);
 bool pcfx_machine_read_ram_word(const struct pcfx_machine *machine,
                                 uint32_t address,
                                 uint32_t *value);
+/* Copies the last completed frame into the caller's buffer as XRGB8888,
+ * 0x00RRGGBB row-major with no padding, exactly width * height pixels.
+ * capacity is in pixels. Returns false and writes neither pixels nor view when
+ * machine, pixels or view is null, the seam is disabled, no frame is valid, a
+ * dimension is zero or past the fixed maxima, or capacity is smaller than
+ * width * height. It changes no byte of the machine: it advances no raster,
+ * reads no port or status path and does not touch guest memory. It neither
+ * consumes nor clears the frame, so two calls return the same pixels; detect a
+ * new frame by comparing view->counter with the previous successful call. */
+bool pcfx_machine_capture_frame(const struct pcfx_machine *machine,
+                                uint32_t *pixels,
+                                size_t capacity,
+                                struct pcfx_video_frame_view *view);
 
 #endif

@@ -1,10 +1,45 @@
 #!/bin/sh
 set -eu
 cd "$(git rev-parse --show-toplevel)"
-tools/check-public-tree.sh --index
-tools/check-public-tree.sh --history HEAD
+
+# Stage timing is a host concern: it lives only in this shell gate, never in
+# src/ or the machine. now_us prefers a monotonic counter; the date fallback is
+# wall clock and is used only where neither monotonic source exists.
+now_us() {
+    if [ -r /proc/uptime ]; then
+        awk '{ printf "%.0f\n", $1 * 1000000 }' /proc/uptime
+    elif sysctl -n kern.monotonicclock_usecs >/dev/null 2>&1; then
+        sysctl -n kern.monotonicclock_usecs | awk '{ print $1 }'
+    else
+        now_ns=$(date +%s%N 2>/dev/null || :)
+        case $now_ns in
+            '' | *[!0-9]*)
+                now_s=$(date +%s)
+                case $now_s in
+                    '' | *[!0-9]*) printf '0\n' ;;
+                    *) printf '%s000000\n' "$now_s" ;;
+                esac
+                ;;
+            *) printf '%s\n' $((now_ns / 1000)) ;;
+        esac
+    fi
+}
+stage_begin() { stage_name=$1; stage_start=$(now_us); }
+stage_end() {
+    stage_stop=$(now_us)
+    [ "$stage_stop" -ge "$stage_start" ] || stage_stop=$stage_start
+    printf 'stage=%s elapsed-ms=%s\n' "$stage_name" \
+        $(( (stage_stop - stage_start) / 1000 ))
+}
+pass() {
+    printf 'pass %s\n' "$1"
+    printf '%s\n' "$1" >>"$pass_names"
+}
+gate_start=$(now_us)
 
 scratch=$(mktemp -d "${TMPDIR:-/tmp}/ovadrive-check.XXXXXX")
+pass_names=$scratch/pass-names
+: >"$pass_names"
 cleanup() {
     if [ -n "${scratch:-}" ]; then
         rm -rf "$scratch"
@@ -14,6 +49,26 @@ trap cleanup EXIT
 trap 'cleanup; exit 129' HUP
 trap 'cleanup; exit 130' INT
 trap 'cleanup; exit 143' TERM
+
+# run_captured FILE COMMAND...: run a witness or harness with its output on
+# stdout and capture the TAP and pass names it emits, so the gate can verify
+# its own pass set against tests/gate-passes.txt.
+run_captured() {
+    captured_output=$1
+    shift
+    captured_status=0
+    "$@" >"$captured_output" 2>&1 || captured_status=$?
+    cat "$captured_output"
+    grep -E '^ok [0-9]+ - ' "$captured_output" |
+        sed -E 's/^ok [0-9]+ - //' >>"$pass_names" || :
+    grep -E '^pass ' "$captured_output" |
+        sed 's/^pass //' >>"$pass_names" || :
+    return "$captured_status"
+}
+
+stage_begin public-tree
+tools/check-public-tree.sh --index
+tools/check-public-tree.sh --history HEAD
 
 # Planted failures: the index check must reject a private path, and pass without.
 public_check=$PWD/tools/check-public-tree.sh
@@ -35,20 +90,182 @@ public_check=$PWD/tools/check-public-tree.sh
                 cat "$scratch/planted.log" >&2
                 exit 1
             fi
+            pass public-tree-ordinary
         elif [ "$status" -eq 0 ] ||
             ! grep -Fq 'reserved private path' "$scratch/planted.log"; then
             printf 'The public tree check did not reject %s/x.\n' "$private" >&2
             exit 1
+        else
+            case $private in
+                .planning) pass public-tree-planning-rejected ;;
+                .local) pass public-tree-local-rejected ;;
+            esac
         fi
     done
 )
+stage_end
+
+stage_begin hygiene
+# Capture hygiene: every rule must reject its planted capture and accept the
+# clean or authored case, so a broken rule cannot pass silently. The data-URI
+# and base64 literals are split so this script does not trip its own scan.
+(
+    # A hook's GIT_DIR or GIT_INDEX_FILE must not leak into the scratch repos.
+    # shellcheck disable=SC2046
+    unset $(git rev-parse --local-env-vars)
+    hygiene=$scratch/capture-hygiene
+    mkdir -p "$hygiene"
+    uri='data:'
+
+    hygiene_repo() {
+        git init -q "$hygiene/$1"
+        printf '%s' "$hygiene/$1"
+    }
+    # hygiene_case NAME WANT RULE: run the index check in the prepared repo.
+    hygiene_case() {
+        case_status=0
+        (cd "$hygiene/$1" && "$public_check" --index) >"$scratch/hygiene.log" 2>&1 ||
+            case_status=$?
+        if [ "$case_status" -ne "$2" ]; then
+            cat "$scratch/hygiene.log" >&2
+            printf 'The capture hygiene check returned %s for %s, expected %s.\n' \
+                "$case_status" "$1" "$2" >&2
+            exit 1
+        fi
+        if [ -n "$3" ] && ! grep -Fq "$3" "$scratch/hygiene.log"; then
+            cat "$scratch/hygiene.log" >&2
+            printf 'The capture hygiene check did not name the rule for %s.\n' \
+                "$1" >&2
+            exit 1
+        fi
+        pass "hygiene-$1"
+    }
+
+    repo=$(hygiene_repo staged-image)
+    : >"$repo/x.png"
+    git -C "$repo" add x.png
+    hygiene_case staged-image 1 'capture image'
+
+    repo=$(hygiene_repo staged-avif)
+    : >"$repo/x.avif"
+    git -C "$repo" add x.avif
+    hygiene_case staged-avif 1 'capture image'
+
+    repo=$(hygiene_repo staged-data-uri)
+    printf '%s%s%s\n' "$uri" 'image/png;' 'base64,AAAA' >"$repo/x"
+    git -C "$repo" add x
+    hygiene_case staged-data-uri 1 'inline data-URI'
+
+    repo=$(hygiene_repo staged-base64)
+    printf '%s%s%s%0128d\n' "$uri" 'image/png;' 'base64,' 0 >"$repo/x"
+    git -C "$repo" add x
+    hygiene_case staged-base64 1 'inline data-URI'
+
+    # The preamble length threshold is decided by a non-image preamble, so the
+    # image-prefix rule cannot explain either side.
+    repo=$(hygiene_repo short-base64)
+    printf '%s%s%s%0127d\n' "$uri" 'application/octet-stream;' 'base64,' 0 >"$repo/x"
+    git -C "$repo" add x
+    hygiene_case short-base64 0 ''
+
+    repo=$(hygiene_repo threshold-base64)
+    printf '%s%s%s%0128d\n' "$uri" 'application/octet-stream;' 'base64,' 0 >"$repo/x"
+    git -C "$repo" add x
+    hygiene_case threshold-base64 1 'inline data-URI'
+
+    # A bare long base64 run with no preamble passes by design.
+    repo=$(hygiene_repo bare-base64)
+    printf '%0128d\n' 0 >"$repo/x"
+    git -C "$repo" add x
+    hygiene_case bare-base64 0 ''
+
+    repo=$(hygiene_repo authored-fixture)
+    mkdir -p "$repo/tests/fixtures"
+    : >"$repo/tests/fixtures/authored-control.ppm"
+    git -C "$repo" add tests/fixtures/authored-control.ppm
+    hygiene_case authored-fixture 0 ''
+
+    repo=$(hygiene_repo near-miss-fixture)
+    mkdir -p "$repo/tests/fixtures"
+    : >"$repo/tests/fixtures/other.ppm"
+    git -C "$repo" add tests/fixtures/other.ppm
+    hygiene_case near-miss-fixture 1 'capture image'
+
+    # A derived record, log, VRAM dump or palette dump is rejected by its name
+    # or suffix. Each case gets its own repo so one missing rule cannot be
+    # masked. Record and log names match the observer's and release evidence
+    # shapes, not every text file.
+    for suffix_case in record.txt frame.vram dump.pal stock-run.log \
+        stock-observer-record.txt; do
+        case_name=$(printf '%s' "$suffix_case" | tr '.' '-')
+        repo=$(hygiene_repo "staged-$case_name")
+        printf 'derived=1\n' >"$repo/$suffix_case"
+        git -C "$repo" add "$suffix_case"
+        hygiene_case "staged-$case_name" 1 'capture image'
+    done
+
+    # An ordinary tracked text file is not a derived record: the narrowed rule
+    # must accept it, so the false positive cannot land silently.
+    for ordinary in LICENSE.txt CMakeLists.txt notes.log; do
+        case_name=$(printf '%s' "$ordinary" | tr '.' '-')
+        repo=$(hygiene_repo "ordinary-$case_name")
+        printf 'authored text\n' >"$repo/$ordinary"
+        git -C "$repo" add "$ordinary"
+        hygiene_case "ordinary-$case_name" 0 ''
+    done
+
+    # The legitimate writers and docs carry the record key names and pass:
+    # the rule is suffix-only, with no content rule for record keys.
+    repo=$(hygiene_repo clean-source-docs)
+    mkdir -p "$repo/tools" "$repo/docs"
+    printf '%s\n' 'bg0_enabled=1' 'non_black_pixels=0' 'outcome=recorded' \
+        >"$repo/tools/stock-observer.c"
+    printf '%s\n' 'non_black_pixels' 'nonuniform_pixels' \
+        >"$repo/docs/stock-observer.md"
+    git -C "$repo" add tools/stock-observer.c docs/stock-observer.md
+    hygiene_case clean-source-docs 0 ''
+
+    repo=$(hygiene_repo committed-image)
+    : >"$repo/x.png"
+    git -C "$repo" add x.png
+    git -C "$repo" -c user.name=control -c user.email=control@example.invalid \
+        commit -qm 'capture image'
+    history_status=0
+    (cd "$repo" && "$public_check" --history HEAD) >"$scratch/hygiene.log" 2>&1 ||
+        history_status=$?
+    if [ "$history_status" -ne 1 ] ||
+        ! grep -Fq 'capture image' "$scratch/hygiene.log"; then
+        cat "$scratch/hygiene.log" >&2
+        printf '%s\n' 'The history check did not reject a committed image.' >&2
+        exit 1
+    fi
+    pass hygiene-history-committed-image
+
+    # Added history also rejects a committed derived record by suffix.
+    repo=$(hygiene_repo committed-record)
+    printf 'derived=1\n' >"$repo/record.txt"
+    git -C "$repo" add record.txt
+    git -C "$repo" -c user.name=control -c user.email=control@example.invalid \
+        commit -qm 'derived record'
+    history_status=0
+    (cd "$repo" && "$public_check" --history HEAD) >"$scratch/hygiene.log" 2>&1 ||
+        history_status=$?
+    if [ "$history_status" -ne 1 ] ||
+        ! grep -Fq 'capture image' "$scratch/hygiene.log"; then
+        cat "$scratch/hygiene.log" >&2
+        printf '%s\n' 'The history check did not reject a committed record.' >&2
+        exit 1
+    fi
+    pass hygiene-history-committed-record
+)
+stage_end
 
 # The firmware runner is a maintainer tool built on POSIX timers and signals.
 posix_runner=yes
 case $(uname -s) in
     MINGW* | MSYS* | CYGWIN*)
         posix_runner=no
-        printf '%s\n' '# firmware-runner=skipped, machine-speed=skipped, publish-release=skipped (require POSIX)'
+        printf '%s\n' '# firmware-runner=skipped, machine-speed=skipped, publish-release=skipped, stock-observer=skipped (require POSIX)'
         ;;
 esac
 
@@ -63,48 +280,92 @@ if ! command -v "$clang_command" >/dev/null 2>&1; then
     exit 1
 fi
 
-"$cc_command" -std=c11 -Wall -Wextra -Wpedantic -Werror \
-    -Isrc src/pcfx_machine.c src/pcfx_adpcm.c src/pcfx_video.c tests/reset_witness.c \
-    -o "$scratch/reset-witness"
-"$scratch/reset-witness"
-
-"$cc_command" -std=c11 -Wall -Wextra -Wpedantic -Werror \
-    -Isrc src/pcfx_machine.c src/pcfx_adpcm.c src/pcfx_video.c tests/v810_witness.c \
-    -o "$scratch/v810-witness"
-"$scratch/v810-witness"
-
-"$cc_command" -std=c11 -Wall -Wextra -Wpedantic -Werror \
-    -Isrc src/pcfx_machine.c src/pcfx_adpcm.c src/pcfx_video.c src/pcfx_diagnostic.c tests/data_disc_witness.c \
-    -o "$scratch/data-disc-witness"
-"$scratch/data-disc-witness"
-
-"$cc_command" -std=c11 -Wall -Wextra -Wpedantic -Werror \
-    -Isrc -Itests -Ithird_party/libretro src/pcfx_machine.c src/pcfx_adpcm.c src/pcfx_video.c \
-    src/pcfx_diagnostic.c src/ovadrive_libretro.c tests/libretro_witness.c \
-    -o "$scratch/libretro-witness"
-"$scratch/libretro-witness"
-
-# The shipped core is built with -O2, so run the witnesses that way too.
-for witness in reset v810 data_disc; do
-    "$cc_command" -std=c11 -O2 -Wall -Wextra -Wpedantic -Werror \
-        -Isrc src/pcfx_machine.c src/pcfx_adpcm.c src/pcfx_video.c src/pcfx_diagnostic.c \
-        "tests/${witness}_witness.c" \
-        -o "$scratch/$witness-witness-optimized"
-    "$scratch/$witness-witness-optimized" >"$scratch/optimized.tap" 2>&1 || {
-        cat "$scratch/optimized.tap" >&2
-        exit 1
-    }
-done
-"$cc_command" -std=c11 -O2 -Wall -Wextra -Wpedantic -Werror \
-    -Isrc -Itests -Ithird_party/libretro src/pcfx_machine.c src/pcfx_adpcm.c src/pcfx_video.c \
-    src/pcfx_diagnostic.c src/ovadrive_libretro.c tests/libretro_witness.c \
-    -o "$scratch/libretro-witness-optimized"
-"$scratch/libretro-witness-optimized" >"$scratch/optimized.tap" 2>&1 || {
-    cat "$scratch/optimized.tap" >&2
+# One tracked version source. Validate the value before it reaches sed or a
+# compiler flag, then build the define as one quoted word. OVADRIVE_VERSION
+# reaches every build site that compiles a source referencing it.
+version=$(sed -n '1p' VERSION)
+printf '%s\n' "$version" | grep -Eq '^[0-9]+\.[0-9]+(\.[0-9]+)?$' || {
+    printf '%s\n' 'VERSION must hold MAJOR.MINOR[.PATCH] for OVADRIVE_VERSION.' >&2
     exit 1
 }
+version_define="-DOVADRIVE_VERSION=\"$version\""
+
+stage_begin build
+# One object set per compiler and flag flavour. The three core sources are
+# compiled once into each set; every binary below links the matching set.
+# Identity defines stay on the runner or tool source, never on a core object.
+o0_flags='-std=c11 -Wall -Wextra -Wpedantic -Werror -Isrc'
+o2_flags="$o0_flags -O2"
+san_flags='-std=c11 -Wall -Wextra -Wpedantic -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -fno-omit-frame-pointer -Isrc'
+obj=$scratch/objects
+mkdir -p "$obj/o0" "$obj/o2" "$obj/san"
+for source in pcfx_machine pcfx_adpcm pcfx_video; do
+    "$cc_command" $o0_flags -c "src/$source.c" -o "$obj/o0/$source.o"
+    "$cc_command" $o2_flags -c "src/$source.c" -o "$obj/o2/$source.o"
+    "$clang_command" $san_flags -c "src/$source.c" -o "$obj/san/$source.o"
+done
+"$cc_command" $o2_flags -c src/pcfx_diagnostic.c -o "$obj/o2/pcfx_diagnostic.o"
+"$cc_command" $o2_flags -Itests -Ithird_party/libretro "$version_define" \
+    -c src/ovadrive_libretro.c -o "$obj/o2/ovadrive_libretro.o"
+"$clang_command" $san_flags -c src/pcfx_diagnostic.c -o "$obj/san/pcfx_diagnostic.o"
+"$clang_command" $san_flags -Itests -Ithird_party/libretro "$version_define" \
+    -c src/ovadrive_libretro.c -o "$obj/san/ovadrive_libretro.o"
+# Link helpers expand each object path as its own quoted word, so a scratch
+# path containing a space survives. The flavour is chosen by the helper, never
+# by the compiler's name.
+link_o0() {
+    link_compiler=$1
+    shift
+    "$link_compiler" $o0_flags \
+        "$obj/o0/pcfx_machine.o" "$obj/o0/pcfx_adpcm.o" \
+        "$obj/o0/pcfx_video.o" "$@"
+}
+link_o2() {
+    link_compiler=$1
+    shift
+    "$link_compiler" $o2_flags \
+        "$obj/o2/pcfx_machine.o" "$obj/o2/pcfx_adpcm.o" \
+        "$obj/o2/pcfx_video.o" "$obj/o2/pcfx_diagnostic.o" "$@"
+}
+link_o2_plain() {
+    link_compiler=$1
+    shift
+    "$link_compiler" $o2_flags \
+        "$obj/o2/pcfx_machine.o" "$obj/o2/pcfx_adpcm.o" \
+        "$obj/o2/pcfx_video.o" "$@"
+}
+link_san() {
+    link_compiler=$1
+    shift
+    "$link_compiler" $san_flags \
+        "$obj/san/pcfx_machine.o" "$obj/san/pcfx_adpcm.o" \
+        "$obj/san/pcfx_video.o" "$obj/san/pcfx_diagnostic.o" "$@"
+}
+link_san_plain() {
+    link_compiler=$1
+    shift
+    "$link_compiler" $san_flags \
+        "$obj/san/pcfx_machine.o" "$obj/san/pcfx_adpcm.o" \
+        "$obj/san/pcfx_video.o" "$@"
+}
+stage_end
+
+# The shipped core is built with -O2, so each witness runs once that way with
+# its TAP on stdout. The sanitized pass below runs the same witnesses --quiet.
+stage_begin witnesses
+for witness in reset video_probe video_frame v810 data_disc; do
+    link_o2 "$cc_command" "tests/${witness}_witness.c" \
+        -o "$scratch/$witness-witness"
+    run_captured "$scratch/$witness.tap" "$scratch/$witness-witness"
+done
+link_o2 "$cc_command" -Itests -Ithird_party/libretro "$version_define" \
+    "$obj/o2/ovadrive_libretro.o" tests/libretro_witness.c \
+    -o "$scratch/libretro-witness"
+run_captured "$scratch/libretro.tap" "$scratch/libretro-witness"
+stage_end
 
 if [ "$posix_runner" = yes ]; then
+stage_begin firmware
 # Independently computed SHA-256 of the 1 MiB image in tests/firmware_runner.sh.
 fixture_identity='-DOVADRIVE_TEST_FIRMWARE_SHA256="5e81aef53485ab4bf82a66b4946445e57e00a86a77ca5c5024ac26d38b4b0110"'
 jump_identity='-DOVADRIVE_TEST_FIRMWARE_SHA256="b633c60413eff5b331bd15aaaea8a6290122154ff78241935ecafb51888099fe"'
@@ -118,43 +379,105 @@ atn_identity='-DOVADRIVE_TEST_FIRMWARE_SHA256="9b5b29129af2e7fb2e54dacea32c27d14
 other_stop_identity='-DOVADRIVE_TEST_FIRMWARE_SHA256="ffc6fb3dd2ebe956e5d847d9618451701cb7d90efefa5f4e9fe3f01d6fd5c480"'
 drive_identity='-DOVADRIVE_TEST_FIRMWARE_SHA256="5d9cbccc34b14e85e4553b41c693f09bd0540b2d65274fc82a62c834a61bdb30"'
 irq_identity='-DOVADRIVE_TEST_FIRMWARE_SHA256="34049530c0458c32e56fc30e39dd33b7f488edff93fc9e146efd38614b5aff3c"'
-"$cc_command" -std=c11 -Wall -Wextra -Wpedantic -Werror \
-    -Isrc src/pcfx_machine.c src/pcfx_adpcm.c src/pcfx_video.c tools/firmware-runner.c -o "$scratch/firmware-runner"
-"$cc_command" -std=c11 -Wall -Wextra -Wpedantic -Werror "$fixture_identity" \
-    -Isrc src/pcfx_machine.c src/pcfx_adpcm.c src/pcfx_video.c tools/firmware-runner.c -o "$scratch/authored-runner"
-"$cc_command" -std=c11 -Wall -Wextra -Wpedantic -Werror "$jump_identity" \
-    -Isrc src/pcfx_machine.c src/pcfx_adpcm.c src/pcfx_video.c tools/firmware-runner.c -o "$scratch/jump-runner"
-"$cc_command" -std=c11 -Wall -Wextra -Wpedantic -Werror "$sysreg_identity" \
-    -Isrc src/pcfx_machine.c src/pcfx_adpcm.c src/pcfx_video.c tools/firmware-runner.c -o "$scratch/sysreg-runner"
-"$cc_command" -std=c11 -Wall -Wextra -Wpedantic -Werror "$window_identity" \
-    -Isrc src/pcfx_machine.c src/pcfx_adpcm.c src/pcfx_video.c tools/firmware-runner.c -o "$scratch/window-runner"
-"$cc_command" -std=c11 -Wall -Wextra -Wpedantic -Werror "$backup_identity" \
-    -Isrc src/pcfx_machine.c src/pcfx_adpcm.c src/pcfx_video.c tools/firmware-runner.c -o "$scratch/backup-runner"
-"$cc_command" -std=c11 -Wall -Wextra -Wpedantic -Werror "$raster_identity" \
-    -Isrc src/pcfx_machine.c src/pcfx_adpcm.c src/pcfx_video.c tools/firmware-runner.c -o "$scratch/raster-runner"
-"$cc_command" -std=c11 -Wall -Wextra -Wpedantic -Werror "$select_identity" \
-    -Isrc src/pcfx_machine.c src/pcfx_adpcm.c src/pcfx_video.c tools/firmware-runner.c -o "$scratch/select-runner"
-"$cc_command" -std=c11 -Wall -Wextra -Wpedantic -Werror "$king_identity" \
-    -Isrc src/pcfx_machine.c src/pcfx_adpcm.c src/pcfx_video.c tools/firmware-runner.c -o "$scratch/king-runner"
-"$cc_command" -std=c11 -Wall -Wextra -Wpedantic -Werror "$atn_identity" \
-    -Isrc src/pcfx_machine.c src/pcfx_adpcm.c src/pcfx_video.c tools/firmware-runner.c -o "$scratch/atn-runner"
-"$cc_command" -std=c11 -Wall -Wextra -Wpedantic -Werror "$other_stop_identity" \
-    -Isrc src/pcfx_machine.c src/pcfx_adpcm.c src/pcfx_video.c tools/firmware-runner.c \
-    -o "$scratch/other-stop-runner"
-"$cc_command" -std=c11 -Wall -Wextra -Wpedantic -Werror "$drive_identity" \
-    -Isrc src/pcfx_machine.c src/pcfx_adpcm.c src/pcfx_video.c tools/firmware-runner.c -o "$scratch/drive-runner"
-"$cc_command" -std=c11 -Wall -Wextra -Wpedantic -Werror "$irq_identity" \
-    -Isrc src/pcfx_machine.c src/pcfx_adpcm.c src/pcfx_video.c tools/firmware-runner.c -o "$scratch/irq-runner"
+link_o0 "$cc_command" tools/firmware-runner.c -o "$scratch/firmware-runner"
+link_o0 "$cc_command" "$fixture_identity" \
+    tools/firmware-runner.c -o "$scratch/authored-runner"
+link_o0 "$cc_command" "$jump_identity" \
+    tools/firmware-runner.c -o "$scratch/jump-runner"
+link_o0 "$cc_command" "$sysreg_identity" \
+    tools/firmware-runner.c -o "$scratch/sysreg-runner"
+link_o0 "$cc_command" "$window_identity" \
+    tools/firmware-runner.c -o "$scratch/window-runner"
+link_o0 "$cc_command" "$backup_identity" \
+    tools/firmware-runner.c -o "$scratch/backup-runner"
+link_o0 "$cc_command" "$raster_identity" \
+    tools/firmware-runner.c -o "$scratch/raster-runner"
+link_o0 "$cc_command" "$select_identity" \
+    tools/firmware-runner.c -o "$scratch/select-runner"
+link_o0 "$cc_command" "$king_identity" \
+    tools/firmware-runner.c -o "$scratch/king-runner"
+link_o0 "$cc_command" "$atn_identity" \
+    tools/firmware-runner.c -o "$scratch/atn-runner"
+link_o0 "$cc_command" "$other_stop_identity" \
+    tools/firmware-runner.c -o "$scratch/other-stop-runner"
+link_o0 "$cc_command" "$drive_identity" \
+    tools/firmware-runner.c -o "$scratch/drive-runner"
+link_o0 "$cc_command" "$irq_identity" \
+    tools/firmware-runner.c -o "$scratch/irq-runner"
+# The private capture tool is built only by its own harness.
 mkdir "$scratch/firmware-controls" "$scratch/firmware-controls-sanitized"
-sh tests/firmware_runner.sh "$scratch/firmware-runner" "$scratch/authored-runner" \
-    "$scratch/firmware-controls" "$scratch/jump-runner" "$scratch/sysreg-runner" \
+run_captured "$scratch/firmware.log" \
+    env OVADRIVE_SANITIZED=0 sh tests/firmware_runner.sh "$scratch/firmware-runner" \
+    "$scratch/authored-runner" "$scratch/firmware-controls" \
+    "$scratch/jump-runner" "$scratch/sysreg-runner" \
     "$scratch/window-runner" "$scratch/backup-runner" "$scratch/raster-runner" \
     "$scratch/select-runner" "$scratch/king-runner" "$scratch/other-stop-runner" \
     "$scratch/drive-runner" "$scratch/irq-runner" "$scratch/atn-runner"
+stage_end
+
+# The video probe's authored fixtures, admission cases and per-layer records.
+stage_begin video-probe
+mkdir "$scratch/video-probe-harness"
+run_captured "$scratch/video-probe.log" \
+    sh tests/video_probe.sh "$cc_command" "$clang_command" \
+    "$scratch/video-probe-harness"
+stage_end
+
+# The private capture's authored fixtures, containment and output files.
+stage_begin video-capture
+mkdir "$scratch/video-capture-harness"
+run_captured "$scratch/video-capture.log" \
+    sh tests/video_capture.sh "$cc_command" "$clang_command" \
+    "$scratch/video-capture-harness"
+stage_end
+
+# The stock observer harness builds and runs the three machine sources behind
+# the declared query; that build needs no BIOS, so the seam is proven on every
+# run. The two v0.3 debts the seam removes are a quoted .c include and an
+# embedded digest; each grep control is proven live on a planted file first.
+stage_begin stock-observer
+half=0123456789abcdef0123456789abcdef
+printf '%s\n' '#include "planted.c"' >"$scratch/planted-include.c"
+printf 'literal=%s%s\n' "$half" "$half" >"$scratch/planted-digest.txt"
+grep -qE '#include[[:space:]]*"[^"]*\.c"' "$scratch/planted-include.c" &&
+    grep -qE '[0-9a-f]{64}' "$scratch/planted-digest.txt" || {
+    printf '%s\n' 'The stock observer static controls did not match their planted copies.' >&2
+    exit 1
+}
+pass stock-observer-planted-controls
+! grep -qE '#include[[:space:]]*"[^"]*\.c"' tools/stock-observer.c ||
+    {
+        printf '%s\n' 'tools/stock-observer.c includes a .c file.' >&2
+        exit 1
+    }
+pass stock-observer-no-c-include
+! grep -qE '[0-9a-f]{64}' tools/stock-observer.c || {
+    printf '%s\n' 'tools/stock-observer.c embeds a firmware digest-like literal.' >&2
+    exit 1
+}
+pass stock-observer-no-digest
+
+# The stock observer: a skip path, then the real two-cold-boot run when a
+# qualified BIOS is configured. Only exit 0 or the skip status 6 is accepted.
+mkdir "$scratch/stock-observer-harness"
+stock_status=0
+sh tests/stock_observer.sh "$cc_command" "$clang_command" \
+    "$scratch/stock-observer-harness" || stock_status=$?
+if [ "$stock_status" -ne 0 ] && [ "$stock_status" -ne 6 ]; then
+    printf 'The stock observer harness failed with status %s.\n' \
+        "$stock_status" >&2
+    exit 1
+fi
+if [ "$stock_status" -eq 6 ]; then
+    printf '%s\n' 'stock-observer=skipped'
+else
+    printf '%s\n' 'stock-observer=passed'
+fi
+stage_end
 
 # A build for real firmware reports whether the RAM word matched, never the word.
-"$cc_command" -std=c11 -Wall -Wextra -Wpedantic -Werror "$fixture_identity" \
-    -DOVADRIVE_TEST_HIDE_RAM_WORD -Isrc src/pcfx_machine.c src/pcfx_adpcm.c src/pcfx_video.c \
+stage_begin quiet-runner
+link_o0 "$cc_command" "$fixture_identity" -DOVADRIVE_TEST_HIDE_RAM_WORD \
     tools/firmware-runner.c -o "$scratch/quiet-runner"
 for quiet_case in 'reached 0x1234 0' 'wrong-result 0x1235 2'; do
     set -- $quiet_case
@@ -167,31 +490,41 @@ for quiet_case in 'reached 0x1234 0' 'wrong-result 0x1235 2'; do
         cat "$scratch/quiet.log" >&2
         exit 1
     fi
+    pass "quiet-runner-$1"
 done
+stage_end
 
 # The speed tool: one good run, then each of its failures.
-"$cc_command" -std=c11 -O2 -Wall -Wextra -Wpedantic -Werror -Isrc \
-    src/pcfx_machine.c src/pcfx_adpcm.c src/pcfx_video.c tools/machine-speed.c \
+stage_begin machine-speed
+link_o2_plain "$cc_command" tools/machine-speed.c \
     -o "$scratch/machine-speed"
 "$scratch/machine-speed" 10 >"$scratch/speed.log"
 if ! grep -q '^machine-speed guest-seconds=0.010 ' "$scratch/speed.log"; then
     printf '%s\n' 'The speed tool did not report its run.' >&2
     exit 1
 fi
-for planted in '0 bad-duration' '10x bad-duration' \
-    '600001 bad-duration' '10 guest-stopped --plant-stop' \
-    '10 no-progress --plant-idle'; do
-    # shellcheck disable=SC2086 # split into duration, message and option
-    set -- $planted
-    if "$scratch/machine-speed" "$1" ${3:+"$3"} >"$scratch/speed.log" ||
-        [ "$(cat "$scratch/speed.log")" != "machine-speed=$2" ]; then
-        printf 'The speed tool did not fail as %s.\n' "$2" >&2
+pass machine-speed-good
+for planted in 'zero:0:bad-duration:' 'non-numeric:10x:bad-duration:' \
+    'too-long:600001:bad-duration:' 'planted-stop:10:guest-stopped:--plant-stop' \
+    'planted-idle:10:no-progress:--plant-idle'; do
+    speed_name=${planted%%:*}
+    rest=${planted#*:}
+    duration=${rest%%:*}
+    rest=${rest#*:}
+    message=${rest%%:*}
+    option=${rest#*:}
+    if "$scratch/machine-speed" "$duration" ${option:+"$option"} >"$scratch/speed.log" ||
+        [ "$(cat "$scratch/speed.log")" != "machine-speed=$message" ]; then
+        printf 'The speed tool did not fail as %s.\n' "$message" >&2
         exit 1
     fi
+    pass "machine-speed-$speed_name"
 done
+stage_end
 
 # The release publish step, with a stub in place of gh. The token and repository
 # are invalid so a broken script cannot create a release from any machine.
+stage_begin publish
 (
     good=$scratch/publish/good
     asset=ovadrive-preview-linux-x86_64.tar.gz
@@ -213,11 +546,11 @@ done
         GH_TOKEN=invalid GITHUB_REPOSITORY=example.invalid/none \
         GITHUB_SHA=abc123 TAG=v0.0-test
 
-    # publish_case NAME DRY_RUN REF MESSAGE DIRECTORY
+    # publish_case NAME DRY_RUN REF MESSAGE DIRECTORY [NOTES_FILE]
     publish_case() {
         rm -f "$STUB_LOG"
         status=0
-        got=$(DRY_RUN=$2 GITHUB_REF=$3 sh tools/publish-release.sh "$5") ||
+        got=$(DRY_RUN=$2 GITHUB_REF=$3 NOTES_FILE=${6:-RELEASE-NOTES.md} sh tools/publish-release.sh "$5") ||
             status=$?
         want=1
         case $4 in publish=dry-run | '') want=0 ;; esac
@@ -226,6 +559,7 @@ done
             printf 'Publish control failed: %s (%s)\n' "$1" "$got" >&2
             exit 1
         fi
+        pass "publish-$1"
     }
     main=refs/heads/main
     publish_case dry-run true refs/heads/topic publish=dry-run "$good"
@@ -233,7 +567,7 @@ done
     publish_case empty-dry-run '' "$main" publish=bad-dry-run "$good"
     publish_case odd-dry-run yes "$main" publish=bad-dry-run "$good"
     publish_case main false "$main" '' "$good"
-    expected="release create v0.0-test --repo example.invalid/none --target abc123 --draft --prerelease --title Ovadrive v0.0-test --generate-notes $good/$asset $good/$asset.sha256 $good/$asset.evidence.txt"
+    expected="release create v0.0-test --repo example.invalid/none --target abc123 --draft --prerelease --title Ovadrive v0.0-test --notes-file RELEASE-NOTES.md $good/$asset $good/$asset.sha256 $good/$asset.evidence.txt"
     [ "$(cat "$STUB_LOG")" = "$expected" ] || {
         printf '%s\n' 'Publish control failed: wrong release command.' >&2
         exit 1
@@ -257,15 +591,23 @@ done
         "printf 'Source revision: abc123\nArchive SHA-256: 0\n' >$asset.evidence.txt"
     publish_defect evidence-revision-mismatch \
         "printf 'Source revision: def456\nArchive SHA-256: $digest\n' >$asset.evidence.txt"
+    # A missing notes file refuses with every asset check passing, so the
+    # tracked release body cannot be silently replaced by an absent path.
+    publish_case missing-notes false "$main" publish=missing-notes "$good" \
+        "$scratch/publish/absent-notes.md"
 )
+stage_end
 fi
 
 # -Werror does not cover analyzer findings; -analyzer-werror does.
+stage_begin analysis
 analyze() {
+    source=$1
+    shift
     "$clang_command" --analyze -std=c11 -Wall -Wextra -Wpedantic -Werror \
         -Xanalyzer -analyzer-werror -Xanalyzer -analyzer-output=text \
-        -Isrc -Itests -Ithird_party/libretro -o "$scratch/analysis.plist" "$1" \
-        >"$scratch/analyzer.log" 2>&1
+        -Isrc -Itests -Ithird_party/libretro -o "$scratch/analysis.plist" \
+        "$@" "$source" >"$scratch/analyzer.log" 2>&1
 }
 
 # Planted failure: a null dereference must be rejected.
@@ -275,23 +617,30 @@ if analyze "$scratch/planted.c"; then
     printf '%s\n' 'The static analyzer accepted a planted null dereference.' >&2
     exit 1
 fi
+pass analyzer-planted-control
 
 analyzed='src/pcfx_machine.c src/pcfx_adpcm.c src/pcfx_video.c src/pcfx_diagnostic.c
     src/ovadrive_libretro.c tests/reset_witness.c tests/v810_witness.c
-    tests/data_disc_witness.c tests/libretro_witness.c'
+    tests/data_disc_witness.c tests/libretro_witness.c tests/video_probe_witness.c
+    tests/video_frame_witness.c'
 if [ "$posix_runner" = yes ]; then
-    analyzed="$analyzed tools/firmware-runner.c tools/machine-speed.c"
+    analyzed="$analyzed tools/firmware-runner.c tools/machine-speed.c tools/video-probe.c tools/video-capture.c tools/stock-observer.c"
 fi
 for source in $analyzed; do
-    if ! analyze "$source"; then
-        cat "$scratch/analyzer.log" >&2
-        exit 1
-    fi
+    case $source in
+        src/ovadrive_libretro.c | tests/libretro_witness.c)
+            analyze "$source" "$version_define" ||
+                { cat "$scratch/analyzer.log" >&2; exit 1; } ;;
+        *)
+            analyze "$source" ||
+                { cat "$scratch/analyzer.log" >&2; exit 1; } ;;
+    esac
 done
+pass analysis
+stage_end
 
-"$clang_command" -std=c11 -Wall -Wextra -Wpedantic -Werror \
-    -fsanitize=address,undefined -fno-sanitize-recover=all \
-    -fno-omit-frame-pointer -Isrc src/pcfx_machine.c src/pcfx_adpcm.c src/pcfx_video.c tests/reset_witness.c \
+stage_begin sanitizers
+link_san "$clang_command" tests/reset_witness.c \
     -o "$scratch/reset-witness-sanitized"
 if ! ASAN_OPTIONS=detect_leaks=0:halt_on_error=1 \
     UBSAN_OPTIONS=halt_on_error=1 \
@@ -300,9 +649,8 @@ if ! ASAN_OPTIONS=detect_leaks=0:halt_on_error=1 \
     cat "$scratch/sanitized.tap" >&2
     exit 1
 fi
-"$clang_command" -std=c11 -Wall -Wextra -Wpedantic -Werror \
-    -fsanitize=address,undefined -fno-sanitize-recover=all \
-    -fno-omit-frame-pointer -Isrc src/pcfx_machine.c src/pcfx_adpcm.c src/pcfx_video.c tests/v810_witness.c \
+pass sanitized-reset
+link_san "$clang_command" tests/v810_witness.c \
     -o "$scratch/v810-witness-sanitized"
 if ! ASAN_OPTIONS=detect_leaks=0:halt_on_error=1 \
     UBSAN_OPTIONS=halt_on_error=1 \
@@ -311,10 +659,28 @@ if ! ASAN_OPTIONS=detect_leaks=0:halt_on_error=1 \
     cat "$scratch/v810-sanitized.tap" >&2
     exit 1
 fi
-"$clang_command" -std=c11 -Wall -Wextra -Wpedantic -Werror \
-    -fsanitize=address,undefined -fno-sanitize-recover=all \
-    -fno-omit-frame-pointer -Isrc src/pcfx_machine.c src/pcfx_adpcm.c src/pcfx_video.c src/pcfx_diagnostic.c \
-    tests/data_disc_witness.c \
+pass sanitized-v810
+link_san "$clang_command" tests/video_probe_witness.c \
+    -o "$scratch/video-probe-witness-sanitized"
+if ! ASAN_OPTIONS=detect_leaks=0:halt_on_error=1 \
+    UBSAN_OPTIONS=halt_on_error=1 \
+    "$scratch/video-probe-witness-sanitized" --quiet \
+    >"$scratch/video-probe-sanitized.tap" 2>&1; then
+    cat "$scratch/video-probe-sanitized.tap" >&2
+    exit 1
+fi
+pass sanitized-video-probe
+link_san "$clang_command" tests/video_frame_witness.c \
+    -o "$scratch/video-frame-witness-sanitized"
+if ! ASAN_OPTIONS=detect_leaks=0:halt_on_error=1 \
+    UBSAN_OPTIONS=halt_on_error=1 \
+    "$scratch/video-frame-witness-sanitized" --quiet \
+    >"$scratch/video-frame-sanitized.tap" 2>&1; then
+    cat "$scratch/video-frame-sanitized.tap" >&2
+    exit 1
+fi
+pass sanitized-video-frame
+link_san "$clang_command" tests/data_disc_witness.c \
     -o "$scratch/data-disc-witness-sanitized"
 if ! ASAN_OPTIONS=detect_leaks=0:halt_on_error=1 \
     UBSAN_OPTIONS=halt_on_error=1 \
@@ -323,11 +689,9 @@ if ! ASAN_OPTIONS=detect_leaks=0:halt_on_error=1 \
     cat "$scratch/data-disc-sanitized.tap" >&2
     exit 1
 fi
-"$clang_command" -std=c11 -Wall -Wextra -Wpedantic -Werror \
-    -fsanitize=address,undefined -fno-sanitize-recover=all \
-    -fno-omit-frame-pointer -Isrc -Itests -Ithird_party/libretro \
-    src/pcfx_machine.c src/pcfx_adpcm.c src/pcfx_video.c src/pcfx_diagnostic.c src/ovadrive_libretro.c \
-    tests/libretro_witness.c \
+pass sanitized-data-disc
+link_san "$clang_command" -Itests -Ithird_party/libretro "$version_define" \
+    "$obj/san/ovadrive_libretro.o" tests/libretro_witness.c \
     -o "$scratch/libretro-witness-sanitized"
 if ! ASAN_OPTIONS=detect_leaks=0:halt_on_error=1 \
     UBSAN_OPTIONS=halt_on_error=1 \
@@ -336,62 +700,284 @@ if ! ASAN_OPTIONS=detect_leaks=0:halt_on_error=1 \
     cat "$scratch/libretro-sanitized.tap" >&2
     exit 1
 fi
+pass sanitized-libretro
 if [ "$posix_runner" = yes ]; then
-"$clang_command" -std=c11 -Wall -Wextra -Wpedantic -Werror "$fixture_identity" \
-    -fsanitize=address,undefined -fno-sanitize-recover=all \
-    -fno-omit-frame-pointer -Isrc src/pcfx_machine.c src/pcfx_adpcm.c src/pcfx_video.c tools/firmware-runner.c \
-    -o "$scratch/authored-runner-sanitized"
-"$clang_command" -std=c11 -Wall -Wextra -Wpedantic -Werror "$jump_identity" \
-    -fsanitize=address,undefined -fno-sanitize-recover=all \
-    -fno-omit-frame-pointer -Isrc src/pcfx_machine.c src/pcfx_adpcm.c src/pcfx_video.c tools/firmware-runner.c \
-    -o "$scratch/jump-runner-sanitized"
-"$clang_command" -std=c11 -Wall -Wextra -Wpedantic -Werror "$sysreg_identity" \
-    -fsanitize=address,undefined -fno-sanitize-recover=all \
-    -fno-omit-frame-pointer -Isrc src/pcfx_machine.c src/pcfx_adpcm.c src/pcfx_video.c tools/firmware-runner.c \
-    -o "$scratch/sysreg-runner-sanitized"
-"$clang_command" -std=c11 -Wall -Wextra -Wpedantic -Werror "$window_identity" \
-    -fsanitize=address,undefined -fno-sanitize-recover=all \
-    -fno-omit-frame-pointer -Isrc src/pcfx_machine.c src/pcfx_adpcm.c src/pcfx_video.c tools/firmware-runner.c \
-    -o "$scratch/window-runner-sanitized"
-"$clang_command" -std=c11 -Wall -Wextra -Wpedantic -Werror "$backup_identity" \
-    -fsanitize=address,undefined -fno-sanitize-recover=all \
-    -fno-omit-frame-pointer -Isrc src/pcfx_machine.c src/pcfx_adpcm.c src/pcfx_video.c tools/firmware-runner.c \
-    -o "$scratch/backup-runner-sanitized"
-"$clang_command" -std=c11 -Wall -Wextra -Wpedantic -Werror "$raster_identity" \
-    -fsanitize=address,undefined -fno-sanitize-recover=all \
-    -fno-omit-frame-pointer -Isrc src/pcfx_machine.c src/pcfx_adpcm.c src/pcfx_video.c tools/firmware-runner.c \
-    -o "$scratch/raster-runner-sanitized"
-"$clang_command" -std=c11 -Wall -Wextra -Wpedantic -Werror "$select_identity" \
-    -fsanitize=address,undefined -fno-sanitize-recover=all \
-    -fno-omit-frame-pointer -Isrc src/pcfx_machine.c src/pcfx_adpcm.c src/pcfx_video.c tools/firmware-runner.c \
-    -o "$scratch/select-runner-sanitized"
-"$clang_command" -std=c11 -Wall -Wextra -Wpedantic -Werror "$king_identity" \
-    -fsanitize=address,undefined -fno-sanitize-recover=all \
-    -fno-omit-frame-pointer -Isrc src/pcfx_machine.c src/pcfx_adpcm.c src/pcfx_video.c tools/firmware-runner.c \
-    -o "$scratch/king-runner-sanitized"
-"$clang_command" -std=c11 -Wall -Wextra -Wpedantic -Werror "$atn_identity" \
-    -fsanitize=address,undefined -fno-sanitize-recover=all \
-    -fno-omit-frame-pointer -Isrc src/pcfx_machine.c src/pcfx_adpcm.c src/pcfx_video.c tools/firmware-runner.c \
-    -o "$scratch/atn-runner-sanitized"
-"$clang_command" -std=c11 -Wall -Wextra -Wpedantic -Werror "$other_stop_identity" \
-    -fsanitize=address,undefined -fno-sanitize-recover=all \
-    -fno-omit-frame-pointer -Isrc src/pcfx_machine.c src/pcfx_adpcm.c src/pcfx_video.c tools/firmware-runner.c \
-    -o "$scratch/other-stop-runner-sanitized"
-"$clang_command" -std=c11 -Wall -Wextra -Wpedantic -Werror "$drive_identity" \
-    -fsanitize=address,undefined -fno-sanitize-recover=all \
-    -fno-omit-frame-pointer -Isrc src/pcfx_machine.c src/pcfx_adpcm.c src/pcfx_video.c tools/firmware-runner.c \
-    -o "$scratch/drive-runner-sanitized"
-"$clang_command" -std=c11 -Wall -Wextra -Wpedantic -Werror "$irq_identity" \
-    -fsanitize=address,undefined -fno-sanitize-recover=all \
-    -fno-omit-frame-pointer -Isrc src/pcfx_machine.c src/pcfx_adpcm.c src/pcfx_video.c tools/firmware-runner.c \
-    -o "$scratch/irq-runner-sanitized"
-ASAN_OPTIONS=detect_leaks=0:halt_on_error=1 UBSAN_OPTIONS=halt_on_error=1 \
+link_san_plain "$clang_command" "$fixture_identity" \
+    tools/firmware-runner.c -o "$scratch/authored-runner-sanitized"
+link_san_plain "$clang_command" "$jump_identity" \
+    tools/firmware-runner.c -o "$scratch/jump-runner-sanitized"
+link_san_plain "$clang_command" "$sysreg_identity" \
+    tools/firmware-runner.c -o "$scratch/sysreg-runner-sanitized"
+link_san_plain "$clang_command" "$window_identity" \
+    tools/firmware-runner.c -o "$scratch/window-runner-sanitized"
+link_san_plain "$clang_command" "$backup_identity" \
+    tools/firmware-runner.c -o "$scratch/backup-runner-sanitized"
+link_san_plain "$clang_command" "$raster_identity" \
+    tools/firmware-runner.c -o "$scratch/raster-runner-sanitized"
+link_san_plain "$clang_command" "$select_identity" \
+    tools/firmware-runner.c -o "$scratch/select-runner-sanitized"
+link_san_plain "$clang_command" "$king_identity" \
+    tools/firmware-runner.c -o "$scratch/king-runner-sanitized"
+link_san_plain "$clang_command" "$atn_identity" \
+    tools/firmware-runner.c -o "$scratch/atn-runner-sanitized"
+link_san_plain "$clang_command" "$other_stop_identity" \
+    tools/firmware-runner.c -o "$scratch/other-stop-runner-sanitized"
+link_san_plain "$clang_command" "$drive_identity" \
+    tools/firmware-runner.c -o "$scratch/drive-runner-sanitized"
+link_san_plain "$clang_command" "$irq_identity" \
+    tools/firmware-runner.c -o "$scratch/irq-runner-sanitized"
+run_captured "$scratch/firmware-sanitized.log" \
+    env ASAN_OPTIONS=detect_leaks=0:halt_on_error=1 \
+        UBSAN_OPTIONS=halt_on_error=1 OVADRIVE_SANITIZED=1 \
     sh tests/firmware_runner.sh "$scratch/firmware-runner" \
     "$scratch/authored-runner-sanitized" "$scratch/firmware-controls-sanitized" \
     "$scratch/jump-runner-sanitized" "$scratch/sysreg-runner-sanitized" \
     "$scratch/window-runner-sanitized" "$scratch/backup-runner-sanitized" \
     "$scratch/raster-runner-sanitized" "$scratch/select-runner-sanitized" \
     "$scratch/king-runner-sanitized" "$scratch/other-stop-runner-sanitized" \
-    "$scratch/drive-runner-sanitized" "$scratch/irq-runner-sanitized" "$scratch/atn-runner-sanitized"
+    "$scratch/drive-runner-sanitized" "$scratch/irq-runner-sanitized" \
+    "$scratch/atn-runner-sanitized"
 fi
+pass sanitizers
+stage_end
+
+# One version source, enforced live. The checker runs on the tree, then on two
+# scratch copies each carrying one planted wrong value; the build control proves
+# the core has no compiled default.
+stage_begin version
+sh tools/check-version.sh "$PWD" >/dev/null 2>&1 || {
+    sh tools/check-version.sh "$PWD" >&2
+    exit 1
+}
+pass version-rules
+
+# version_copy TREE: a fresh scratch copy of the files the rules read.
+version_copy() {
+    version_copy_tree=$1
+    rm -rf "$version_copy_tree"
+    mkdir -p "$version_copy_tree"
+    cp -R VERSION packaging src tests tools "$version_copy_tree"/
+}
+
+# Planted stale literal: one wrong display_version must fail and name the rule.
+version_tree=$scratch/version-control
+version_copy "$version_tree"
+version_injected=$scratch/version-injected
+version_copy "$version_injected"
+sed 's/@VERSION@/0.0/' packaging/ovadrive_libretro.info.in \
+    >"$version_tree/packaging/ovadrive_libretro.info.in"
+version_status=0
+sh tools/check-version.sh "$version_tree" >"$scratch/version.log" 2>&1 ||
+    version_status=$?
+if [ "$version_status" -ne 1 ] ||
+    ! grep -Fq 'version-rule=info-template' "$scratch/version.log"; then
+    cat "$scratch/version.log" >&2
+    printf '%s\n' 'The version check accepted a stale display_version.' >&2
+    exit 1
+fi
+pass version-stale-literal
+
+# Planted injected version on an otherwise-clean tree: a slash-and-semicolon
+# payload must fail closed with the version-file rule.
+printf '%s/;s/.*/pwned/\n' "$version" >"$version_injected/VERSION"
+version_status=0
+sh tools/check-version.sh "$version_injected" >"$scratch/version-injected.log" 2>&1 ||
+    version_status=$?
+if [ "$version_status" -ne 1 ] ||
+    ! grep -Fq 'version-rule=version-file' "$scratch/version-injected.log"; then
+    cat "$scratch/version-injected.log" >&2
+    printf '%s\n' 'The version check accepted an injected VERSION.' >&2
+    exit 1
+fi
+pass version-injected-version
+
+# Behavioral control: a core compile without the define must fail at the
+# guard, not fall back to a compiled default.
+if "$cc_command" $o0_flags -Itests -Ithird_party/libretro \
+    -c src/ovadrive_libretro.c -o "$scratch/nodefine.o" \
+    >"$scratch/nodefine.log" 2>&1; then
+    printf '%s\n' 'The core compiled without OVADRIVE_VERSION.' >&2
+    exit 1
+fi
+grep -Fq 'OVADRIVE_VERSION must be defined' "$scratch/nodefine.log" || {
+    cat "$scratch/nodefine.log" >&2
+    printf '%s\n' 'The no-define compile failed for an unexpected reason.' >&2
+    exit 1
+}
+pass version-no-define-fails
+
+# Planted compiled default: replacing the guard's #error with a #define must
+# fail the core-version rule.
+version_core=$scratch/version-core
+version_copy "$version_core"
+sed 's/#error "OVADRIVE_VERSION must be defined by the build (see VERSION)"/#define OVADRIVE_VERSION "0.1"/' \
+    src/ovadrive_libretro.c >"$version_core/src/ovadrive_libretro.c"
+version_status=0
+sh tools/check-version.sh "$version_core" >"$scratch/version-core.log" 2>&1 ||
+    version_status=$?
+if [ "$version_status" -ne 1 ] ||
+    ! grep -Fq 'version-rule=core-version' "$scratch/version-core.log"; then
+    cat "$scratch/version-core.log" >&2
+    printf '%s\n' 'The version check accepted a compiled default.' >&2
+    exit 1
+fi
+pass version-core-guard
+
+# Planted installed literal: replacing the macro in the metadata table with a
+# quoted literal must fail the installed-version rule.
+version_installed=$scratch/version-installed
+version_copy "$version_installed"
+sed 's/{"display_version", OVADRIVE_VERSION,/{"display_version", "0.1",/' \
+    tests/installed_preview.c >"$version_installed/tests/installed_preview.c"
+version_status=0
+sh tools/check-version.sh "$version_installed" \
+    >"$scratch/version-installed.log" 2>&1 || version_status=$?
+if [ "$version_status" -ne 1 ] ||
+    ! grep -Fq 'version-rule=installed-version' \
+        "$scratch/version-installed.log"; then
+    cat "$scratch/version-installed.log" >&2
+    printf '%s\n' 'The version check accepted a quoted installed version.' >&2
+    exit 1
+fi
+pass version-installed-literal
+
+# Planted missing placeholder: removing @VERSION@ from the package script must
+# fail the package-version rule.
+version_package=$scratch/version-package
+version_copy "$version_package"
+sed 's/@VERSION@//' tools/package-preview.sh \
+    >"$version_package/tools/package-preview.sh"
+version_status=0
+sh tools/check-version.sh "$version_package" \
+    >"$scratch/version-package.log" 2>&1 || version_status=$?
+if [ "$version_status" -ne 1 ] ||
+    ! grep -Fq 'version-rule=package-version' \
+        "$scratch/version-package.log"; then
+    cat "$scratch/version-package.log" >&2
+    printf '%s\n' 'The version check accepted a missing package placeholder.' >&2
+    exit 1
+fi
+pass version-package-placeholder
+
+# Behavioral control: no compiled default. Build a fresh core and witness with
+# a planted define; a compiled literal would report the real value and fail.
+planted_define='-DOVADRIVE_VERSION="0.0-planted"'
+if ! link_o2 "$cc_command" -Itests -Ithird_party/libretro \
+    "$planted_define" src/ovadrive_libretro.c tests/libretro_witness.c \
+    -o "$scratch/libretro-witness-planted" >"$scratch/planted-build.log" 2>&1; then
+    cat "$scratch/planted-build.log" >&2
+    exit 1
+fi
+if ! "$scratch/libretro-witness-planted" >"$scratch/planted-witness.log" 2>&1; then
+    cat "$scratch/planted-witness.log" >&2
+    exit 1
+fi
+pass version-planted-define
+stage_end
+
+# The tracked release body states authored content only, names the package
+# version and makes no stock-claim phrase. The checker is pure grep and sed, so
+# this stage sits outside the POSIX block and runs on Windows too.
+stage_begin release-notes
+# notes_copy TREE: a fresh scratch copy of the files the rules read.
+notes_copy() {
+    rm -rf "$1"
+    mkdir -p "$1"
+    cp RELEASE-NOTES.md VERSION "$1"/
+}
+notes_tree=$scratch/release-notes
+notes_copy "$notes_tree"
+sh tools/check-release-notes.sh "$PWD" >/dev/null 2>&1 || {
+    sh tools/check-release-notes.sh "$PWD" >&2
+    exit 1
+}
+sh tools/check-release-notes.sh "$notes_tree" >/dev/null 2>&1 || {
+    sh tools/check-release-notes.sh "$notes_tree" >&2
+    exit 1
+}
+pass release-notes
+
+# Planted missing file: an empty tree must fail notes-file.
+notes_empty=$scratch/release-notes-empty
+rm -rf "$notes_empty"
+mkdir -p "$notes_empty"
+notes_status=0
+sh tools/check-release-notes.sh "$notes_empty" >"$scratch/notes.log" 2>&1 ||
+    notes_status=$?
+if [ "$notes_status" -ne 1 ] ||
+    ! grep -Fq 'notes-rule=notes-file' "$scratch/notes.log"; then
+    cat "$scratch/notes.log" >&2
+    printf '%s\n' 'The notes check accepted a missing notes file.' >&2
+    exit 1
+fi
+pass release-notes-missing-file
+
+# Planted missing authored statement.
+notes_copy "$notes_tree"
+sed 's/authored content only/authored content/' RELEASE-NOTES.md \
+    >"$notes_tree/RELEASE-NOTES.md"
+notes_status=0
+sh tools/check-release-notes.sh "$notes_tree" >"$scratch/notes.log" 2>&1 ||
+    notes_status=$?
+if [ "$notes_status" -ne 1 ] ||
+    ! grep -Fq 'notes-rule=notes-authored' "$scratch/notes.log"; then
+    cat "$scratch/notes.log" >&2
+    printf '%s\n' 'The notes check accepted a missing authored statement.' >&2
+    exit 1
+fi
+pass release-notes-missing-authored
+
+# Planted stock claim.
+notes_copy "$notes_tree"
+printf '\nIncludes stock video of the boot sequence.\n' \
+    >>"$notes_tree/RELEASE-NOTES.md"
+notes_status=0
+sh tools/check-release-notes.sh "$notes_tree" >"$scratch/notes.log" 2>&1 ||
+    notes_status=$?
+if [ "$notes_status" -ne 1 ] ||
+    ! grep -Fq 'notes-rule=notes-stock-claim' "$scratch/notes.log"; then
+    cat "$scratch/notes.log" >&2
+    printf '%s\n' 'The notes check accepted a stock-claim sentence.' >&2
+    exit 1
+fi
+pass release-notes-stock-claim
+
+# Planted stale version: 0.1 must fail because the body names no earlier
+# package version and the rule's leading boundary excludes a preceding letter.
+notes_copy "$notes_tree"
+printf '0.1\n' >"$notes_tree/VERSION"
+notes_status=0
+sh tools/check-release-notes.sh "$notes_tree" >"$scratch/notes.log" 2>&1 ||
+    notes_status=$?
+if [ "$notes_status" -ne 1 ] ||
+    ! grep -Fq 'notes-rule=notes-version' "$scratch/notes.log"; then
+    cat "$scratch/notes.log" >&2
+    printf '%s\n' 'The notes check accepted a stale package version.' >&2
+    exit 1
+fi
+pass release-notes-stale-version
+stage_end
+
+# The pass set is the phase's identity contract. Compare the names this run
+# emitted against the recorded list so a dropped control or sanitized block
+# fails the gate instead of only going stale.
+if [ "$posix_runner" = yes ]; then
+    gate_fresh=$scratch/gate-passes-fresh.txt
+    {
+        cat "$pass_names"
+        printf '%s\n' 'gate-passes-recorded'
+    } | LC_ALL=C sort -u >"$gate_fresh"
+    if ! diff tests/gate-passes.txt "$gate_fresh" \
+        >"$scratch/gate-passes.diff" 2>&1; then
+        printf '%s\n' \
+            'The gate pass set differs from tests/gate-passes.txt:' >&2
+        cat "$scratch/gate-passes.diff" >&2
+        exit 1
+    fi
+    pass gate-passes-recorded
+fi
+
+gate_stop=$(now_us)
+[ "$gate_stop" -ge "$gate_start" ] || gate_stop=$gate_start
+printf 'stage=total elapsed-ms=%s\n' $(( (gate_stop - gate_start) / 1000 ))
 printf '%s\n' '# clang-static-analysis=passed asan-ubsan=passed'
