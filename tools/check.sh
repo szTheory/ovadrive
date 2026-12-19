@@ -430,9 +430,10 @@ stage_begin media
     media_case cd001 1 'media-rule=cd001'
 
     # A bare base64 run at the 512-character threshold fails; 511 characters,
-    # a 64-character hex digest and a zero-byte file pass.
+    # a pure hex run and a zero-byte file pass. The base64 run carries an
+    # uppercase letter so it is not mistaken for a hex digest list.
     repo=$(media_repo base64)
-    printf '%0512d\n' 0 >"$repo/blob.txt"
+    printf 'A%0511d\n' 0 >"$repo/blob.txt"
     git -C "$repo" add blob.txt
     media_case base64 1 'media-rule=base64'
 
@@ -443,10 +444,11 @@ stage_begin media
 
     # MIME-wrapped base64 (76-column line breaks) is still a bare base64 blob:
     # the rule removes CR/LF before applying the 512-character threshold, so a
-    # run split across lines cannot evade it.
+    # run split across lines cannot evade it. Each line carries a non-hex
+    # prefix so the folded run is not mistaken for a hex digest list.
     repo=$(media_repo wrapped-base64)
     for line in 1 2 3 4 5 6 7 8; do
-        printf '%076d\n' 0
+        printf 'QUJD%072d\n' 0
     done >"$repo/blob.txt"
     git -C "$repo" add blob.txt
     media_case wrapped-base64 1 'media-rule=base64'
@@ -455,6 +457,15 @@ stage_begin media
     printf '%064d\n' 0 >"$repo/hex.txt"
     git -C "$repo" add hex.txt
     media_case hex-digest 0 ''
+
+    # Eight 64-character hex digests fold to a 512-character run. A digest
+    # list is not base64, so the pure-hex folded run must still pass.
+    repo=$(media_repo hex-list)
+    for line in 1 2 3 4 5 6 7 8; do
+        printf '%064d\n' 0
+    done >"$repo/digests.txt"
+    git -C "$repo" add digests.txt
+    media_case hex-list 0 ''
 
     repo=$(media_repo empty-file)
     : >"$repo/empty.dat"
@@ -489,6 +500,22 @@ stage_begin media
     { printf 'hello world\n'; printf 'x\000y\n'; } >"$repo/a b"
     git -C "$repo" add a b 'a b'
     media_case space-name 1 'media-rule=binary'
+
+    # A tracked UTF-8 filename must reach the content scan unquoted. With the
+    # default core.quotePath, git lists the path as a quoted escape and
+    # git cat-file fails with an opaque error; the binary payload must report
+    # its own media-rule token instead.
+    utf8_name=$(printf 'caf\303\251.dat')
+    repo=$(media_repo utf8-name)
+    printf 'text\000more\n' >"$repo/$utf8_name"
+    git -C "$repo" add "$utf8_name"
+    media_case utf8-name 1 'media-rule=binary'
+
+    # A clean UTF-8 filename must pass rather than block the gate.
+    repo=$(media_repo utf8-clean)
+    printf 'authored text\n' >"$repo/$utf8_name"
+    git -C "$repo" add "$utf8_name"
+    media_case utf8-clean 0 ''
 
     # An archive name is rejected in index mode.
     repo=$(media_repo archive-suffix)
@@ -611,8 +638,9 @@ link_san_plain() {
 stage_end
 
 # The shared core build is the one five-source compile. Run it into the scratch
-# tree and assert the platform core, the generated .info and the load line. It
-# emits no pass name, so the recorded pass set is unchanged.
+# tree and assert the platform core, the generated .info, the diagnostic fixture
+# the load line names and the load line itself. It emits no pass name, so the
+# recorded pass set is unchanged.
 if [ "$posix_runner" = yes ]; then
 stage_begin build-core
 core_ext=so
@@ -624,8 +652,9 @@ sh tools/build-core.sh "$scratch/core" >"$core_log" 2>&1
 cat "$core_log"
 if [ ! -f "$scratch/core/ovadrive_libretro.$core_ext" ] ||
     [ ! -f "$scratch/core/ovadrive_libretro.info" ] ||
+    [ ! -f "$scratch/core/diagnostic.ovd" ] ||
     ! grep -Fq 'retroarch -L "' "$core_log"; then
-    printf '%s\n' 'The build-core stage did not produce the platform core, .info and load line.' >&2
+    printf '%s\n' 'The build-core stage did not produce the platform core, .info, diagnostic fixture and load line.' >&2
     exit 1
 fi
 stage_end

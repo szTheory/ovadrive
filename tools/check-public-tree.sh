@@ -173,16 +173,19 @@ if [ "$mode" = --index ]; then
     blob=$scratch/blob
     # A base64 run of 512 or more characters with no data-URI preamble. Two
     # 255-character chunks plus two characters are required because the regex
-    # engine rejects a {512,} repetition; 511 characters pass by design, as does
-    # a 64-character hex digest. CR and LF are removed first so a MIME-wrapped
-    # run (for example 76-column base64) is still seen as one contiguous run;
-    # spaces and other characters are left alone, so prose does not match.
+    # engine rejects a {512,} repetition; 511 characters pass by design. CR and
+    # LF are removed first so a MIME-wrapped run (for example 76-column base64)
+    # is still seen as one contiguous run; spaces and other characters are left
+    # alone, so prose does not match. A pure lowercase hex run (for example a
+    # list of 64-character digests) also passes by design: the rule fires only
+    # when the run contains a character outside [0-9a-f].
     base64_run='[A-Za-z0-9+/=]{255}[A-Za-z0-9+/=]{255}[A-Za-z0-9+/=]{2,}'
     # Read one path per line so a tracked filename containing whitespace reaches
     # git cat-file as one argument instead of word-split fragments. Git leaves a
-    # space unquoted and quotes newline/tab names, so this line form covers the
-    # space case; an exotic quoted name fails closed in git cat-file.
-    git ls-files >"$scratch/files"
+    # space unquoted, so this line form covers the space case. quotePath=false
+    # emits non-ASCII names raw so a UTF-8 path reaches git cat-file unquoted;
+    # control characters remain quoted and an exotic quoted name fails closed.
+    git -c core.quotePath=false ls-files >"$scratch/files"
     while IFS= read -r f; do
         [ "$f" = "$authored" ] && continue
         size=$(git cat-file -s ":$f")
@@ -225,8 +228,13 @@ if [ "$mode" = --index ]; then
             media_rule binary
         fi
         # The base64 rule runs last, after a binary blob has reported its own
-        # token. Removing CR/LF folds a wrapped run back into one line.
-        if tr -d '\012\015' <"$blob" | grep -Eq -e "$base64_run"; then
+        # token. Removing CR/LF folds a wrapped run back into one line. A run
+        # that is pure lowercase hex (a digest list) is not base64, so require
+        # at least one character outside [0-9a-f] before firing.
+        folded=$scratch/folded
+        tr -d '\012\015' <"$blob" >"$folded"
+        if grep -Eq -e "$base64_run" "$folded" &&
+            grep -Eo -e "$base64_run" "$folded" | grep -q '[^0-9a-f]'; then
             media_rule base64
         fi
     done <"$scratch/files"
