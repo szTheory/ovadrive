@@ -13,7 +13,13 @@ now_us() {
     else
         now_ns=$(date +%s%N 2>/dev/null || :)
         case $now_ns in
-            '' | *[!0-9]*) printf '%s000000\n' "$(date +%s)" ;;
+            '' | *[!0-9]*)
+                now_s=$(date +%s)
+                case $now_s in
+                    '' | *[!0-9]*) printf '0\n' ;;
+                    *) printf '%s000000\n' "$now_s" ;;
+                esac
+                ;;
             *) printf '%s\n' $((now_ns / 1000)) ;;
         esac
     fi
@@ -21,6 +27,7 @@ now_us() {
 stage_begin() { stage_name=$1; stage_start=$(now_us); }
 stage_end() {
     stage_stop=$(now_us)
+    [ "$stage_stop" -ge "$stage_start" ] || stage_stop=$stage_start
     printf 'stage=%s elapsed-ms=%s\n' "$stage_name" \
         $(( (stage_stop - stage_start) / 1000 ))
 }
@@ -884,5 +891,6 @@ if [ "$posix_runner" = yes ]; then
 fi
 
 gate_stop=$(now_us)
+[ "$gate_stop" -ge "$gate_start" ] || gate_stop=$gate_start
 printf 'stage=total elapsed-ms=%s\n' $(( (gate_stop - gate_start) / 1000 ))
 printf '%s\n' '# clang-static-analysis=passed asan-ubsan=passed'
