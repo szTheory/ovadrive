@@ -469,6 +469,7 @@ publish-main
 publish-missing-archive
 publish-missing-checksum
 publish-missing-evidence
+publish-missing-notes
 publish-odd-dry-run
 publish-other-ref
 quiet-runner-reached

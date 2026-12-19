@@ -546,11 +546,11 @@ stage_begin publish
         GH_TOKEN=invalid GITHUB_REPOSITORY=example.invalid/none \
         GITHUB_SHA=abc123 TAG=v0.0-test
 
-    # publish_case NAME DRY_RUN REF MESSAGE DIRECTORY
+    # publish_case NAME DRY_RUN REF MESSAGE DIRECTORY [NOTES_FILE]
     publish_case() {
         rm -f "$STUB_LOG"
         status=0
-        got=$(DRY_RUN=$2 GITHUB_REF=$3 sh tools/publish-release.sh "$5") ||
+        got=$(DRY_RUN=$2 GITHUB_REF=$3 NOTES_FILE=${6:-RELEASE-NOTES.md} sh tools/publish-release.sh "$5") ||
             status=$?
         want=1
         case $4 in publish=dry-run | '') want=0 ;; esac
@@ -567,7 +567,7 @@ stage_begin publish
     publish_case empty-dry-run '' "$main" publish=bad-dry-run "$good"
     publish_case odd-dry-run yes "$main" publish=bad-dry-run "$good"
     publish_case main false "$main" '' "$good"
-    expected="release create v0.0-test --repo example.invalid/none --target abc123 --draft --prerelease --title Ovadrive v0.0-test --generate-notes $good/$asset $good/$asset.sha256 $good/$asset.evidence.txt"
+    expected="release create v0.0-test --repo example.invalid/none --target abc123 --draft --prerelease --title Ovadrive v0.0-test --notes-file RELEASE-NOTES.md $good/$asset $good/$asset.sha256 $good/$asset.evidence.txt"
     [ "$(cat "$STUB_LOG")" = "$expected" ] || {
         printf '%s\n' 'Publish control failed: wrong release command.' >&2
         exit 1
@@ -591,6 +591,10 @@ stage_begin publish
         "printf 'Source revision: abc123\nArchive SHA-256: 0\n' >$asset.evidence.txt"
     publish_defect evidence-revision-mismatch \
         "printf 'Source revision: def456\nArchive SHA-256: $digest\n' >$asset.evidence.txt"
+    # A missing notes file refuses with every asset check passing, so the
+    # tracked release body cannot be silently replaced by an absent path.
+    publish_case missing-notes false "$main" publish=missing-notes "$good" \
+        "$scratch/publish/absent-notes.md"
 )
 stage_end
 fi
