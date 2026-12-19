@@ -4,6 +4,9 @@
  * prints a pixel word, a palette word, a hash or a path, and it writes no file
  * unless a frame was captured. */
 #define _POSIX_C_SOURCE 200809L
+/* Linux's clang does not declare realpath under _POSIX_C_SOURCE alone;
+ * _XOPEN_SOURCE 700 implies POSIX.1-2008 and declares it. */
+#define _XOPEN_SOURCE 700
 #if defined(__APPLE__)
 /* Darwin hides the POSIX O_NOFOLLOW under a strict -std=c11 build. */
 #define _DARWIN_C_SOURCE 1
