@@ -636,7 +636,9 @@ vbrecomp xor: to zero
 vbrecomp xori: zero-extended imm16
 version-core-guard
 version-injected-version
+version-installed-literal
 version-no-define-fails
+version-package-placeholder
 version-planted-define
 version-rules
 version-stale-literal

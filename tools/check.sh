@@ -778,6 +778,42 @@ if [ "$version_status" -ne 1 ] ||
 fi
 pass version-core-guard
 
+# Planted installed literal: replacing the macro in the metadata table with a
+# quoted literal must fail the installed-version rule.
+version_installed=$scratch/version-installed
+version_copy "$version_installed"
+sed 's/{"display_version", OVADRIVE_VERSION,/{"display_version", "0.1",/' \
+    tests/installed_preview.c >"$version_installed/tests/installed_preview.c"
+version_status=0
+sh tools/check-version.sh "$version_installed" \
+    >"$scratch/version-installed.log" 2>&1 || version_status=$?
+if [ "$version_status" -ne 1 ] ||
+    ! grep -Fq 'version-rule=installed-version' \
+        "$scratch/version-installed.log"; then
+    cat "$scratch/version-installed.log" >&2
+    printf '%s\n' 'The version check accepted a quoted installed version.' >&2
+    exit 1
+fi
+pass version-installed-literal
+
+# Planted missing placeholder: removing @VERSION@ from the package script must
+# fail the package-version rule.
+version_package=$scratch/version-package
+version_copy "$version_package"
+sed 's/@VERSION@//' tools/package-preview.sh \
+    >"$version_package/tools/package-preview.sh"
+version_status=0
+sh tools/check-version.sh "$version_package" \
+    >"$scratch/version-package.log" 2>&1 || version_status=$?
+if [ "$version_status" -ne 1 ] ||
+    ! grep -Fq 'version-rule=package-version' \
+        "$scratch/version-package.log"; then
+    cat "$scratch/version-package.log" >&2
+    printf '%s\n' 'The version check accepted a missing package placeholder.' >&2
+    exit 1
+fi
+pass version-package-placeholder
+
 # Behavioral control: no compiled default. Build a fresh core and witness with
 # a planted define; a compiled literal would report the real value and fail.
 planted_define='-DOVADRIVE_VERSION="0.0-planted"'
