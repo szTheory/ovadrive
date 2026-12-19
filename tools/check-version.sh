@@ -48,10 +48,10 @@ grep -Fq 'OVADRIVE_VERSION' tests/installed_preview.c &&
     ! grep -Eq '"[vV]?[0-9]+\.[0-9]+(\.[0-9]+)?"' tests/installed_preview.c ||
     rule installed-version
 
-# package-version: the package script references both the macro and the
-# placeholder.
-grep -Fq 'OVADRIVE_VERSION' tools/package-preview.sh &&
-    grep -Fq '@VERSION@' tools/package-preview.sh ||
+# package-version: the shared build references both the macro and the
+# placeholder; the package script delegates to it.
+grep -Fq 'OVADRIVE_VERSION' tools/build-core.sh &&
+    grep -Fq '@VERSION@' tools/build-core.sh ||
     rule package-version
 
 exit 0

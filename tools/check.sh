@@ -841,12 +841,12 @@ if [ "$version_status" -ne 1 ] ||
 fi
 pass version-installed-literal
 
-# Planted missing placeholder: removing @VERSION@ from the package script must
+# Planted missing placeholder: removing @VERSION@ from the shared build must
 # fail the package-version rule.
 version_package=$scratch/version-package
 version_copy "$version_package"
-sed 's/@VERSION@//' tools/package-preview.sh \
-    >"$version_package/tools/package-preview.sh"
+sed 's/@VERSION@//' tools/build-core.sh \
+    >"$version_package/tools/build-core.sh"
 version_status=0
 sh tools/check-version.sh "$version_package" \
     >"$scratch/version-package.log" 2>&1 || version_status=$?
