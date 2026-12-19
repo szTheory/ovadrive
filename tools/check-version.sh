@@ -30,19 +30,22 @@ grep -Fq 'OVADRIVE_VERSION' src/ovadrive_libretro.c &&
         src/ovadrive_libretro.c ||
     rule core-version
 
-# info-template: exactly one quoted placeholder and no literal digit-dot-digit
-# value on the display_version line. Every other metadata line is unexamined,
-# so license = "Apache-2.0" is not a false failure.
+# info-template: exactly one quoted placeholder, on the display_version line,
+# and no quoted token containing a digit-dot-digit value there. Every other
+# metadata line is unexamined, so license = "Apache-2.0" is not a false
+# failure.
 [ "$(grep -o -F '@VERSION@' packaging/ovadrive_libretro.info.in |
     wc -l | tr -d ' ')" -eq 1 ] &&
-    ! grep -Eq 'display_version[[:space:]]*=[[:space:]]*"[0-9]+\.[0-9]+' \
+    grep -Eq 'display_version[[:space:]]*=[[:space:]]*"[^"]*@VERSION@[^"]*"' \
+        packaging/ovadrive_libretro.info.in &&
+    ! grep -Eq 'display_version.*"[^"]*[0-9]+\.[0-9]+[^"]*"' \
         packaging/ovadrive_libretro.info.in ||
     rule info-template
 
 # installed-version: the installed test references the macro and keeps no
-# quoted digit-dot-digit literal.
+# quoted literal version, including a v-prefixed one.
 grep -Fq 'OVADRIVE_VERSION' tests/installed_preview.c &&
-    ! grep -Eq '"[0-9]+\.[0-9]+"' tests/installed_preview.c ||
+    ! grep -Eq '"[vV]?[0-9]+\.[0-9]+(\.[0-9]+)?"' tests/installed_preview.c ||
     rule installed-version
 
 # package-version: the package script references both the macro and the
