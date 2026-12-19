@@ -65,6 +65,25 @@ To build the Linux x86-64 preview from a clean checkout, run
 checksum and evidence together after smoke checks pass; `OUTPUT_DIR` must not
 already exist.
 
+## Host core build and fast checks
+
+Build the host core and its generated `.info` with one command:
+
+```sh
+sh tools/build-core.sh build/core
+```
+
+The script owns the one tracked five-source core list and prints the exact
+`retroarch -L "<abs core>" "diagnostic.ovd"` line to use. `tools/check-fast.sh`
+is the local positive-only fast path: public-tree, version, release-notes,
+`sh -n` and `-fsyntax-only`, with no compile, link or planted controls.
+`tools/check.sh` remains the canonical gate.
+
+The [docs/content-contract.md](content-contract.md) records the Phase 19d
+frontend contract, the migration sites and the firmware digest policy. It is
+the upstream input for the Phase 19d migration, not a description of the
+current core.
+
 The hooks and CI reject reserved private paths in the source index and
 reachable history. Hooks can be bypassed, so configure branch protection on
 `main` to require the `required` check.
