@@ -871,6 +871,29 @@ fi
 pass version-planted-define
 stage_end
 
+# The tracked release body states authored content only, names the package
+# version and makes no stock-claim phrase. The checker is pure grep and sed, so
+# this stage sits outside the POSIX block and runs on Windows too.
+stage_begin release-notes
+# notes_copy TREE: a fresh scratch copy of the files the rules read.
+notes_copy() {
+    rm -rf "$1"
+    mkdir -p "$1"
+    cp RELEASE-NOTES.md VERSION "$1"/
+}
+notes_tree=$scratch/release-notes
+notes_copy "$notes_tree"
+sh tools/check-release-notes.sh "$PWD" >/dev/null 2>&1 || {
+    sh tools/check-release-notes.sh "$PWD" >&2
+    exit 1
+}
+sh tools/check-release-notes.sh "$notes_tree" >/dev/null 2>&1 || {
+    sh tools/check-release-notes.sh "$notes_tree" >&2
+    exit 1
+}
+pass release-notes
+stage_end
+
 # The pass set is the phase's identity contract. Compare the names this run
 # emitted against the recorded list so a dropped control or sanitized block
 # fails the gate instead of only going stale.
