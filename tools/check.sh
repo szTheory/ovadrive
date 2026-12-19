@@ -350,6 +350,27 @@ link_san_plain() {
 }
 stage_end
 
+# The shared core build is the one five-source compile. Run it into the scratch
+# tree and assert the platform core, the generated .info and the load line. It
+# emits no pass name, so the recorded pass set is unchanged.
+if [ "$posix_runner" = yes ]; then
+stage_begin build-core
+core_ext=so
+case $(uname -s) in
+    Darwin) core_ext=dylib ;;
+esac
+core_log=$scratch/build-core.log
+sh tools/build-core.sh "$scratch/core" >"$core_log" 2>&1
+cat "$core_log"
+if [ ! -f "$scratch/core/ovadrive_libretro.$core_ext" ] ||
+    [ ! -f "$scratch/core/ovadrive_libretro.info" ] ||
+    ! grep -Fq 'retroarch -L "' "$core_log"; then
+    printf '%s\n' 'The build-core stage did not produce the platform core, .info and load line.' >&2
+    exit 1
+fi
+stage_end
+fi
+
 # The shipped core is built with -O2, so each witness runs once that way with
 # its TAP on stdout. The sanitized pass below runs the same witnesses --quiet.
 stage_begin witnesses
@@ -841,12 +862,12 @@ if [ "$version_status" -ne 1 ] ||
 fi
 pass version-installed-literal
 
-# Planted missing placeholder: removing @VERSION@ from the package script must
+# Planted missing placeholder: removing @VERSION@ from the shared build must
 # fail the package-version rule.
 version_package=$scratch/version-package
 version_copy "$version_package"
-sed 's/@VERSION@//' tools/package-preview.sh \
-    >"$version_package/tools/package-preview.sh"
+sed 's/@VERSION@//' tools/build-core.sh \
+    >"$version_package/tools/build-core.sh"
 version_status=0
 sh tools/check-version.sh "$version_package" \
     >"$scratch/version-package.log" 2>&1 || version_status=$?
