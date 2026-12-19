@@ -12,20 +12,20 @@ The block is filled in this order. `pending` marks a field the rehearsal has
 not observed yet.
 
 ```text
-Status: pending dispatch
+Status: dispatched
 Dispatch: tag=v0.4 dry_run=true ref=main
-Tag source: pending
-Tested revision: pending
-Archive SHA-256: pending
-Environment: pending
-Scope: pending
-Run: pending
-Draft created: pending
+Tag source: not applicable
+Tested revision: 4116100f890ca08bf6ca752f0e1902da8d1d5f66
+Archive SHA-256: fd592790e0aeb9e18ce9f67fc04b82bc714af7aa6ee81fc917d1ef506c84c6a9
+Environment: Linux/x86_64; Ubuntu 26.04.1 LTS; cc (Ubuntu 15.2.0-16ubuntu1) 15.2.0
+Scope: exact extracted package; eight regular members; ABI and metadata identity; authored diagnostic, 512x480 authored seam frame and its wrong-palette control fixtures; wrong-magic refusal; neutral and port-0 A video callbacks; 800 stereo PCM frames at 48 kHz; unload and deinit output suppression; metadata mismatch negative control.
+Run: https://github.com/szTheory/ovadrive/actions/runs/50505370882
+Draft created: none
 REL-02: maintainer-gated
 Release draft: not applicable
-Publish run: pending
-Checksum: pending
-Capture: pending
+Publish run: none
+Checksum: not run
+Capture: not run
 ```
 
 ## Fields
@@ -55,7 +55,13 @@ Replace this placeholder with one line per job, in run order, computed from the
 job start and completion timestamps:
 
 ```text
-Job: <name> <seconds>s
+Job: linux 86s
+Job: platforms / changed 2s
+Job: platforms / gate (windows-latest, gcc) 61s
+Job: platforms / gate (macos-latest, cc) 88s
+Job: retroarch / capture 43s
+Job: publish 6s
+Job: run total 145s
 ```
 
 ## Close states
