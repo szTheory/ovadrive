@@ -407,7 +407,7 @@ link_o0 "$cc_command" "$irq_identity" \
 # The private capture tool is built only by its own harness.
 mkdir "$scratch/firmware-controls" "$scratch/firmware-controls-sanitized"
 run_captured "$scratch/firmware.log" \
-    sh tests/firmware_runner.sh "$scratch/firmware-runner" \
+    env OVADRIVE_SANITIZED=0 sh tests/firmware_runner.sh "$scratch/firmware-runner" \
     "$scratch/authored-runner" "$scratch/firmware-controls" \
     "$scratch/jump-runner" "$scratch/sysreg-runner" \
     "$scratch/window-runner" "$scratch/backup-runner" "$scratch/raster-runner" \
