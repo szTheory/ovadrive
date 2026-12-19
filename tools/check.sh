@@ -411,6 +411,63 @@ stage_begin media
     git -C "$repo" -c user.name=media-check \
         -c user.email=media-check@example.invalid commit -qm control
     media_history_case history-media 1 'media-rule=media-suffix'
+
+    # Boot magic is matched only at offset 0.
+    repo=$(media_repo boot-magic)
+    printf 'OVABOOT1\n' >"$repo/data.txt"
+    git -C "$repo" add data.txt
+    media_case boot-magic 1 'media-rule=boot-magic'
+
+    # CD001 at 0x8001. The filler is outside the base64 alphabet and the .dat
+    # name cannot match media-suffix, so only the cd001 rule can fire, and the
+    # blob loop reports it before the later base64 scan.
+    repo=$(media_repo cd001)
+    {
+        head -c 32769 /dev/zero | tr '\0' '-'
+        printf 'CD001'
+    } >"$repo/blob.dat"
+    git -C "$repo" add blob.dat
+    media_case cd001 1 'media-rule=cd001'
+
+    # A bare base64 run at the 512-character threshold fails; 511 characters,
+    # a 64-character hex digest and a zero-byte file pass.
+    repo=$(media_repo base64)
+    printf '%0512d\n' 0 >"$repo/blob.txt"
+    git -C "$repo" add blob.txt
+    media_case base64 1 'media-rule=base64'
+
+    repo=$(media_repo short-base64)
+    printf '%0511d\n' 0 >"$repo/short.txt"
+    git -C "$repo" add short.txt
+    media_case short-base64 0 ''
+
+    repo=$(media_repo hex-digest)
+    printf '%064d\n' 0 >"$repo/hex.txt"
+    git -C "$repo" add hex.txt
+    media_case hex-digest 0 ''
+
+    repo=$(media_repo empty-file)
+    : >"$repo/empty.dat"
+    git -C "$repo" add empty.dat
+    media_case empty-file 0 ''
+
+    # A 1 MiB text blob fails the large-blob audit; one byte under passes.
+    # The filler is newlines, so it carries no long base64 run.
+    repo=$(media_repo large-blob)
+    yes '' | head -c 1048576 >"$repo/big.txt"
+    git -C "$repo" add big.txt
+    media_case large-blob 1 'media-rule=large-blob'
+
+    repo=$(media_repo under-large-blob)
+    yes '' | head -c 1048575 >"$repo/big.txt"
+    git -C "$repo" add big.txt
+    media_case under-large-blob 0 ''
+
+    # A NUL in the first 8 KiB is a binary blob.
+    repo=$(media_repo binary)
+    printf 'text\000more\n' >"$repo/blob.dat"
+    git -C "$repo" add blob.dat
+    media_case binary 1 'media-rule=binary'
 )
 stage_end
 

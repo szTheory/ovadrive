@@ -105,9 +105,10 @@ fi
 
 # Inline captures on the index only: the image data-URI prefix at any length,
 # or the base64 preamble followed by at least 128 base64 characters. A bare
-# long base64 run with no preamble and a hex digest pass by design, so authored
-# text and hashes are not false positives. History content and binary blobs are
-# not scanned. The literals are split so this script's own source never matches.
+# base64 run is handled by its own 512-character rule below, and a hex digest
+# passes by design, so authored text and hashes are not false positives. History
+# content and binary blobs are not scanned. The literals are split so this
+# script's own source never matches.
 if [ "$mode" = --index ]; then
     uri='data:'
     base64_preamble=';base''64,'
@@ -117,5 +118,56 @@ if [ "$mode" = --index ]; then
     if [ -n "$inline" ]; then
         printf '%s\n' 'Public Git contains an inline data-URI image or a long base64 blob.' >&2
         exit 1
+    fi
+fi
+
+# Renamed raw images and smuggled blobs are rejected by content on the index
+# only: a partially staged tree can hide media, so these rules read the index
+# blob, never the working-tree file. The order is fixed so a specific signature
+# is always reported before the generic binary rule: size, boot magic, CD001,
+# then archive magic and members (added below), then binary. The bare-base64
+# scan runs last, after the per-file loop.
+if [ "$mode" = --index ]; then
+    scratch=$(mktemp -d "${TMPDIR:-/tmp}/ovadrive-public-tree.XXXXXX")
+    cleanup() {
+        [ -z "${scratch:-}" ] || rm -rf "$scratch"
+    }
+    trap cleanup EXIT
+    trap 'cleanup; exit 129' HUP
+    trap 'cleanup; exit 130' INT
+    trap 'cleanup; exit 143' TERM
+
+    blob=$scratch/blob
+    for f in $(git ls-files); do
+        [ "$f" = "$authored" ] && continue
+        size=$(git cat-file -s ":$f")
+        git cat-file blob ":$f" >"$blob"
+        # The exact 1 MiB firmware size is the large-blob boundary.
+        [ "$size" -lt 1048576 ] || media_rule large-blob
+        # Boot magic only at offset 0; a mention elsewhere is authored text.
+        [ "$(dd if="$blob" bs=1 count=8 2>/dev/null)" != 'OVABOOT1' ] ||
+            media_rule boot-magic
+        # The three ISO 9660 primary-volume-descriptor offsets.
+        for offset in 32769 37649 37657; do
+            [ "$(dd if="$blob" bs=1 skip="$offset" count=5 2>/dev/null)" != 'CD001' ] ||
+                media_rule cd001
+        done
+        # The generic binary rule runs last so a tar header's NUL bytes cannot
+        # mask the specific archive token added below.
+        if dd if="$blob" bs=8192 count=1 2>/dev/null | od -An -tx1 |
+            grep -q ' 00'; then
+            media_rule binary
+        fi
+    done
+
+    # A bare base64 run of 512 or more characters with no data-URI preamble.
+    # Two 255-character chunks plus two characters are required because the
+    # regex engine rejects a {512,} repetition; 511 characters pass by design,
+    # as does a 64-character hex digest.
+    base64_run='[A-Za-z0-9+/=]{255}[A-Za-z0-9+/=]{255}[A-Za-z0-9+/=]{2,}'
+    bare_base64=$(git grep --cached -I -l -E -e "$base64_run" -- \
+        ":(top,exclude)$authored" || true)
+    if [ -n "$bare_base64" ]; then
+        media_rule base64
     fi
 fi
