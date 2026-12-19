@@ -441,6 +441,16 @@ stage_begin media
     git -C "$repo" add short.txt
     media_case short-base64 0 ''
 
+    # MIME-wrapped base64 (76-column line breaks) is still a bare base64 blob:
+    # the rule removes CR/LF before applying the 512-character threshold, so a
+    # run split across lines cannot evade it.
+    repo=$(media_repo wrapped-base64)
+    for line in 1 2 3 4 5 6 7 8; do
+        printf '%076d\n' 0
+    done >"$repo/blob.txt"
+    git -C "$repo" add blob.txt
+    media_case wrapped-base64 1 'media-rule=base64'
+
     repo=$(media_repo hex-digest)
     printf '%064d\n' 0 >"$repo/hex.txt"
     git -C "$repo" add hex.txt

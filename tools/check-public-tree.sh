@@ -158,8 +158,8 @@ fi
 # only: a partially staged tree can hide media, so these rules read the index
 # blob, never the working-tree file. The order is fixed so a specific signature
 # is always reported before the generic binary rule: size, boot magic, CD001,
-# then archive magic and members (added below), then binary. The bare-base64
-# scan runs last, after the per-file loop.
+# then archive magic and members, then binary, then base64. The base64 rule runs
+# last for each file, after a binary blob has reported its own token.
 if [ "$mode" = --index ]; then
     scratch=$(mktemp -d "${TMPDIR:-/tmp}/ovadrive-public-tree.XXXXXX")
     cleanup() {
@@ -171,6 +171,13 @@ if [ "$mode" = --index ]; then
     trap 'cleanup; exit 143' TERM
 
     blob=$scratch/blob
+    # A base64 run of 512 or more characters with no data-URI preamble. Two
+    # 255-character chunks plus two characters are required because the regex
+    # engine rejects a {512,} repetition; 511 characters pass by design, as does
+    # a 64-character hex digest. CR and LF are removed first so a MIME-wrapped
+    # run (for example 76-column base64) is still seen as one contiguous run;
+    # spaces and other characters are left alone, so prose does not match.
+    base64_run='[A-Za-z0-9+/=]{255}[A-Za-z0-9+/=]{255}[A-Za-z0-9+/=]{2,}'
     # Read one path per line so a tracked filename containing whitespace reaches
     # git cat-file as one argument instead of word-split fragments. Git leaves a
     # space unquoted and quotes newline/tab names, so this line form covers the
@@ -217,18 +224,12 @@ if [ "$mode" = --index ]; then
             grep -q ' 00'; then
             media_rule binary
         fi
+        # The base64 rule runs last, after a binary blob has reported its own
+        # token. Removing CR/LF folds a wrapped run back into one line.
+        if tr -d '\012\015' <"$blob" | grep -Eq -e "$base64_run"; then
+            media_rule base64
+        fi
     done <"$scratch/files"
-
-    # A bare base64 run of 512 or more characters with no data-URI preamble.
-    # Two 255-character chunks plus two characters are required because the
-    # regex engine rejects a {512,} repetition; 511 characters pass by design,
-    # as does a 64-character hex digest.
-    base64_run='[A-Za-z0-9+/=]{255}[A-Za-z0-9+/=]{255}[A-Za-z0-9+/=]{2,}'
-    bare_base64=$(git grep --cached -I -l -E -e "$base64_run" -- \
-        ":(top,exclude)$authored" || true)
-    if [ -n "$bare_base64" ]; then
-        media_rule base64
-    fi
 
     # The vendored ABI header is hashed from the index blob, so a mutation
     # staged in the index fails even when the working tree still holds the
