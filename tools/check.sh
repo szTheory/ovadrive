@@ -768,7 +768,7 @@ pass version-stale-literal
 
 # Planted injected version on an otherwise-clean tree: a slash-and-semicolon
 # payload must fail closed with the version-file rule.
-printf '0.1/;s/.*/pwned/\n' >"$version_injected/VERSION"
+printf '%s/;s/.*/pwned/\n' "$version" >"$version_injected/VERSION"
 version_status=0
 sh tools/check-version.sh "$version_injected" >"$scratch/version-injected.log" 2>&1 ||
     version_status=$?
