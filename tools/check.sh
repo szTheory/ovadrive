@@ -665,6 +665,65 @@ fi
 pass sanitizers
 stage_end
 
+# One version source, enforced live. The checker runs on the tree, then on two
+# scratch copies each carrying one planted wrong value; the build control proves
+# the core has no compiled default.
+stage_begin version
+sh tools/check-version.sh "$PWD" >/dev/null 2>&1 || {
+    sh tools/check-version.sh "$PWD" >&2
+    exit 1
+}
+pass version-rules
+
+# Planted stale literal: one wrong display_version must fail and name the rule.
+version_tree=$scratch/version-control
+mkdir -p "$version_tree"
+cp -R VERSION packaging src tests tools "$version_tree"/
+version_injected=$scratch/version-injected
+cp -R "$version_tree" "$version_injected"
+sed 's/@VERSION@/0.0/' packaging/ovadrive_libretro.info.in \
+    >"$version_tree/packaging/ovadrive_libretro.info.in"
+version_status=0
+sh tools/check-version.sh "$version_tree" >"$scratch/version.log" 2>&1 ||
+    version_status=$?
+if [ "$version_status" -ne 1 ] ||
+    ! grep -Fq 'version-rule=info-template' "$scratch/version.log"; then
+    cat "$scratch/version.log" >&2
+    printf '%s\n' 'The version check accepted a stale display_version.' >&2
+    exit 1
+fi
+pass version-stale-literal
+
+# Planted injected version on an otherwise-clean tree: a slash-and-semicolon
+# payload must fail closed with the version-file rule.
+printf '0.1/;s/.*/pwned/\n' >"$version_injected/VERSION"
+version_status=0
+sh tools/check-version.sh "$version_injected" >"$scratch/version-injected.log" 2>&1 ||
+    version_status=$?
+if [ "$version_status" -ne 1 ] ||
+    ! grep -Fq 'version-rule=version-file' "$scratch/version-injected.log"; then
+    cat "$scratch/version-injected.log" >&2
+    printf '%s\n' 'The version check accepted an injected VERSION.' >&2
+    exit 1
+fi
+pass version-injected-version
+
+# Behavioral control: no compiled default. Build a fresh core and witness with
+# a planted define; a compiled literal would report the real value and fail.
+planted_define='-DOVADRIVE_VERSION="0.0-planted"'
+if ! "$cc_command" $o2_flags -Itests -Ithird_party/libretro $o2_link \
+    "$planted_define" src/ovadrive_libretro.c tests/libretro_witness.c \
+    -o "$scratch/libretro-witness-planted" >"$scratch/planted-build.log" 2>&1; then
+    cat "$scratch/planted-build.log" >&2
+    exit 1
+fi
+if ! "$scratch/libretro-witness-planted" >"$scratch/planted-witness.log" 2>&1; then
+    cat "$scratch/planted-witness.log" >&2
+    exit 1
+fi
+pass version-planted-define
+stage_end
+
 gate_stop=$(now_us)
 printf 'stage=total elapsed-ms=%s\n' $(( (gate_stop - gate_start) / 1000 ))
 printf '%s\n' '# clang-static-analysis=passed asan-ubsan=passed'

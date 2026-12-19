@@ -634,6 +634,10 @@ vbrecomp sub: no borrow, equal
 vbrecomp sub: signed overflow
 vbrecomp xor: to zero
 vbrecomp xori: zero-extended imm16
+version-injected-version
+version-planted-define
+version-rules
+version-stale-literal
 vertical blank sets the status once a frame and a read clears it
 video controller latch-only registers take data writes
 video controller neighbours and reads still stop

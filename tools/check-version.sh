@@ -1,0 +1,50 @@
+#!/bin/sh
+set -eu
+
+# Enforce the one version source. Every rule prints a stable
+# "version-rule=<name>" to stderr and exits 1, so a planted control can assert
+# both the failure and which rule fired. An optional ROOT argument lets the
+# gate run the same rules against a scratch tree.
+root=${1:-$(git rev-parse --show-toplevel)}
+cd "$root"
+
+rule() {
+    printf 'version-rule=%s\n' "$1" >&2
+    exit 1
+}
+
+# version-file: the first VERSION line is MAJOR.MINOR with optional PATCH.
+version=$(sed -n '1p' VERSION 2>/dev/null) || rule version-file
+printf '%s\n' "$version" | grep -Eq '^[0-9]+\.[0-9]+(\.[0-9]+)?$' ||
+    rule version-file
+
+# core-version: the core references the macro, carries the compile guard, and
+# keeps no quoted version assignment.
+grep -Fq 'OVADRIVE_VERSION' src/ovadrive_libretro.c &&
+    grep -Fq '#ifndef OVADRIVE_VERSION' src/ovadrive_libretro.c &&
+    ! grep -Eq 'library_version[[:space:]]*=[[:space:]]*"' \
+        src/ovadrive_libretro.c ||
+    rule core-version
+
+# info-template: exactly one quoted placeholder and no literal digit-dot-digit
+# value on the display_version line. Every other metadata line is unexamined,
+# so license = "Apache-2.0" is not a false failure.
+[ "$(grep -o -F '@VERSION@' packaging/ovadrive_libretro.info.in |
+    wc -l | tr -d ' ')" -eq 1 ] &&
+    ! grep -Eq 'display_version[[:space:]]*=[[:space:]]*"[0-9]+\.[0-9]+' \
+        packaging/ovadrive_libretro.info.in ||
+    rule info-template
+
+# installed-version: the installed test references the macro and keeps no
+# quoted digit-dot-digit literal.
+grep -Fq 'OVADRIVE_VERSION' tests/installed_preview.c &&
+    ! grep -Eq '"[0-9]+\.[0-9]+"' tests/installed_preview.c ||
+    rule installed-version
+
+# package-version: the package script references both the macro and the
+# placeholder.
+grep -Fq 'OVADRIVE_VERSION' tools/package-preview.sh &&
+    grep -Fq '@VERSION@' tools/package-preview.sh ||
+    rule package-version
+
+exit 0
