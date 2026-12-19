@@ -282,22 +282,55 @@ done
 "$clang_command" $san_flags -c src/pcfx_diagnostic.c -o "$obj/san/pcfx_diagnostic.o"
 "$clang_command" $san_flags -Itests -Ithird_party/libretro "$version_define" \
     -c src/ovadrive_libretro.c -o "$obj/san/ovadrive_libretro.o"
-o0_objects="$obj/o0/pcfx_machine.o $obj/o0/pcfx_adpcm.o $obj/o0/pcfx_video.o"
-o2_objects="$obj/o2/pcfx_machine.o $obj/o2/pcfx_adpcm.o $obj/o2/pcfx_video.o"
-o2_link="$o2_objects $obj/o2/pcfx_diagnostic.o"
-san_objects="$obj/san/pcfx_machine.o $obj/san/pcfx_adpcm.o $obj/san/pcfx_video.o"
-san_link="$san_objects $obj/san/pcfx_diagnostic.o"
+# Link helpers expand each object path as its own quoted word, so a scratch
+# path containing a space survives. The flavour is chosen by the helper, never
+# by the compiler's name.
+link_o0() {
+    link_compiler=$1
+    shift
+    "$link_compiler" $o0_flags \
+        "$obj/o0/pcfx_machine.o" "$obj/o0/pcfx_adpcm.o" \
+        "$obj/o0/pcfx_video.o" "$@"
+}
+link_o2() {
+    link_compiler=$1
+    shift
+    "$link_compiler" $o2_flags \
+        "$obj/o2/pcfx_machine.o" "$obj/o2/pcfx_adpcm.o" \
+        "$obj/o2/pcfx_video.o" "$obj/o2/pcfx_diagnostic.o" "$@"
+}
+link_o2_plain() {
+    link_compiler=$1
+    shift
+    "$link_compiler" $o2_flags \
+        "$obj/o2/pcfx_machine.o" "$obj/o2/pcfx_adpcm.o" \
+        "$obj/o2/pcfx_video.o" "$@"
+}
+link_san() {
+    link_compiler=$1
+    shift
+    "$link_compiler" $san_flags \
+        "$obj/san/pcfx_machine.o" "$obj/san/pcfx_adpcm.o" \
+        "$obj/san/pcfx_video.o" "$obj/san/pcfx_diagnostic.o" "$@"
+}
+link_san_plain() {
+    link_compiler=$1
+    shift
+    "$link_compiler" $san_flags \
+        "$obj/san/pcfx_machine.o" "$obj/san/pcfx_adpcm.o" \
+        "$obj/san/pcfx_video.o" "$@"
+}
 stage_end
 
 # The shipped core is built with -O2, so each witness runs once that way with
 # its TAP on stdout. The sanitized pass below runs the same witnesses --quiet.
 stage_begin witnesses
 for witness in reset video_probe video_frame v810 data_disc; do
-    "$cc_command" $o2_flags $o2_link "tests/${witness}_witness.c" \
+    link_o2 "$cc_command" "tests/${witness}_witness.c" \
         -o "$scratch/$witness-witness"
     "$scratch/$witness-witness"
 done
-"$cc_command" $o2_flags -Itests -Ithird_party/libretro "$version_define" $o2_link \
+link_o2 "$cc_command" -Itests -Ithird_party/libretro "$version_define" \
     "$obj/o2/ovadrive_libretro.o" tests/libretro_witness.c \
     -o "$scratch/libretro-witness"
 "$scratch/libretro-witness"
@@ -318,31 +351,31 @@ atn_identity='-DOVADRIVE_TEST_FIRMWARE_SHA256="9b5b29129af2e7fb2e54dacea32c27d14
 other_stop_identity='-DOVADRIVE_TEST_FIRMWARE_SHA256="ffc6fb3dd2ebe956e5d847d9618451701cb7d90efefa5f4e9fe3f01d6fd5c480"'
 drive_identity='-DOVADRIVE_TEST_FIRMWARE_SHA256="5d9cbccc34b14e85e4553b41c693f09bd0540b2d65274fc82a62c834a61bdb30"'
 irq_identity='-DOVADRIVE_TEST_FIRMWARE_SHA256="34049530c0458c32e56fc30e39dd33b7f488edff93fc9e146efd38614b5aff3c"'
-"$cc_command" $o0_flags $o0_objects tools/firmware-runner.c -o "$scratch/firmware-runner"
-"$cc_command" $o0_flags "$fixture_identity" \
-    $o0_objects tools/firmware-runner.c -o "$scratch/authored-runner"
-"$cc_command" $o0_flags "$jump_identity" \
-    $o0_objects tools/firmware-runner.c -o "$scratch/jump-runner"
-"$cc_command" $o0_flags "$sysreg_identity" \
-    $o0_objects tools/firmware-runner.c -o "$scratch/sysreg-runner"
-"$cc_command" $o0_flags "$window_identity" \
-    $o0_objects tools/firmware-runner.c -o "$scratch/window-runner"
-"$cc_command" $o0_flags "$backup_identity" \
-    $o0_objects tools/firmware-runner.c -o "$scratch/backup-runner"
-"$cc_command" $o0_flags "$raster_identity" \
-    $o0_objects tools/firmware-runner.c -o "$scratch/raster-runner"
-"$cc_command" $o0_flags "$select_identity" \
-    $o0_objects tools/firmware-runner.c -o "$scratch/select-runner"
-"$cc_command" $o0_flags "$king_identity" \
-    $o0_objects tools/firmware-runner.c -o "$scratch/king-runner"
-"$cc_command" $o0_flags "$atn_identity" \
-    $o0_objects tools/firmware-runner.c -o "$scratch/atn-runner"
-"$cc_command" $o0_flags "$other_stop_identity" \
-    $o0_objects tools/firmware-runner.c -o "$scratch/other-stop-runner"
-"$cc_command" $o0_flags "$drive_identity" \
-    $o0_objects tools/firmware-runner.c -o "$scratch/drive-runner"
-"$cc_command" $o0_flags "$irq_identity" \
-    $o0_objects tools/firmware-runner.c -o "$scratch/irq-runner"
+link_o0 "$cc_command" tools/firmware-runner.c -o "$scratch/firmware-runner"
+link_o0 "$cc_command" "$fixture_identity" \
+    tools/firmware-runner.c -o "$scratch/authored-runner"
+link_o0 "$cc_command" "$jump_identity" \
+    tools/firmware-runner.c -o "$scratch/jump-runner"
+link_o0 "$cc_command" "$sysreg_identity" \
+    tools/firmware-runner.c -o "$scratch/sysreg-runner"
+link_o0 "$cc_command" "$window_identity" \
+    tools/firmware-runner.c -o "$scratch/window-runner"
+link_o0 "$cc_command" "$backup_identity" \
+    tools/firmware-runner.c -o "$scratch/backup-runner"
+link_o0 "$cc_command" "$raster_identity" \
+    tools/firmware-runner.c -o "$scratch/raster-runner"
+link_o0 "$cc_command" "$select_identity" \
+    tools/firmware-runner.c -o "$scratch/select-runner"
+link_o0 "$cc_command" "$king_identity" \
+    tools/firmware-runner.c -o "$scratch/king-runner"
+link_o0 "$cc_command" "$atn_identity" \
+    tools/firmware-runner.c -o "$scratch/atn-runner"
+link_o0 "$cc_command" "$other_stop_identity" \
+    tools/firmware-runner.c -o "$scratch/other-stop-runner"
+link_o0 "$cc_command" "$drive_identity" \
+    tools/firmware-runner.c -o "$scratch/drive-runner"
+link_o0 "$cc_command" "$irq_identity" \
+    tools/firmware-runner.c -o "$scratch/irq-runner"
 # The private capture tool is built only by its own harness.
 mkdir "$scratch/firmware-controls" "$scratch/firmware-controls-sanitized"
 sh tests/firmware_runner.sh "$scratch/firmware-runner" "$scratch/authored-runner" \
@@ -391,7 +424,7 @@ pass stock-observer-no-c-include
     exit 1
 }
 pass stock-observer-no-digest
-"$cc_command" $o2_flags $o2_objects tools/stock-observer.c \
+link_o2_plain "$cc_command" tools/stock-observer.c \
     -o "$scratch/stock-observer"
 
 # The stock observer: a skip path, then the real two-cold-boot run when a
@@ -414,8 +447,8 @@ stage_end
 
 # A build for real firmware reports whether the RAM word matched, never the word.
 stage_begin quiet-runner
-"$cc_command" $o0_flags "$fixture_identity" -DOVADRIVE_TEST_HIDE_RAM_WORD \
-    $o0_objects tools/firmware-runner.c -o "$scratch/quiet-runner"
+link_o0 "$cc_command" "$fixture_identity" -DOVADRIVE_TEST_HIDE_RAM_WORD \
+    tools/firmware-runner.c -o "$scratch/quiet-runner"
 for quiet_case in 'reached 0x1234 0' 'wrong-result 0x1235 2'; do
     set -- $quiet_case
     quiet_status=0
@@ -433,7 +466,7 @@ stage_end
 
 # The speed tool: one good run, then each of its failures.
 stage_begin machine-speed
-"$cc_command" $o2_flags $o2_objects tools/machine-speed.c \
+link_o2_plain "$cc_command" tools/machine-speed.c \
     -o "$scratch/machine-speed"
 "$scratch/machine-speed" 10 >"$scratch/speed.log"
 if ! grep -q '^machine-speed guest-seconds=0.010 ' "$scratch/speed.log"; then
@@ -573,7 +606,7 @@ pass analysis
 stage_end
 
 stage_begin sanitizers
-"$clang_command" $san_flags $san_link tests/reset_witness.c \
+link_san "$clang_command" tests/reset_witness.c \
     -o "$scratch/reset-witness-sanitized"
 if ! ASAN_OPTIONS=detect_leaks=0:halt_on_error=1 \
     UBSAN_OPTIONS=halt_on_error=1 \
@@ -582,7 +615,7 @@ if ! ASAN_OPTIONS=detect_leaks=0:halt_on_error=1 \
     cat "$scratch/sanitized.tap" >&2
     exit 1
 fi
-"$clang_command" $san_flags $san_link tests/v810_witness.c \
+link_san "$clang_command" tests/v810_witness.c \
     -o "$scratch/v810-witness-sanitized"
 if ! ASAN_OPTIONS=detect_leaks=0:halt_on_error=1 \
     UBSAN_OPTIONS=halt_on_error=1 \
@@ -591,7 +624,7 @@ if ! ASAN_OPTIONS=detect_leaks=0:halt_on_error=1 \
     cat "$scratch/v810-sanitized.tap" >&2
     exit 1
 fi
-"$clang_command" $san_flags $san_link tests/video_probe_witness.c \
+link_san "$clang_command" tests/video_probe_witness.c \
     -o "$scratch/video-probe-witness-sanitized"
 if ! ASAN_OPTIONS=detect_leaks=0:halt_on_error=1 \
     UBSAN_OPTIONS=halt_on_error=1 \
@@ -600,7 +633,7 @@ if ! ASAN_OPTIONS=detect_leaks=0:halt_on_error=1 \
     cat "$scratch/video-probe-sanitized.tap" >&2
     exit 1
 fi
-"$clang_command" $san_flags $san_link tests/video_frame_witness.c \
+link_san "$clang_command" tests/video_frame_witness.c \
     -o "$scratch/video-frame-witness-sanitized"
 if ! ASAN_OPTIONS=detect_leaks=0:halt_on_error=1 \
     UBSAN_OPTIONS=halt_on_error=1 \
@@ -609,7 +642,7 @@ if ! ASAN_OPTIONS=detect_leaks=0:halt_on_error=1 \
     cat "$scratch/video-frame-sanitized.tap" >&2
     exit 1
 fi
-"$clang_command" $san_flags $san_link tests/data_disc_witness.c \
+link_san "$clang_command" tests/data_disc_witness.c \
     -o "$scratch/data-disc-witness-sanitized"
 if ! ASAN_OPTIONS=detect_leaks=0:halt_on_error=1 \
     UBSAN_OPTIONS=halt_on_error=1 \
@@ -618,7 +651,7 @@ if ! ASAN_OPTIONS=detect_leaks=0:halt_on_error=1 \
     cat "$scratch/data-disc-sanitized.tap" >&2
     exit 1
 fi
-"$clang_command" $san_flags -Itests -Ithird_party/libretro "$version_define" $san_link \
+link_san "$clang_command" -Itests -Ithird_party/libretro "$version_define" \
     "$obj/san/ovadrive_libretro.o" tests/libretro_witness.c \
     -o "$scratch/libretro-witness-sanitized"
 if ! ASAN_OPTIONS=detect_leaks=0:halt_on_error=1 \
@@ -629,30 +662,30 @@ if ! ASAN_OPTIONS=detect_leaks=0:halt_on_error=1 \
     exit 1
 fi
 if [ "$posix_runner" = yes ]; then
-"$clang_command" $san_flags "$fixture_identity" \
-    $san_objects tools/firmware-runner.c -o "$scratch/authored-runner-sanitized"
-"$clang_command" $san_flags "$jump_identity" \
-    $san_objects tools/firmware-runner.c -o "$scratch/jump-runner-sanitized"
-"$clang_command" $san_flags "$sysreg_identity" \
-    $san_objects tools/firmware-runner.c -o "$scratch/sysreg-runner-sanitized"
-"$clang_command" $san_flags "$window_identity" \
-    $san_objects tools/firmware-runner.c -o "$scratch/window-runner-sanitized"
-"$clang_command" $san_flags "$backup_identity" \
-    $san_objects tools/firmware-runner.c -o "$scratch/backup-runner-sanitized"
-"$clang_command" $san_flags "$raster_identity" \
-    $san_objects tools/firmware-runner.c -o "$scratch/raster-runner-sanitized"
-"$clang_command" $san_flags "$select_identity" \
-    $san_objects tools/firmware-runner.c -o "$scratch/select-runner-sanitized"
-"$clang_command" $san_flags "$king_identity" \
-    $san_objects tools/firmware-runner.c -o "$scratch/king-runner-sanitized"
-"$clang_command" $san_flags "$atn_identity" \
-    $san_objects tools/firmware-runner.c -o "$scratch/atn-runner-sanitized"
-"$clang_command" $san_flags "$other_stop_identity" \
-    $san_objects tools/firmware-runner.c -o "$scratch/other-stop-runner-sanitized"
-"$clang_command" $san_flags "$drive_identity" \
-    $san_objects tools/firmware-runner.c -o "$scratch/drive-runner-sanitized"
-"$clang_command" $san_flags "$irq_identity" \
-    $san_objects tools/firmware-runner.c -o "$scratch/irq-runner-sanitized"
+link_san_plain "$clang_command" "$fixture_identity" \
+    tools/firmware-runner.c -o "$scratch/authored-runner-sanitized"
+link_san_plain "$clang_command" "$jump_identity" \
+    tools/firmware-runner.c -o "$scratch/jump-runner-sanitized"
+link_san_plain "$clang_command" "$sysreg_identity" \
+    tools/firmware-runner.c -o "$scratch/sysreg-runner-sanitized"
+link_san_plain "$clang_command" "$window_identity" \
+    tools/firmware-runner.c -o "$scratch/window-runner-sanitized"
+link_san_plain "$clang_command" "$backup_identity" \
+    tools/firmware-runner.c -o "$scratch/backup-runner-sanitized"
+link_san_plain "$clang_command" "$raster_identity" \
+    tools/firmware-runner.c -o "$scratch/raster-runner-sanitized"
+link_san_plain "$clang_command" "$select_identity" \
+    tools/firmware-runner.c -o "$scratch/select-runner-sanitized"
+link_san_plain "$clang_command" "$king_identity" \
+    tools/firmware-runner.c -o "$scratch/king-runner-sanitized"
+link_san_plain "$clang_command" "$atn_identity" \
+    tools/firmware-runner.c -o "$scratch/atn-runner-sanitized"
+link_san_plain "$clang_command" "$other_stop_identity" \
+    tools/firmware-runner.c -o "$scratch/other-stop-runner-sanitized"
+link_san_plain "$clang_command" "$drive_identity" \
+    tools/firmware-runner.c -o "$scratch/drive-runner-sanitized"
+link_san_plain "$clang_command" "$irq_identity" \
+    tools/firmware-runner.c -o "$scratch/irq-runner-sanitized"
 ASAN_OPTIONS=detect_leaks=0:halt_on_error=1 UBSAN_OPTIONS=halt_on_error=1 \
     sh tests/firmware_runner.sh "$scratch/firmware-runner" \
     "$scratch/authored-runner-sanitized" "$scratch/firmware-controls-sanitized" \
@@ -711,7 +744,7 @@ pass version-injected-version
 # Behavioral control: no compiled default. Build a fresh core and witness with
 # a planted define; a compiled literal would report the real value and fail.
 planted_define='-DOVADRIVE_VERSION="0.0-planted"'
-if ! "$cc_command" $o2_flags -Itests -Ithird_party/libretro $o2_link \
+if ! link_o2 "$cc_command" -Itests -Ithird_party/libretro \
     "$planted_define" src/ovadrive_libretro.c tests/libretro_witness.c \
     -o "$scratch/libretro-witness-planted" >"$scratch/planted-build.log" 2>&1; then
     cat "$scratch/planted-build.log" >&2
