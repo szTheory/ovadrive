@@ -24,12 +24,13 @@ now_us() {
         esac
     fi
 }
-stage_begin() { stage_name=$1; stage_start=$(now_us); }
+stage_begin() { stage_name=$1; stage_start=$(now_us); stage_active=1; }
 stage_end() {
     stage_stop=$(now_us)
     [ "$stage_stop" -ge "$stage_start" ] || stage_stop=$stage_start
     printf 'stage=%s elapsed-ms=%s\n' "$stage_name" \
         $(( (stage_stop - stage_start) / 1000 ))
+    stage_active=0
 }
 pass() {
     printf 'pass %s\n' "$1"
@@ -45,7 +46,26 @@ cleanup() {
         rm -rf "$scratch"
     fi
 }
-trap cleanup EXIT
+# set -eu exits before stage_end on a failure, so a failed stage would otherwise
+# vanish from the output. Name the active stage and the total from an EXIT trap,
+# then remove the scratch directory on every exit, success included.
+stage_active=0
+on_exit() {
+    status=$?
+    if [ "$status" -ne 0 ] && [ "$stage_active" -eq 1 ]; then
+        stage_stop=$(now_us)
+        [ "$stage_stop" -ge "$stage_start" ] || stage_stop=$stage_start
+        printf 'stage=%s failed elapsed-ms=%s\n' "$stage_name" \
+            $(( (stage_stop - stage_start) / 1000 )) >&2
+        gate_stop=$(now_us)
+        [ "$gate_stop" -ge "$gate_start" ] || gate_stop=$gate_start
+        printf 'stage=total elapsed-ms=%s\n' \
+            $(( (gate_stop - gate_start) / 1000 )) >&2
+    fi
+    cleanup
+    exit "$status"
+}
+trap on_exit EXIT
 trap 'cleanup; exit 129' HUP
 trap 'cleanup; exit 130' INT
 trap 'cleanup; exit 143' TERM
