@@ -73,8 +73,9 @@ Build the host core and its generated `.info` with one command:
 sh tools/build-core.sh build/core
 ```
 
-The script owns the one tracked five-source core list and prints the exact
-`retroarch -L "<abs core>" "diagnostic.ovd"` line to use. `tools/check-fast.sh`
+The script owns the one tracked five-source core list, generates the authored
+`diagnostic.ovd` fixture from the tracked builder, and prints the exact
+`retroarch -L "<abs core>" "<abs diagnostic.ovd>"` line to use. `tools/check-fast.sh`
 is the local positive-only fast path: public-tree, version, release-notes,
 `sh -n` and `-fsyntax-only`, with no compile, link or planted controls.
 `tools/check.sh` remains the canonical gate.

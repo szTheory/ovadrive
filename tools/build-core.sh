@@ -1,9 +1,12 @@
 #!/bin/sh
-# Build the host libretro core and its generated .info with one command.
+# Build the host libretro core, its generated .info and the authored diagnostic
+# fixture with one command.
 #
 # This is the only tracked script that owns the five-source core list. The
 # preview package and the canonical gate call this script instead of repeating
 # the compile. Output defaults to build/core (under the ignored /build/ tree).
+# The printed retroarch line names the generated diagnostic.ovd, so the command
+# works on a clean checkout without the package script.
 set -eu
 
 root=$(git rev-parse --show-toplevel)
@@ -77,10 +80,14 @@ done
 
 core_path=$out_dir/ovadrive_libretro.$ext
 info_path=$out_dir/ovadrive_libretro.info
+fixture_path=$out_dir/diagnostic.ovd
 core_tmp=$out_dir/.ovadrive_libretro.$ext.tmp.$$
 info_tmp=$out_dir/.ovadrive_libretro.info.tmp.$$
+fixture_tmp=$out_dir/.diagnostic.ovd.tmp.$$
+fixture_src=$out_dir/.diagnostic-fixture-$$.c
+fixture_bin=$out_dir/.diagnostic-fixture-$$
 cleanup() {
-    rm -f "$core_tmp" "$info_tmp"
+    rm -f "$core_tmp" "$info_tmp" "$fixture_tmp" "$fixture_src" "$fixture_bin"
 }
 trap cleanup EXIT
 trap 'cleanup; exit 129' HUP
@@ -102,5 +109,28 @@ sed "s/@VERSION@/$version/" packaging/ovadrive_libretro.info.in >"$info_tmp"
 }
 mv "$info_tmp" "$info_path"
 
-content_placeholder=diagnostic.ovd
-printf 'retroarch -L "%s" "%s"\n' "$core_path" "$content_placeholder"
+# Generate the authored diagnostic fixture the printed launch line names. The
+# generator includes the same tracked builder the witnesses use, so the fixture
+# bytes have one source of truth. Write to a temporary name and move only when
+# the generator completes, so a failure leaves no partial fixture.
+cat >"$fixture_src" <<'EOF'
+#include <stdio.h>
+
+#include "authored_track.h"
+
+int main(void)
+{
+    uint8_t bytes[AUTHORED_TRACK_SIZE];
+
+    authored_track_build(bytes);
+    return fwrite(bytes, 1U, AUTHORED_TRACK_SIZE, stdout) == AUTHORED_TRACK_SIZE
+               ? 0
+               : 1;
+}
+EOF
+"$cc_command" -std=c11 -O2 -Wall -Wextra -Wpedantic -Werror -Itests \
+    "$fixture_src" -o "$fixture_bin"
+"$fixture_bin" >"$fixture_tmp"
+mv "$fixture_tmp" "$fixture_path"
+
+printf 'retroarch -L "%s" "%s"\n' "$core_path" "$fixture_path"
