@@ -18,10 +18,14 @@ version=$(sed -n '1p' VERSION 2>/dev/null) || rule version-file
 printf '%s\n' "$version" | grep -Eq '^[0-9]+\.[0-9]+(\.[0-9]+)?$' ||
     rule version-file
 
-# core-version: the core references the macro, carries the compile guard, and
-# keeps no quoted version assignment.
+# core-version: the core references the macro, carries the compile guard with
+# its error, and keeps no compiled default or quoted version assignment.
 grep -Fq 'OVADRIVE_VERSION' src/ovadrive_libretro.c &&
     grep -Fq '#ifndef OVADRIVE_VERSION' src/ovadrive_libretro.c &&
+    grep -Fq '#error "OVADRIVE_VERSION must be defined' \
+        src/ovadrive_libretro.c &&
+    ! grep -Eq '#[[:space:]]*define[[:space:]]+OVADRIVE_VERSION' \
+        src/ovadrive_libretro.c &&
     ! grep -Eq 'library_version[[:space:]]*=[[:space:]]*"' \
         src/ovadrive_libretro.c ||
     rule core-version

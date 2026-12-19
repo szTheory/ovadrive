@@ -706,12 +706,19 @@ sh tools/check-version.sh "$PWD" >/dev/null 2>&1 || {
 }
 pass version-rules
 
+# version_copy TREE: a fresh scratch copy of the files the rules read.
+version_copy() {
+    version_copy_tree=$1
+    rm -rf "$version_copy_tree"
+    mkdir -p "$version_copy_tree"
+    cp -R VERSION packaging src tests tools "$version_copy_tree"/
+}
+
 # Planted stale literal: one wrong display_version must fail and name the rule.
 version_tree=$scratch/version-control
-mkdir -p "$version_tree"
-cp -R VERSION packaging src tests tools "$version_tree"/
+version_copy "$version_tree"
 version_injected=$scratch/version-injected
-cp -R "$version_tree" "$version_injected"
+version_copy "$version_injected"
 sed 's/@VERSION@/0.0/' packaging/ovadrive_libretro.info.in \
     >"$version_tree/packaging/ovadrive_libretro.info.in"
 version_status=0
@@ -738,6 +745,38 @@ if [ "$version_status" -ne 1 ] ||
     exit 1
 fi
 pass version-injected-version
+
+# Behavioral control: a core compile without the define must fail at the
+# guard, not fall back to a compiled default.
+if "$cc_command" $o0_flags -Itests -Ithird_party/libretro \
+    -c src/ovadrive_libretro.c -o "$scratch/nodefine.o" \
+    >"$scratch/nodefine.log" 2>&1; then
+    printf '%s\n' 'The core compiled without OVADRIVE_VERSION.' >&2
+    exit 1
+fi
+grep -Fq 'OVADRIVE_VERSION must be defined' "$scratch/nodefine.log" || {
+    cat "$scratch/nodefine.log" >&2
+    printf '%s\n' 'The no-define compile failed for an unexpected reason.' >&2
+    exit 1
+}
+pass version-no-define-fails
+
+# Planted compiled default: replacing the guard's #error with a #define must
+# fail the core-version rule.
+version_core=$scratch/version-core
+version_copy "$version_core"
+sed 's/#error "OVADRIVE_VERSION must be defined by the build (see VERSION)"/#define OVADRIVE_VERSION "0.1"/' \
+    src/ovadrive_libretro.c >"$version_core/src/ovadrive_libretro.c"
+version_status=0
+sh tools/check-version.sh "$version_core" >"$scratch/version-core.log" 2>&1 ||
+    version_status=$?
+if [ "$version_status" -ne 1 ] ||
+    ! grep -Fq 'version-rule=core-version' "$scratch/version-core.log"; then
+    cat "$scratch/version-core.log" >&2
+    printf '%s\n' 'The version check accepted a compiled default.' >&2
+    exit 1
+fi
+pass version-core-guard
 
 # Behavioral control: no compiled default. Build a fresh core and witness with
 # a planted define; a compiled literal would report the real value and fail.

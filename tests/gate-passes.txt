@@ -634,7 +634,9 @@ vbrecomp sub: no borrow, equal
 vbrecomp sub: signed overflow
 vbrecomp xor: to zero
 vbrecomp xori: zero-extended imm16
+version-core-guard
 version-injected-version
+version-no-define-fails
 version-planted-define
 version-rules
 version-stale-literal
