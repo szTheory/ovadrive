@@ -333,6 +333,202 @@ stage_begin hygiene
 )
 stage_end
 
+stage_begin media
+# Media hygiene: every rule must reject its planted case with its own
+# media-rule= token, and the clean case must pass, so a broken rule cannot pass
+# silently. This stage emits only media-control= diagnostics and no pass name,
+# so tests/gate-passes.txt stays byte-identical.
+(
+    # A hook's GIT_DIR or GIT_INDEX_FILE must not leak into the scratch repos.
+    # shellcheck disable=SC2046
+    unset $(git rev-parse --local-env-vars)
+    media_root=$scratch/media
+    mkdir -p "$media_root"
+
+    media_repo() {
+        git init -q "$media_root/$1"
+        printf '%s' "$media_root/$1"
+    }
+    # media_case NAME WANT TOKEN: run the index check in the prepared repo.
+    media_case() {
+        media_status=0
+        (cd "$media_root/$1" && "$public_check" --index) >"$scratch/media.log" 2>&1 ||
+            media_status=$?
+        if [ "$media_status" -ne "$2" ]; then
+            cat "$scratch/media.log" >&2
+            printf 'The media check returned %s for %s, expected %s.\n' \
+                "$media_status" "$1" "$2" >&2
+            exit 1
+        fi
+        if [ -n "$3" ] && ! grep -Fq "$3" "$scratch/media.log"; then
+            cat "$scratch/media.log" >&2
+            printf 'The media check did not name %s for %s.\n' "$3" "$1" >&2
+            exit 1
+        fi
+        printf 'media-control=%s\n' "$1"
+    }
+    # media_history_case NAME WANT TOKEN: run the added-history check.
+    media_history_case() {
+        media_status=0
+        (cd "$media_root/$1" && "$public_check" --history HEAD) \
+            >"$scratch/media.log" 2>&1 || media_status=$?
+        if [ "$media_status" -ne "$2" ]; then
+            cat "$scratch/media.log" >&2
+            printf 'The media history check returned %s for %s, expected %s.\n' \
+                "$media_status" "$1" "$2" >&2
+            exit 1
+        fi
+        if [ -n "$3" ] && ! grep -Fq "$3" "$scratch/media.log"; then
+            cat "$scratch/media.log" >&2
+            printf 'The media history check did not name %s for %s.\n' \
+                "$3" "$1" >&2
+            exit 1
+        fi
+        printf 'media-control=%s\n' "$1"
+    }
+
+    repo=$(media_repo media-suffix)
+    : >"$repo/game.bin"
+    git -C "$repo" add game.bin
+    media_case media-suffix 1 'media-rule=media-suffix'
+
+    repo=$(media_repo pcfx-rom)
+    : >"$repo/pcfx.rom"
+    git -C "$repo" add pcfx.rom
+    media_case pcfx-rom 1 'media-rule=pcfx-rom'
+
+    # An ordinary tracked text file is not media: the rule must accept it.
+    repo=$(media_repo clean-text)
+    printf 'authored text\n' >"$repo/notes.md"
+    git -C "$repo" add notes.md
+    media_case clean-text 0 ''
+
+    # A committed media file fails the added-history scan. The identity is
+    # explicit because CI runs this gate with no configured Git identity.
+    repo=$(media_repo history-media)
+    : >"$repo/game.bin"
+    git -C "$repo" add game.bin
+    git -C "$repo" -c user.name=media-check \
+        -c user.email=media-check@example.invalid commit -qm control
+    media_history_case history-media 1 'media-rule=media-suffix'
+
+    # Boot magic is matched only at offset 0.
+    repo=$(media_repo boot-magic)
+    printf 'OVABOOT1\n' >"$repo/data.txt"
+    git -C "$repo" add data.txt
+    media_case boot-magic 1 'media-rule=boot-magic'
+
+    # CD001 at 0x8001. The filler is outside the base64 alphabet and the .dat
+    # name cannot match media-suffix, so only the cd001 rule can fire, and the
+    # blob loop reports it before the later base64 scan.
+    repo=$(media_repo cd001)
+    {
+        head -c 32769 /dev/zero | tr '\0' '-'
+        printf 'CD001'
+    } >"$repo/blob.dat"
+    git -C "$repo" add blob.dat
+    media_case cd001 1 'media-rule=cd001'
+
+    # A bare base64 run at the 512-character threshold fails; 511 characters,
+    # a 64-character hex digest and a zero-byte file pass.
+    repo=$(media_repo base64)
+    printf '%0512d\n' 0 >"$repo/blob.txt"
+    git -C "$repo" add blob.txt
+    media_case base64 1 'media-rule=base64'
+
+    repo=$(media_repo short-base64)
+    printf '%0511d\n' 0 >"$repo/short.txt"
+    git -C "$repo" add short.txt
+    media_case short-base64 0 ''
+
+    repo=$(media_repo hex-digest)
+    printf '%064d\n' 0 >"$repo/hex.txt"
+    git -C "$repo" add hex.txt
+    media_case hex-digest 0 ''
+
+    repo=$(media_repo empty-file)
+    : >"$repo/empty.dat"
+    git -C "$repo" add empty.dat
+    media_case empty-file 0 ''
+
+    # A 1 MiB text blob fails the large-blob audit; one byte under passes.
+    # The filler is newlines, so it carries no long base64 run.
+    repo=$(media_repo large-blob)
+    yes '' | head -c 1048576 >"$repo/big.txt"
+    git -C "$repo" add big.txt
+    media_case large-blob 1 'media-rule=large-blob'
+
+    repo=$(media_repo under-large-blob)
+    yes '' | head -c 1048575 >"$repo/big.txt"
+    git -C "$repo" add big.txt
+    media_case under-large-blob 0 ''
+
+    # A NUL in the first 8 KiB is a binary blob.
+    repo=$(media_repo binary)
+    printf 'text\000more\n' >"$repo/blob.dat"
+    git -C "$repo" add blob.dat
+    media_case binary 1 'media-rule=binary'
+
+    # An archive name is rejected in index mode.
+    repo=$(media_repo archive-suffix)
+    printf 'authored stand-in\n' >"$repo/bundle.zip"
+    git -C "$repo" add bundle.zip
+    media_case archive-suffix 1 'media-rule=archive-suffix'
+
+    # Archive magic with a non-media member: the .dat name avoids the suffix
+    # rule, and the tar header's NULs must report archive, never binary.
+    repo=$(media_repo archive-magic)
+    mkdir -p "$scratch/media-tar"
+    printf 'authored notes\n' >"$scratch/media-tar/notes.txt"
+    tar -cf "$repo/bundle.dat" -C "$scratch/media-tar" notes.txt
+    git -C "$repo" add bundle.dat
+    media_case archive-magic 1 'media-rule=archive'
+
+    # A tar member named like media is rejected as an archive member.
+    repo=$(media_repo archive-member)
+    mkdir -p "$scratch/media-member"
+    : >"$scratch/media-member/pcfx.rom"
+    tar -cf "$repo/bundle.dat" -C "$scratch/media-member" pcfx.rom
+    git -C "$repo" add bundle.dat
+    media_case archive-member 1 'media-rule=archive-member'
+
+    # The real vendored header passes; a one-byte mutation fails the digest.
+    header_status=0
+    "$public_check" --header-digest third_party/libretro/libretro.h \
+        >"$scratch/media.log" 2>&1 || header_status=$?
+    if [ "$header_status" -ne 0 ]; then
+        cat "$scratch/media.log" >&2
+        printf '%s\n' 'The real vendored header failed the digest check.' >&2
+        exit 1
+    fi
+    printf '%s\n' 'media-control=header-real'
+
+    cp third_party/libretro/libretro.h "$scratch/media-mutated.h"
+    printf 'x' | dd of="$scratch/media-mutated.h" bs=1 seek=0 conv=notrunc 2>/dev/null
+    header_status=0
+    "$public_check" --header-digest "$scratch/media-mutated.h" \
+        >"$scratch/media.log" 2>&1 || header_status=$?
+    if [ "$header_status" -ne 1 ] ||
+        ! grep -Fq 'media-rule=header-digest' "$scratch/media.log"; then
+        cat "$scratch/media.log" >&2
+        printf '%s\n' 'The header digest check accepted a mutated header.' >&2
+        exit 1
+    fi
+    printf '%s\n' 'media-control=header-mutated'
+
+    # A mutation staged in the index while the working tree holds the original
+    # must fail --index: the check hashes the index blob, not the file on disk.
+    repo=$(media_repo header-index)
+    mkdir -p "$repo/third_party/libretro"
+    cp third_party/libretro/libretro.h "$repo/third_party/libretro/libretro.h"
+    printf 'x' | dd of="$repo/third_party/libretro/libretro.h" bs=1 seek=0 \
+        conv=notrunc 2>/dev/null
+    git -C "$repo" add third_party/libretro/libretro.h
+    cp third_party/libretro/libretro.h "$repo/third_party/libretro/libretro.h"
+    media_case header-index 1 'media-rule=header-digest'
+)
+stage_end
+
 stage_begin build
 # One object set per compiler and flag flavour. The three core sources are
 # compiled once into each set; every binary below links the matching set.
