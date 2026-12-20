@@ -670,7 +670,7 @@ fi
 # The shipped core is built with -O2, so each witness runs once that way with
 # its TAP on stdout. The sanitized pass below runs the same witnesses --quiet.
 stage_begin witnesses
-for witness in reset video_probe video_frame v810 data_disc disc; do
+for witness in reset video_probe video_frame v810 data_disc disc scsi; do
     link_o2 "$cc_command" "tests/${witness}_witness.c" \
         -o "$scratch/$witness-witness"
     run_captured "$scratch/$witness.tap" "$scratch/$witness-witness"
@@ -940,7 +940,8 @@ analyzed='src/pcfx_machine.c src/pcfx_adpcm.c src/pcfx_video.c src/pcfx_diagnost
     src/pcfx_disc.c src/ovadrive_media.c src/ovadrive_sha256.c
     src/ovadrive_libretro.c tests/reset_witness.c tests/v810_witness.c
     tests/data_disc_witness.c tests/disc_witness.c tests/libretro_witness.c
-    tests/video_probe_witness.c tests/video_frame_witness.c'
+    tests/video_probe_witness.c tests/video_frame_witness.c
+    tests/scsi_witness.c'
 if [ "$posix_runner" = yes ]; then
     analyzed="$analyzed tools/firmware-runner.c tools/machine-speed.c tools/video-probe.c tools/video-capture.c tools/stock-observer.c"
 fi
@@ -1018,6 +1019,16 @@ if ! ASAN_OPTIONS=detect_leaks=0:halt_on_error=1 \
     exit 1
 fi
 pass sanitized-disc
+link_san "$clang_command" tests/scsi_witness.c \
+    -o "$scratch/scsi-witness-sanitized"
+if ! ASAN_OPTIONS=detect_leaks=0:halt_on_error=1 \
+    UBSAN_OPTIONS=halt_on_error=1 \
+    "$scratch/scsi-witness-sanitized" --quiet \
+    >"$scratch/scsi-sanitized.tap" 2>&1; then
+    cat "$scratch/scsi-sanitized.tap" >&2
+    exit 1
+fi
+pass sanitized-scsi
 link_san "$clang_command" -Itests -Ithird_party/libretro "$version_define" \
     "$obj/san/ovadrive_libretro.o" tests/libretro_witness.c \
     -o "$scratch/libretro-witness-sanitized"

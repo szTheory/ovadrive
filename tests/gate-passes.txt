@@ -13,6 +13,7 @@ BAT bank 1 selects palette entry 17
 BG0 pixel index 0 is transparent and shows the backdrop
 BGSize main not equal to sub declines
 CAXI is unsupported
+CD-in POST burst replays exactly
 CHCW clear command does not stop
 CHCW dump and restore stop without a change
 CHCW keeps the enable bit
@@ -33,6 +34,7 @@ DIVU by zero with NP set stops
 DIVU retries after RETI
 DMA registers are per instance and reset to zero
 DMA registers read zero after reset
+DMA start selects KING page 1
 ECR ignores writes
 EI is unsupported
 EIPC drops bit 0
@@ -59,12 +61,13 @@ IN.H reads a port at opcode 0x39
 IN.H zero-extends and masks bit 0
 IN.W reads two halfwords, low first
 INDEX 01 00:02:00 applies the 150-sector pregap once
+INQUIRY serves its full 36 bytes
 JAL links r31 and jumps
 JMP clears target bit 0 and keeps registers and flags
 JMP takes its target from the reg1 field
 JMP through r0 goes to address zero
 JMP to an unmapped target stops on the next fetch
-KING 0x0B with nothing enabled is counted
+KING 0x0B status write is not counted
 KING 0x0f, 0x10 and 0x15 keep their read-back values
 KING data neighbours and reads still stop
 KING latch-only registers take data writes
@@ -84,6 +87,7 @@ LD.H of 0x8000
 LD.H sign-extends
 LD.W masks two address bits
 LD.W reads ROM
+MODE SENSE serves the full page set
 MODE1/2352 admits and LBA 0/1/2 read distinct user data
 MODE2/2352 Form 1 reads user data at raw offset 24
 MOV copies and keeps flags
@@ -105,9 +109,19 @@ OUT.H writes a port at opcode 0x3d
 OUT.H writes the low half and masks bit 0
 OUT.W writes two halfwords, low first
 PIR ignores writes
+PREVENT/ALLOW returns 0x05/0x27
 PSW write is masked and sets all four flags
 PSW write sets Z and OV and clears CY and S
 RAM is mapped for fetch before unsupported decode
+READ HEADER honors the MSF bit
+READ HEADER returns mode and LBA
+READ TOC serves its full 20 bytes
+READ past the leadout reports 0x05/0x25
+READ(10) past the leadout reports 0x05/0x25
+READ(10) sc==0 at the leadout reports 0x03/0x16
+READ(10) serves a sector
+READ(6) sc==0 asks for 256 sectors
+READ(6) sector reaches KING memory through 0x0B
 RETI returns from it through FEPC
 RETI with NP clear restores EIPC and EIPSW
 RETI with NP set restores FEPC and FEPSW
@@ -116,6 +130,7 @@ SAR imm5 by 16
 SAR imm5 of a positive value
 SAR register by 1
 SAR register by 31
+SEEK and START/STOP return GOOD
 SETF ignores the top immediate bit
 SHL imm5 by 0 clears carry
 SHL imm5 by 31
@@ -131,6 +146,7 @@ ST.W masks two address bits
 STSR PSW reports the live flags
 SUB borrow
 SUB signed overflow
+TEST UNIT READY returns GOOD with a disc
 TKCW ignores writes
 TRAP is unsupported
 VCE 0x08 keeps 0x0777 and 0x09 keeps 0x7777
@@ -240,6 +256,7 @@ a second cold reset clears the control, palette and offsets
 a second cold reset clears the observation block
 a second cold reset refuses capture and leaves the output untouched
 a second held write ends the transfers at once
+a second machine reset leaves the first unchanged
 a select-0 write keeps all 16 bits and still derives the raster
 a select-1 write masks the palette offset to nine bits
 a single mutated boot-header byte fails the boot magic
@@ -251,6 +268,7 @@ a sprite table transfer lasts 1024 video clocks
 a stopped instruction advances no time
 a symlink .bin is refused
 a timer interrupt enters its handler and RETI returns
+a truncated CDB does not dispatch
 a video memory copy takes 4 video clocks a halfword
 a video register with no storage is counted
 a word port write counts twice
@@ -275,6 +293,7 @@ all 16 branch conditions, taken and not taken
 all 65536 first halfwords step or stop cleanly
 all 768 diagnostic pixels are pinned at three pad states
 an absolute, parent, separator or wildcard .bin token is refused
+an accepted 0x0B start clears a stale interrupt
 an already pending request wakes a halted machine
 an attached device owns a read with nothing to report
 an attached device owns the DMA status read
@@ -303,11 +322,12 @@ an unacknowledged request is taken again after RETI
 an unhandled port read reports its opcode
 an unkept KING register is counted
 an unkept encoder register is counted
+an unknown drive command reports 0x05/0x20
+an unknown opcode reports 0x05/0x20
 an unmapped load stops with its own cause
 an unmasked pad scan interrupt is taken
 an unmasked vertical blank interrupt is taken and a masked one is not
-an unmodeled drive command reports its command byte
-an unmodeled drive command stops
+an unmodeled drive command reports 0x05/0x20
 an untouched drive reads its idle values
 an unwritten CG base is not scanned as a default-0 window
 analysis
@@ -320,9 +340,10 @@ backup control neighbours and reads still stop
 backup memory belongs to one instance
 backup memory round trips at each width
 bit strings are unsupported
+both pending interrupts report only 0x2000
 branch into unmapped bus range stops on second attempt
 bus reset neighbours and reads still stop
-byte DMA reads and a transfer start stop
+byte DMA reads stop and a transfer start is accepted
 byte KING reads with nothing to report stop
 byte accesses to controller and timer ports stop
 byte and halfword stores outside RAM stop
@@ -330,6 +351,7 @@ capacity 0 and one short refuse, the exact capacity succeeds
 clearing the host bg0 mask composes the layer
 cold reset clears and disables the frame block
 cold reset clears and disables the observation block
+commands outside the subset report 0x05/0x20
 composition writes no palette or compositor content
 conditional branch sign-extends nine bits
 conditional branch takes a forward byte offset
@@ -425,6 +447,7 @@ hygiene-threshold-base64
 identical retained halfwords never latch a non-uniform frame
 idle pad status and data read zero
 idle sub-channel control writes are accepted
+invalid READ HEADER, READ TOC and MODE SENSE report 0x05/0x22
 invalid tracks preserve and resume active guest
 kept KING registers are per instance and reset to zero
 kept KING registers read back
@@ -452,6 +475,7 @@ mode-5 pair packing takes Y high/low bytes and shares U/V
 multiply into r30 keeps the low product
 multiply reads r30 before writing it
 neighbouring KING data reads stop
+no disc reports 0x02/0x0B
 no layer bit composes 0x00000000 with a non-zero palette
 odd external backup bytes reach the even byte
 odd fetch address stops before reading
@@ -527,6 +551,7 @@ sanitized-disc
 sanitized-firmware-runner cases=55
 sanitized-libretro
 sanitized-reset
+sanitized-scsi
 sanitized-v810
 sanitized-video-frame
 sanitized-video-probe
@@ -553,6 +578,7 @@ system contract and XRGB8888 refusal
 system registers reset to their stated values
 taking a byte that is not there stops
 the DMA address and size read back masked
+the DMA interrupt clears at 0x0B only
 the KING read step is signed and wraps inside 17 bits
 the KING select latch keeps seven bits
 the RAINBOW transfer enable is accepted and raises nothing
@@ -565,6 +591,7 @@ the bg3 budget of VCE bits 10-13 and a distinct window latch bg3
 the counter reads in ticks rounded up, low 16 bits
 the decoder register ports take writes
 the drive bus is free after reset
+the drive interrupt clears at 0x07 only
 the drive is per instance and reset frees its bus
 the end interrupt follows the rate and only the sound status read acknowledges it
 the external bus reset port takes writes
@@ -607,6 +634,7 @@ transfer mode receives the sense bytes and interrupts at status
 two cold runs compose byte-identical frame state
 two consecutive captures return the same counter and pixels
 two mode-5 compositions are byte-identical
+two-sector READ(6) serves both sectors in order
 undefined encoder registers stop
 unload suppresses later frame and audio callbacks
 unmodeled neighbours and read-only registers stop
