@@ -539,21 +539,26 @@ bool pcfx_disc_read_logical_sector(const struct pcfx_disc_view *view,
     uint8_t raw[PCFX_DISC_SECTOR_SIZE];
     uint64_t file_sector;
     uint64_t offset;
+    uint64_t image_end;
     size_t user_offset = 16U;
 
     if (view == NULL || out == NULL || !view->present || view->fd < 0) {
         return false;
     }
-    if (view->image_size < PCFX_DISC_SECTOR_SIZE) {
+    if (view->image_size < PCFX_DISC_SECTOR_SIZE ||
+        view->image_offset > UINT64_MAX - view->image_size) {
         return false;
     }
+    /* The image may sit at a non-zero offset (the OVABOOT1 container puts it
+     * after the header and the loader ROM), so the end bound includes it. */
+    image_end = view->image_offset + view->image_size;
     file_sector = (uint64_t)view->index01_file_sector + (uint64_t)lba;
     if (file_sector >
         (view->image_size - PCFX_DISC_SECTOR_SIZE) / PCFX_DISC_SECTOR_SIZE) {
         return false;
     }
     offset = view->image_offset + file_sector * PCFX_DISC_SECTOR_SIZE;
-    if (offset > view->image_size - PCFX_DISC_SECTOR_SIZE) {
+    if (offset > image_end - PCFX_DISC_SECTOR_SIZE) {
         return false;
     }
     if (!pread_exact(view->fd, raw, sizeof(raw), offset)) {
