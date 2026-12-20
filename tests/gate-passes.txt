@@ -469,6 +469,7 @@ invalid tracks preserve and resume active guest
 kept KING registers are per instance and reset to zero
 kept KING registers read back
 kept KING registers read zero after reset
+layer probe names the visible BG0 layer and samples four frames
 leaving transfer mode ends the receive
 level 15 leaves I at 15
 loads above RAM read all ones
@@ -770,7 +771,7 @@ video status at clock 358995 mode 2
 video status at clock 717990 mode 2
 video status neighbours still stop
 video-capture cases=58
-video-probe cases=26
+video-probe cases=32
 with display bits set a copy waits for a sprite table transfer
 with its enable clear a copy raises nothing
 with its enable clear a transfer raises nothing
