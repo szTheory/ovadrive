@@ -178,3 +178,66 @@ generator must compute a valid EDC.
   add per-instance descriptors and re-run the ASan/UBSan matrix.
 - No firmware bytes, firmware paths, media images or captures appear in this
   document or in any admission output.
+
+## Drive, FIFO and KING DMA
+
+**Status:** implemented by Phase 19 plan 19-02.
+
+The machine's CD drive serves the MEDIA-03 subset with the pinned reference's
+exact CDB lengths, response lengths and sense. The drive is a closed tray with
+a borrowed `struct pcfx_disc_view`; the host opens the image, and the machine
+never calls `fopen`.
+
+### SCSI subset
+
+| Opcode | Command | Response |
+|--------|---------|----------|
+| `0x00` | TEST UNIT READY | GOOD with a disc; `0x02`/`0x0B` without. |
+| `0x03` | REQUEST SENSE | 18 bytes: `[0]=0x70`, `[2]=key`, `[7]=0x0A`, `[12]=ASC`, `[13]=ASCQ`, `[14]=FRU`. Clears the pending sense. |
+| `0x12` | INQUIRY | `min(alloc, 0x24)` bytes; peripheral `0x05`, removable `0x80`, ANSI `0x02`, additional length `0x1F`, vendor `NEC`, product `CD-ROM DRIVE:FX`, revision `1.0`. |
+| `0x44` | READ HEADER | 8 bytes: `[0]=mode`, `[4..7]=LBA` (or BCD MSF when `cdb[1] & 2`). An LBA at or past the leadout is `0x05`/`0x22`. |
+| `0x08` | READ(6) | One sector per unit; `sc==0` means 256. |
+| `0x28` | READ(10) | `sc==0` means 0; `sc==0` at the leadout is `0x03`/`0x16`. |
+| `0x43` | READ TOC | `4 + 8*(tracks+1)` bytes, capped by `alloc`; `[0..1]=length-2`, `[2]=first`, `[3]=last`; MSF bit `cdb[1] & 2`. Invalid parameters are `0x05`/`0x22`. |
+| `0x0B` | SEEK(6) | GOOD; at or past the leadout is `0x05`/`0x25`. |
+| `0x2B` | SEEK(10) | GOOD; same refusal. |
+| `0x1B` | START/STOP UNIT | GOOD (a no-op). |
+| `0x1E` | PREVENT/ALLOW | `0x05`/`0x27`. |
+| `0x1A` | MODE SENSE(6) | Header, block descriptor and pages `0x00`, `0x3F`, `0x28`, `0x29`, `0x2A`, `0x2B`, `0x0E`. An unsupported page or PC is `0x05`/`0x22`. |
+
+Any other opcode is `0x05`/`0x20`. The CDB length is the reference's
+`RequiredCDBLen` group length, so the drive collects exactly the bytes it will
+dispatch; a short block never dispatches.
+
+READ counts are capped by the disc's sector count, and a read past the leadout
+reports `0x05`/`0x25` and serves no bytes. The FIFO is one 2048-byte sector and
+is never allocated per command.
+
+### KING DMA and interrupts
+
+- Registers `0x09` (address, `0x3FFFF`), `0x0A` (size, `0x3FFFE`) and `0x0B`
+  (start and interrupt acknowledge).
+- A low-half `0x0B` write with the start bit drains at most the current FIFO
+  sector into `king_memory[king_page_setting & 1][address & 0x3FFFF]` as the
+  reference's little-endian halfword (`latch | (byte << 8)`). The address moves
+  one halfword and wraps its low 17 bits; the size drops by two and raises the
+  DMA interrupt at zero.
+- **Deviation, recorded:** the phase binds the DMA start to a `0x0B` low-half
+  write with the start bit, per MEDIA-03. The verified reference starts a send
+  on a `0x05` low-half write and a receive on a `0x07` write under mode bit 1;
+  it uses `0x0B` for the status bits and the interrupt acknowledge. The
+  authored loader and the witnesses use the `0x0B` start.
+- The supported transfer is one READ plus one `0x0B` start per sector. A start
+  drains only the current FIFO sector; it never spans sectors.
+- An accepted start clears the interrupt before the drain, so a stale interrupt
+  never survives a new start.
+- Per-source acknowledgement: the drive interrupt clears at the `0x07` read and
+  the DMA interrupt at the `0x0B` read. The `0x600` KING status read is a
+  status read and clears neither.
+
+`0x600` status bits: `0x0400` ADPCM, `0x0800` raster line, `0x1000`
+sub-channel, `0x2000` DMA interrupt (when DMA status bit 1 is armed), `0x4000`
+drive interrupt. The DMA and drive bits use the reference's `else if`, so when
+both are pending the read reports only `0x2000`. The drive and DMA state are
+per machine instance and reset to zero.
+
