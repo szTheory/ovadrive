@@ -7,22 +7,23 @@ filled from Deck QA's observation. A field that has not been observed stays
 ## Record
 
 ```text
-Status: pending
-Date: pending
-Deck model / SteamOS: pending
+Status: recorded
+Date: 2026-12-19
+Deck model / SteamOS: SteamOS 3.9.8 (Deck model pending)
 Artifact: ovadrive-preview-linux-x86_64.tar.gz
 Archive SHA-256: fd592790e0aeb9e18ce9f67fc04b82bc714af7aa6ee81fc917d1ef506c84c6a9 (verified by Deck QA against the exact v0.4 rehearsal archive)
 Core list: pending
-Launch line: pending
-Observed: pending (Deck reserved for GameCubicle; Deck QA will collect launch and outcome when the Deck is free.)
+Launch line: RetroArch Flatpak 1.22.2, extracted ovadrive_libretro.so loaded via -L (exact command line pending)
+Observed: bounded 180-frame offscreen run loaded the authored diagnostic.ovd, reported 32x24 at 60 Hz and unloaded cleanly. Visible output, audio and physical controls remain pending.
 ```
 
 ## Fields
 
 `Status` is `pending` until the Deck QA run is collected, then `recorded`.
-`Date` is the date the smoke ran, not the date the archive was retrieved; it
-stays `pending` because the run date has not been observed. `Deck model /
-SteamOS` is the physical Deck model and SteamOS version the device reports.
+`Date` is the date the smoke ran, not the date the archive was retrieved.
+`Deck model / SteamOS` is the physical Deck model and SteamOS version the
+device reports; the SteamOS version is recorded and the physical model is
+still pending.
 `Artifact` is the package under test, `ovadrive-preview-linux-x86_64.tar.gz`.
 `Archive SHA-256` is the digest Deck QA verified against the exact v0.4
 rehearsal archive; the expected v0.4 value is

@@ -131,5 +131,6 @@ rehearsal run and its close state are recorded in
 [docs/release-rehearsal.md](release-rehearsal.md); read the run's job durations
 with the `gh api .../jobs` recipe above rather than duplicating it here. The
 one real Deck smoke of that preview artifact is recorded in
-[docs/deck-smoke.md](deck-smoke.md); the receipt is `pending` until Deck QA
-collects the launch and outcome.
+[docs/deck-smoke.md](deck-smoke.md); the receipt is `recorded` from Deck QA's
+bounded offscreen run, with core-list visibility, visible output, audio and
+physical controls still pending.
