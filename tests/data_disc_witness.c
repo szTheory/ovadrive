@@ -70,6 +70,19 @@ static bool copy_frame(const struct pcfx_diag_snapshot *snapshot,
     return true;
 }
 
+/* The diagnostic's PCM span is borrowed; copy it out before the next advance
+ * invalidates it. */
+static bool copy_pcm(const struct pcfx_diag_snapshot *snapshot, int16_t *pcm)
+{
+    if (snapshot->pcm_stereo == NULL ||
+        snapshot->pcm_frames != PCFX_DIAG_PCM_FRAMES) {
+        return false;
+    }
+    memcpy(pcm, snapshot->pcm_stereo,
+           PCFX_DIAG_PCM_FRAMES * 2U * sizeof(pcm[0]));
+    return true;
+}
+
 /* Every pixel must match: a first-pixel or first-row check is not a pin. */
 static bool frame_matches(const uint32_t *frame, uint32_t expected)
 {
@@ -453,6 +466,135 @@ static void test_authored_data_and_av(void)
     pcfx_diagnostic_destroy(diagnostic);
 }
 
+/* A mapped low-byte mask changes the frame only while held; two no-input runs
+ * are byte-identical; a high mapped bit reaches the guest without changing the
+ * frame. */
+static void test_mapped_pad_states(void)
+{
+    uint8_t track[AUTHORED_TRACK_SIZE];
+    struct pcfx_diagnostic *diagnostic =
+        pcfx_diagnostic_create(PCFX_DIAG_GUEST_READ6);
+    struct pcfx_diag_snapshot released;
+    struct pcfx_diag_snapshot pressed;
+    struct pcfx_diag_snapshot released_again;
+    struct pcfx_diag_snapshot cold;
+    struct pcfx_diag_snapshot high;
+    uint32_t released_frame[FRAME_PIXELS];
+    uint32_t pressed_frame[FRAME_PIXELS];
+    uint32_t released_again_frame[FRAME_PIXELS];
+    uint32_t cold_frame[FRAME_PIXELS];
+    uint32_t mutated_frame[FRAME_PIXELS];
+    int16_t released_pcm[PCFX_DIAG_PCM_FRAMES * 2U];
+    int16_t pressed_pcm[PCFX_DIAG_PCM_FRAMES * 2U];
+    int16_t released_again_pcm[PCFX_DIAG_PCM_FRAMES * 2U];
+    int16_t cold_pcm[PCFX_DIAG_PCM_FRAMES * 2U];
+    bool frames_copied = false;
+    bool frame_pin = false;
+    bool mutation_control = false;
+    bool no_input_identical = false;
+    char detail[320];
+    bool passed = diagnostic != NULL;
+
+    if (passed) {
+        authored_track_build(track);
+        passed = pcfx_diagnostic_load_track(diagnostic, track, sizeof(track));
+    }
+    if (passed) {
+        passed = pcfx_diagnostic_reset(diagnostic) &&
+                 run_to_completion(diagnostic);
+    }
+    if (passed) {
+        passed = run_scan(diagnostic, 0U, &released) &&
+                 copy_frame(&released, released_frame) &&
+                 copy_pcm(&released, released_pcm);
+    }
+    if (passed) {
+        passed = run_scan(diagnostic, UINT32_C(0x0010), &pressed) &&
+                 copy_frame(&pressed, pressed_frame) &&
+                 copy_pcm(&pressed, pressed_pcm);
+    }
+    if (passed) {
+        passed = run_scan(diagnostic, 0U, &released_again) &&
+                 copy_frame(&released_again, released_again_frame) &&
+                 copy_pcm(&released_again, released_again_pcm);
+    }
+    frames_copied = passed;
+    if (passed) {
+        passed = released.pad_scans == 1U && pressed.pad_scans == 2U &&
+                 released_again.pad_scans == 3U &&
+                 released.pad_low[0] == 0U &&
+                 pressed.pad_low[1] == UINT16_C(0x0010) &&
+                 released_again.pad_low[2] == 0U &&
+                 released.pad_high[0] == UINT16_C(0xf000) &&
+                 pressed.pad_high[1] == UINT16_C(0xf000) &&
+                 released_again.pad_high[2] == UINT16_C(0xf000) &&
+                 released.palette_entry_zero == UINT16_C(0x0088) &&
+                 pressed.palette_entry_zero == UINT16_C(0x1088) &&
+                 released_again.palette_entry_zero == UINT16_C(0x0088) &&
+                 released_frame[0] == UINT32_C(0xff000000) &&
+                 pressed_frame[0] == UINT32_C(0xff101010) &&
+                 released_again_frame[0] == UINT32_C(0xff000000) &&
+                 released.psg_frequency == UINT16_C(128) &&
+                 pressed.psg_frequency == UINT16_C(144) &&
+                 released_again.psg_frequency == UINT16_C(128) &&
+                 memcmp(released_pcm, pressed_pcm, sizeof(released_pcm)) != 0;
+    }
+    if (frames_copied) {
+        frame_pin = frame_matches(released_frame, UINT32_C(0xff000000)) &&
+                    frame_matches(pressed_frame, UINT32_C(0xff101010)) &&
+                    frame_matches(released_again_frame, UINT32_C(0xff000000));
+    }
+    if (frame_pin) {
+        memcpy(mutated_frame, pressed_frame, sizeof(mutated_frame));
+        mutated_frame[FRAME_PIXELS / 2U] ^= UINT32_C(1);
+        mutation_control = !frame_matches(mutated_frame, UINT32_C(0xff101010));
+    }
+    report_test("the mapped pad changes the diagnostic frame only when held",
+                passed && frame_pin && mutation_control,
+                passed && frame_pin && mutation_control
+                    ? NULL
+                    : snapshot_detail(diagnostic, detail, sizeof(detail)));
+
+    /* A second no-input run from a cold reset must match the first released
+     * frame and PCM byte for byte. */
+    if (passed) {
+        passed = pcfx_diagnostic_reset(diagnostic) &&
+                 run_to_completion(diagnostic) &&
+                 run_scan(diagnostic, 0U, &cold) &&
+                 copy_frame(&cold, cold_frame) && copy_pcm(&cold, cold_pcm);
+    }
+    if (passed) {
+        no_input_identical =
+            memcmp(released_frame, cold_frame, sizeof(released_frame)) == 0 &&
+            memcmp(released_pcm, cold_pcm, sizeof(released_pcm)) == 0;
+    }
+    report_test("two no-input diagnostic runs are byte-identical",
+                no_input_identical,
+                no_input_identical
+                    ? NULL
+                    : snapshot_detail(diagnostic, detail, sizeof(detail)));
+
+    /* I (0x0800) reaches the guest word but its bit is above the diagnostic's
+     * low-byte palette, so the frame stays the neutral backdrop. */
+    if (passed) {
+        passed = pcfx_diagnostic_reset(diagnostic) &&
+                 run_to_completion(diagnostic) &&
+                 run_scan(diagnostic, UINT32_C(0x0800), &high);
+    }
+    if (passed) {
+        passed = high.pad_low[0] == UINT16_C(0x0800) &&
+                 high.pad_high[0] == UINT16_C(0xf000) &&
+                 high.palette_entry_zero == UINT16_C(0x0088) &&
+                 high.xrgb8888[0] == UINT32_C(0xff000000);
+    }
+    report_test("a high mapped bit reaches the guest without changing the frame",
+                passed,
+                passed ? NULL
+                       : snapshot_detail(diagnostic, detail, sizeof(detail)));
+
+    pcfx_diagnostic_destroy(diagnostic);
+}
+
 static void test_rejected_replacement_preserves_run(void)
 {
     uint8_t track[AUTHORED_TRACK_SIZE];
@@ -572,6 +714,7 @@ int main(int argc, char **argv)
         quiet = true;
     }
     test_authored_data_and_av();
+    test_mapped_pad_states();
     test_rejected_replacement_preserves_run();
     test_admitted_mutation_reaches_guest();
     test_bad_command_stops_without_sector();

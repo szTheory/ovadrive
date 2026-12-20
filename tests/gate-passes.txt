@@ -214,6 +214,7 @@ a failed replacement load preserves the active cue session
 a fetch from backup memory stops
 a guest VCE palette write composes an entry-0 backdrop
 a halfword port write keeps only its halfword
+a high mapped bit reaches the guest without changing the frame
 a kept KING register is not counted
 a kept video register is not counted
 a later load releases the previous content and leaves one path active
@@ -313,6 +314,7 @@ an attached device owns a read with nothing to report
 an attached device owns the DMA status read
 an attached device owns the pad data read
 an attached device owns the video status with blank set
+an attached pad returns the reference low and high halves
 an attached port device owns the decoder ports
 an attached port device owns the drive lines
 an attached port device owns the encoder data write
@@ -610,6 +612,7 @@ the backup memory control port takes writes
 the bg3 budget of VCE bits 10-13 and a distinct window latch bg3
 the container view reads LBA 2 program bytes directly
 the core advertises cue|ovb|ovd|ovm with fullpath flags
+the core injects the polled pad word on the cue and ovb routes
 the counter reads in ticks rounded up, low 16 bits
 the decoder register ports take writes
 the drive bus is free after reset
@@ -638,10 +641,13 @@ the kept encoder priority register 0x08 is not counted
 the kept encoder priority register 0x09 is not counted
 the last KING memory index keeps the upper bits
 the lines read at register 4 and by byte
+the mapped pad changes the diagnostic frame only when held
 the next wrap advances the counter to 2 and stays valid
 the odd field follows two interlaced frame starts
 the one mirrored unused halfword loads zero; neighbours, other widths and stores stop
 the one unused port word reads zero; its neighbours and writes stop
+the pad setter ignores a null machine and an out-of-range port
+the pad word is captured at the latch
 the pending register follows the status until the read
 the priority register selects the level
 the raster interrupt is raised on its line each frame and a status read acknowledges it
@@ -659,6 +665,7 @@ two cold boots agree on sectors, KING bytes and frame
 two cold runs compose byte-identical frame state
 two consecutive captures return the same counter and pixels
 two mode-5 compositions are byte-identical
+two no-input diagnostic runs are byte-identical
 two-sector READ(6) serves both sectors in order
 undefined encoder registers stop
 unload suppresses later frame and audio callbacks
