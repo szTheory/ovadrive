@@ -597,7 +597,7 @@ static void test_symlink(const char *root)
     char dir[4096];
     char cue[4096];
     char bin[4096];
-    char real[4096];
+    char real[sizeof(dir) + sizeof("/real.bin")];
     bool passed;
 
     passed = begin_case(root, "symlink", dir);

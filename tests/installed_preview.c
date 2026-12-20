@@ -652,8 +652,8 @@ static bool run_smoke(const char *module_path, const char *metadata_path,
         (void)fail("authored memory-backed content was not admitted");
         goto done;
     }
-    if (host.input_descriptors != 5U) {
-        (void)fail("content load did not name the five input buttons");
+    if (host.input_descriptors != 12U) {
+        (void)fail("content load did not name the twelve input buttons");
         goto done;
     }
     memset(&av_info, 0, sizeof(av_info));
