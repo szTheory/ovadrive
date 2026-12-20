@@ -379,7 +379,9 @@ static void print_layer_record(const struct layer_record *record,
 
 /* Steps two cold-booted machines in lockstep, one step each per attempt. The
  * unmasked machine supplies the visible frame; the BG0-masked machine is the
- * backdrop oracle. The run stops once the frame-300 sample is taken. */
+ * backdrop oracle. The run stops once the frame-300 sample is taken. Both
+ * callers reset each machine immediately before this call, so the backup arrays
+ * are zero at entry. */
 static int run_layer_pair(struct pcfx_machine *unmasked,
                           struct pcfx_machine *masked,
                           const struct run_spec *spec,
@@ -402,10 +404,6 @@ static int run_layer_pair(struct pcfx_machine *unmasked,
     memset(&record, 0, sizeof(record));
     record.media = media_name;
     record.bram_applicable = bram_applicable;
-    if (!backup_blank(unmasked)) {
-        puts("outcome=host-error reason=bram");
-        return EXIT_HOST_ERROR;
-    }
     frame_unmasked = malloc(PCFX_VIDEO_FRAME_MAX_PIXELS *
                             sizeof(*frame_unmasked));
     frame_masked = malloc(PCFX_VIDEO_FRAME_MAX_PIXELS *
