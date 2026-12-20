@@ -19,7 +19,7 @@ if [ -z "${OVADRIVE_QUALIFIED_BIOS:-}" ]; then
     exit 6
 fi
 
-sources='src/pcfx_machine.c src/pcfx_adpcm.c src/pcfx_video.c tools/stock-observer.c'
+sources='src/pcfx_machine.c src/pcfx_adpcm.c src/pcfx_video.c src/pcfx_disc.c tools/stock-observer.c'
 root="$scratch/stock observer root"
 observer="$scratch/stock-observer"
 
