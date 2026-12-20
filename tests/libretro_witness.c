@@ -313,8 +313,9 @@ static bool test_system_contract_and_format_gate(uint8_t *track)
         system_info.library_version == NULL ||
         strcmp(system_info.library_version, OVADRIVE_VERSION) != 0 ||
         system_info.valid_extensions == NULL ||
-        strcmp(system_info.valid_extensions, "ovd|ovm") != 0 ||
-        system_info.need_fullpath || retro_api_version() != RETRO_API_VERSION ||
+        strcmp(system_info.valid_extensions, "cue|ovb|ovd|ovm") != 0 ||
+        !system_info.need_fullpath || !system_info.block_extract ||
+        retro_api_version() != RETRO_API_VERSION ||
         retro_load_game(&game) || host.pixel_format_requests != 1U ||
         host.video_calls != 0U || host.audio_batch_calls != 0U ||
         host.log_calls == 0U || host.last_log_level != RETRO_LOG_WARN ||

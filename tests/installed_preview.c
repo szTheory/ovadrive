@@ -270,9 +270,13 @@ static bool metadata_matches_abi(const char *path,
         {"display_name", "Ovadrive PC-FX Preview", 0U, false},
         {"corename", "Ovadrive", 0U, false},
         {"display_version", OVADRIVE_VERSION, 0U, false},
-        {"supported_extensions", "ovd|ovm", 0U, false},
+        {"supported_extensions", "cue|ovb|ovd|ovm", 0U, false},
         {"supports_no_game", "false", 0U, false},
-        {"firmware_count", "0", 0U, false},
+        {"firmware_count", "1", 0U, false},
+        {"needs_fullpath", "true", 0U, false},
+        {"firmware0_desc", "PC-FX BIOS image (pcfx.rom)", 0U, false},
+        {"firmware0_path", "pcfx.rom", 0U, false},
+        {"firmware0_opt", "false", 0U, false},
         {"license", "Apache-2.0", 0U, false},
         {"systemname", "PC-FX", 0U, false}
     };
@@ -292,7 +296,7 @@ static bool metadata_matches_abi(const char *path,
            strcmp(fields[1].expected, system_info->library_name) == 0 &&
            strcmp(fields[2].expected, system_info->library_version) == 0 &&
            strcmp(fields[3].expected, system_info->valid_extensions) == 0 &&
-           !system_info->need_fullpath && !system_info->block_extract;
+           system_info->need_fullpath && system_info->block_extract;
 }
 
 static bool load_symbol(void *library, const char *name, void *destination,
