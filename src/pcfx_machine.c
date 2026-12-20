@@ -445,6 +445,21 @@ static bool drive_has_disc(const struct pcfx_machine *machine)
     return machine->disc.present && machine->disc.fd >= 0;
 }
 
+/* Drops a READ's in-flight state: the response cursor, the FIFO cursor and the
+ * sector counter. The RST branch and every new command call it, so an
+ * interrupted multi-sector READ cannot append a stale sector to a later
+ * response. The cumulative sectors_served count stays. */
+static void drive_clear_read_state(struct pcfx_drive *drive)
+{
+    drive->read_active = false;
+    drive->remaining_sectors = 0U;
+    drive->next_lba = 0U;
+    drive->response_length = 0U;
+    drive->response_position = 0U;
+    drive->fifo_position = 0U;
+    drive->fifo_length = 0U;
+}
+
 /* Records a pending sense and reports CHECK CONDITION. */
 static void drive_check_condition(struct pcfx_drive *drive,
                                   uint8_t key,
@@ -764,6 +779,9 @@ static bool drive_dispatch(struct pcfx_machine *machine)
 {
     struct pcfx_drive *drive = &machine->drive;
 
+    /* A new command owns the response and FIFO: no READ state survives from an
+     * interrupted one. A READ re-establishes it below. */
+    drive_clear_read_state(drive);
     switch (drive->command[0]) {
     case 0x00U: /* test unit ready */
         if (!drive_has_disc(machine)) {
@@ -1010,6 +1028,7 @@ static bool write_drive_register(struct pcfx_machine *machine,
                 drive->received = 0U;
                 drive->phase = PCFX_DRIVE_BUS_FREE;
                 drive->req = false;
+                drive_clear_read_state(drive);
                 return true;
             }
         } else if ((value & PCFX_DRIVE_ATN) != 0U) {

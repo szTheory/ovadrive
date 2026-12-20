@@ -185,6 +185,7 @@ a borrowed case with one flag flipped is rejected
 a borrowed case with one register changed is rejected
 a bounded 1x1 BAT covers exactly a 16x16 output block
 a bounded mode-5 bitmap covers exactly a 16x16 output block
+a bus reset clears a partial multi-sector READ
 a bus reset write is counted
 a byte store above RAM is counted
 a byte write sets the whole register to the byte

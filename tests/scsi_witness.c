@@ -656,6 +656,47 @@ static void test_read6_two_sectors(void)
     fixture_free(&fixture);
 }
 
+/* A bus reset during a multi-sector READ drops the in-flight state, so a
+ * following REQUEST SENSE returns its 18 bytes and STATUS, with no stale
+ * 2048-byte sector appended. */
+static void test_reset_clears_read(void)
+{
+    struct fixture fixture = {.fd = -1};
+    uint8_t cdb[6];
+    const uint8_t sense[6] = {0x03U, 0U, 0U, 0U, 18U, 0U};
+    uint32_t pc = PROGRAM_PC;
+    bool passed;
+
+    if (!fixture_init(&fixture, 3U)) {
+        fixture_free(&fixture);
+        report_test("a bus reset clears a partial multi-sector READ", false,
+                    "fixture");
+        return;
+    }
+    cdb_read6(cdb, 0U, 2U);
+    if (!emit_prologue(fixture.rom, &pc) ||
+        !emit_send(fixture.rom, &pc, cdb, sizeof(cdb)) ||
+        !emit_read_data(fixture.rom, &pc, 1U, STORE_IMAGE) ||
+        !emit_send(fixture.rom, &pc, sense, sizeof(sense)) ||
+        !emit_read_data(fixture.rom, &pc, 18U, STORE_SENSE) ||
+        !emit_read_status(fixture.rom, &pc, STORE_STATUS) ||
+        !emit_finish(fixture.rom, &pc) || !run_program(fixture.machine)) {
+        fixture_free(&fixture);
+        report_test("a bus reset clears a partial multi-sector READ", false,
+                    "program");
+        return;
+    }
+    passed = !fixture.machine->stopped &&
+             stored_byte(&fixture, STORE_STATUS) == 0U &&
+             fixture.machine->drive.sectors_served == 1U &&
+             !fixture.machine->drive.read_active &&
+             fixture.machine->drive.remaining_sectors == 0U &&
+             fixture.machine->drive.phase == PCFX_DRIVE_STATUS;
+    report_test("a bus reset clears a partial multi-sector READ", passed,
+                "a stale sector reached the sense reply or the phase");
+    fixture_free(&fixture);
+}
+
 static void test_stale_interrupt(void)
 {
     struct fixture fixture = {.fd = -1};
@@ -1329,6 +1370,7 @@ int main(int argc, char **argv)
     test_read6_dma();
     test_read6_page_one();
     test_read6_two_sectors();
+    test_reset_clears_read();
     test_stale_interrupt();
     test_unit_ready();
     test_read_header();
