@@ -24,6 +24,12 @@ esac
 root=$(git rev-parse --show-toplevel)
 cd "$root"
 
+# One fixed synthetic sentinel. It is planted in a scratch directory name, a
+# cue's FILE token and an image's user bytes, and must never appear in the
+# probe output, the package or the notes. It is never a real title, path or
+# hash.
+sentinel=retail-sentinel-planted-6b1d
+
 scratch=$(mktemp -d "${TMPDIR:-/tmp}/ovadrive-retail.XXXXXX")
 trap 'rm -rf "$scratch"' EXIT HUP INT TERM
 
@@ -120,3 +126,60 @@ if grep -q '/' "$scratch/multi.out"; then
     fail 'The refused record carries a path.'
 fi
 printf 'pass retail-admit-multitrack\n'
+
+# The sentinel case: the token is in the scratch directory name, the cue's FILE
+# token and the image's user bytes. The admitted record must carry none of it.
+sentinel_dir=$scratch/${sentinel}-directory
+mkdir "$sentinel_dir"
+write_sector "$sentinel_dir/${sentinel}.bin"
+printf '%s' "$sentinel" |
+    dd of="$sentinel_dir/${sentinel}.bin" bs=1 seek=16 conv=notrunc 2>/dev/null
+printf 'FILE "%s.bin" BINARY\nTRACK 01 MODE1/2352\nINDEX 01 00:00:00\n' \
+    "$sentinel" >"$sentinel_dir/${sentinel}.cue"
+
+sentinel_status=0
+capture "$scratch/sentinel.out" --retail-admit "$sentinel_dir/${sentinel}.cue" ||
+    sentinel_status=$?
+[ "$sentinel_status" -eq 0 ] ||
+    fail 'The sentinel fixture was not admitted, so the record was not proven.'
+grep -qxF 'outcome=admitted' "$scratch/sentinel.out" ||
+    fail 'The sentinel fixture did not reach outcome=admitted.'
+if grep -Fq "$sentinel" "$scratch/sentinel.out"; then
+    fail 'The planted sentinel escaped into the retail record.'
+fi
+printf 'pass retail-sentinel-record\n'
+
+# notes_scan ROOT: fail if the sentinel appears in the package or the notes.
+notes_scan() {
+    notes_root=$1
+    for notes_path in README.md RELEASE-NOTES.md docs packaging; do
+        [ -e "$notes_root/$notes_path" ] || continue
+        if [ -d "$notes_root/$notes_path" ]; then
+            if grep -rFq -e "$sentinel" "$notes_root/$notes_path"; then
+                return 1
+            fi
+        elif grep -Fq -e "$sentinel" "$notes_root/$notes_path"; then
+            return 1
+        fi
+    done
+    return 0
+}
+
+if notes_scan "$root"; then
+    :
+else
+    fail 'The planted sentinel appears in the package or the notes.'
+fi
+printf 'pass retail-sentinel-notes\n'
+
+# Prove the notes scan can fail: a scratch copy of the package and notes with
+# the sentinel appended to its release notes must be rejected.
+planted_tree=$scratch/notes-planted
+mkdir "$planted_tree"
+cp -R README.md RELEASE-NOTES.md docs packaging "$planted_tree"/
+printf '\n%s\n' "$sentinel" >>"$planted_tree/RELEASE-NOTES.md"
+if notes_scan "$planted_tree"; then
+    fail 'The notes scan accepted a planted sentinel.'
+fi
+printf 'pass retail-notes-planted\n'
+
