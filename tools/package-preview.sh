@@ -83,22 +83,13 @@ printf '%s\n' "$version" | grep -Eq '^[0-9]+\.[0-9]+(\.[0-9]+)?$' || {
 }
 version_define="-DOVADRIVE_VERSION=\"$version\""
 
-"$cc_command" -std=c11 -O2 -Wall -Wextra -Wpedantic -Werror \
-    -fPIC -shared -Wl,-z,defs -Isrc -Ithird_party/libretro "$version_define" \
-    src/pcfx_machine.c src/pcfx_adpcm.c src/pcfx_video.c src/pcfx_diagnostic.c src/ovadrive_libretro.c \
-    -o "$stage/ovadrive_libretro.so"
+# One canonical core build and .info generation. The shared script owns the
+# five-source list and the version substitution; the package no longer repeats
+# either. The installed-test compile below is separate and stays here.
+sh tools/build-core.sh "$stage"
 "$cc_command" -std=c11 -Wall -Wextra -Wpedantic -Werror \
     -Isrc -Itests -Ithird_party/libretro "$version_define" \
     tests/installed_preview.c -ldl -o "$work/installed-preview"
-
-# Generate the installed info file from the tracked template. The placeholder
-# must be gone; a surviving placeholder means the substitution failed.
-sed "s/@VERSION@/$version/" packaging/ovadrive_libretro.info.in \
-    > "$stage/ovadrive_libretro.info"
-! grep -Fq '@VERSION@' "$stage/ovadrive_libretro.info" || {
-    printf '%s\n' 'The generated info file kept the version placeholder.' >&2
-    exit 1
-}
 "$work/installed-preview" --write-fixture diagnostic "$stage/diagnostic.ovd"
 "$work/installed-preview" --write-fixture seam "$stage/seam.ovm"
 "$work/installed-preview" --write-fixture seam-control "$stage/seam-control.ovm"
@@ -178,7 +169,7 @@ fi
 
 # Core speed on an authored loop, with the host load around the run.
 "$cc_command" -std=c11 -O2 -Wall -Wextra -Wpedantic -Werror -Isrc \
-    src/pcfx_machine.c src/pcfx_adpcm.c src/pcfx_video.c tools/machine-speed.c \
+    src/pcfx_machine.c src/pcfx_adpcm.c src/pcfx_video.c src/pcfx_disc.c tools/machine-speed.c \
     -o "$work/machine-speed"
 load_before=$(awk '{ print $1 }' /proc/loadavg)
 speed=$("$work/machine-speed" 5000)

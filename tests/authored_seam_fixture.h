@@ -6,7 +6,11 @@
  * 0xffff8000. The program writes one 8x8 mode-5 (16M linear) BG0 bitmap whose
  * row 0 is transparent (Y 0), enables BG0 and VDC background in the VCE picture
  * mode, writes palette entry 0, then loops. Variant 0 is the expected frame;
- * variant 1 is the wrong-palette control and differs only in entry 0. */
+ * variant 1 is the wrong-palette control and differs only in entry 0.
+ *
+ * The same BG0 draw sequence is shared with the OVABOOT1 loader generator
+ * (tools/make-ovaboot1.c), so the authored disc reaches the exact first scene
+ * this fixture proves. */
 
 #include "pcfx_machine.h"
 
@@ -102,13 +106,153 @@ static bool authored_seam_emit_write(uint8_t *rom,
     return true;
 }
 
+/* The BG0 first scene, shared by the authored seam fixture and the OVABOOT1
+ * loader: a mode-5 bitmap at CG base 0x20 (KING 0x8000), the BG0 BAT and sub
+ * bases, the microprogram, palette entry 0, both VCE priority registers, the
+ * VCE picture mode that enables the VDC background and BG0, then a self-loop.
+ * The caller has already written the reset vector and any preceding code.
+ * Advances *at past the emitted instructions. */
+static bool authored_seam_emit_draw(uint8_t *rom,
+                                    uint32_t *at,
+                                    uint16_t palette)
+{
+    unsigned index;
+
+    /* KING write address 0x8000 (CG base 0x20 kilobytes), +1 halfword step. */
+    if (!authored_seam_emit_write(rom, at, UINT32_C(0x0600),
+                                  UINT16_C(0x000d)) ||
+        !authored_seam_emit_write(rom, at, UINT32_C(0x0604),
+                                  UINT16_C(0x8000)) ||
+        !authored_seam_emit_write(rom, at, UINT32_C(0x0606),
+                                  UINT16_C(0x0004))) {
+        return false;
+    }
+    /* The linear bitmap: sixty-four halfwords. Row 0 (the first eight) is Y 0,
+     * so it is transparent and exposes palette entry 0; every later row is
+     * direct Y=U=V=0x80. */
+    if (!authored_seam_emit_write(rom, at, UINT32_C(0x0600),
+                                  UINT16_C(0x000e))) {
+        return false;
+    }
+    for (index = 0U; index < 64U; ++index) {
+        if (!authored_seam_emit_write(rom, at, UINT32_C(0x0604),
+                                      index < 8U ? UINT16_C(0x0000)
+                                                 : UINT16_C(0x8080))) {
+            return false;
+        }
+    }
+    /* BG0 BAT base 0, CG base 0x20, matching sub bases, draw priority 1,
+     * microprogram control on, endless scroll, mode 5 with BAT bit 3 clear, a
+     * 1x1 tile map (size nibbles 3) and no scroll. */
+    if (!authored_seam_emit_write(rom, at, UINT32_C(0x0600),
+                                  UINT16_C(0x0020)) ||
+        !authored_seam_emit_write(rom, at, UINT32_C(0x0604),
+                                  UINT16_C(0x0000)) ||
+        !authored_seam_emit_write(rom, at, UINT32_C(0x0600),
+                                  UINT16_C(0x0021)) ||
+        !authored_seam_emit_write(rom, at, UINT32_C(0x0604),
+                                  UINT16_C(0x0020)) ||
+        !authored_seam_emit_write(rom, at, UINT32_C(0x0600),
+                                  UINT16_C(0x0022)) ||
+        !authored_seam_emit_write(rom, at, UINT32_C(0x0604),
+                                  UINT16_C(0x0000)) ||
+        !authored_seam_emit_write(rom, at, UINT32_C(0x0600),
+                                  UINT16_C(0x0023)) ||
+        !authored_seam_emit_write(rom, at, UINT32_C(0x0604),
+                                  UINT16_C(0x0020)) ||
+        !authored_seam_emit_write(rom, at, UINT32_C(0x0600),
+                                  UINT16_C(0x0012)) ||
+        !authored_seam_emit_write(rom, at, UINT32_C(0x0604),
+                                  UINT16_C(0x0001)) ||
+        !authored_seam_emit_write(rom, at, UINT32_C(0x0600),
+                                  UINT16_C(0x0015)) ||
+        !authored_seam_emit_write(rom, at, UINT32_C(0x0604),
+                                  UINT16_C(0x0001)) ||
+        !authored_seam_emit_write(rom, at, UINT32_C(0x0600),
+                                  UINT16_C(0x0016)) ||
+        !authored_seam_emit_write(rom, at, UINT32_C(0x0604),
+                                  UINT16_C(0x0001)) ||
+        !authored_seam_emit_write(rom, at, UINT32_C(0x0600),
+                                  UINT16_C(0x0010)) ||
+        !authored_seam_emit_write(rom, at, UINT32_C(0x0604),
+                                  UINT16_C(0x0005)) ||
+        !authored_seam_emit_write(rom, at, UINT32_C(0x0600),
+                                  UINT16_C(0x002c)) ||
+        !authored_seam_emit_write(rom, at, UINT32_C(0x0604),
+                                  UINT16_C(0x3333)) ||
+        !authored_seam_emit_write(rom, at, UINT32_C(0x0600),
+                                  UINT16_C(0x0030)) ||
+        !authored_seam_emit_write(rom, at, UINT32_C(0x0604),
+                                  UINT16_C(0x0000)) ||
+        !authored_seam_emit_write(rom, at, UINT32_C(0x0600),
+                                  UINT16_C(0x0031)) ||
+        !authored_seam_emit_write(rom, at, UINT32_C(0x0604),
+                                  UINT16_C(0x0000)) ||
+        !authored_seam_emit_write(rom, at, UINT32_C(0x0600),
+                                  UINT16_C(0x0013)) ||
+        !authored_seam_emit_write(rom, at, UINT32_C(0x0604),
+                                  UINT16_C(0x0000))) {
+        return false;
+    }
+    /* Microprogram: eight canonical CG fetches, then NOPs. */
+    if (!authored_seam_emit_write(rom, at, UINT32_C(0x0600),
+                                  UINT16_C(0x0014))) {
+        return false;
+    }
+    for (index = 0U; index < 8U; ++index) {
+        if (!authored_seam_emit_write(rom, at, UINT32_C(0x0604),
+                                      (uint16_t)index)) {
+            return false;
+        }
+    }
+    for (index = 0U; index < 8U; ++index) {
+        if (!authored_seam_emit_write(rom, at, UINT32_C(0x0604),
+                                      UINT16_C(0x0100))) {
+            return false;
+        }
+    }
+    /* Palette entry 0, palette offset register 0x05 clear, and both VCE
+     * priority registers clear. */
+    if (!authored_seam_emit_write(rom, at, UINT32_C(0x0300),
+                                  UINT16_C(0x0001)) ||
+        !authored_seam_emit_write(rom, at, UINT32_C(0x0304),
+                                  UINT16_C(0x0000)) ||
+        !authored_seam_emit_write(rom, at, UINT32_C(0x0300),
+                                  UINT16_C(0x0002)) ||
+        !authored_seam_emit_write(rom, at, UINT32_C(0x0304), palette) ||
+        !authored_seam_emit_write(rom, at, UINT32_C(0x0300),
+                                  UINT16_C(0x0005)) ||
+        !authored_seam_emit_write(rom, at, UINT32_C(0x0304),
+                                  UINT16_C(0x0000)) ||
+        !authored_seam_emit_write(rom, at, UINT32_C(0x0300),
+                                  UINT16_C(0x0008)) ||
+        !authored_seam_emit_write(rom, at, UINT32_C(0x0304),
+                                  UINT16_C(0x0000)) ||
+        !authored_seam_emit_write(rom, at, UINT32_C(0x0300),
+                                  UINT16_C(0x0009)) ||
+        !authored_seam_emit_write(rom, at, UINT32_C(0x0304),
+                                  UINT16_C(0x0000))) {
+        return false;
+    }
+    /* Picture mode 0x0500 enables the VDC background and BG0, then loop. */
+    if (!authored_seam_emit_write(rom, at, UINT32_C(0x0300),
+                                  UINT16_C(0x0000)) ||
+        !authored_seam_emit_write(rom, at, UINT32_C(0x0304),
+                                  UINT16_C(0x0500)) ||
+        !authored_seam_emit_instruction(rom, *at, UINT16_C(0xa800),
+                                        UINT16_C(0x0000))) {
+        return false;
+    }
+    *at += 4U;
+    return true;
+}
+
 /* variant 0 is the expected frame, variant 1 the wrong-palette control. */
 static bool authored_seam_fixture_build(uint8_t rom[AUTHORED_SEAM_ROM_SIZE],
                                         unsigned variant)
 {
     uint32_t at = AUTHORED_SEAM_PROGRAM_PC;
     uint16_t palette;
-    unsigned index;
 
     if (rom == NULL || variant > 1U) {
         return false;
@@ -122,132 +266,7 @@ static bool authored_seam_fixture_build(uint8_t rom[AUTHORED_SEAM_ROM_SIZE],
                                         UINT16_C(0x8010))) {
         return false;
     }
-    /* KING write address 0x8000 (CG base 0x20 kilobytes), +1 halfword step. */
-    if (!authored_seam_emit_write(rom, &at, UINT32_C(0x0600),
-                                  UINT16_C(0x000d)) ||
-        !authored_seam_emit_write(rom, &at, UINT32_C(0x0604),
-                                  UINT16_C(0x8000)) ||
-        !authored_seam_emit_write(rom, &at, UINT32_C(0x0606),
-                                  UINT16_C(0x0004))) {
-        return false;
-    }
-    /* The linear bitmap: sixty-four halfwords. Row 0 (the first eight) is Y 0,
-     * so it is transparent and exposes palette entry 0; every later row is
-     * direct Y=U=V=0x80. */
-    if (!authored_seam_emit_write(rom, &at, UINT32_C(0x0600),
-                                  UINT16_C(0x000e))) {
-        return false;
-    }
-    for (index = 0U; index < 64U; ++index) {
-        if (!authored_seam_emit_write(rom, &at, UINT32_C(0x0604),
-                                      index < 8U ? UINT16_C(0x0000)
-                                                 : UINT16_C(0x8080))) {
-            return false;
-        }
-    }
-    /* BG0 BAT base 0, CG base 0x20, matching sub bases, draw priority 1,
-     * microprogram control on, endless scroll, mode 5 with BAT bit 3 clear, a
-     * 1x1 tile map (size nibbles 3) and no scroll. */
-    if (!authored_seam_emit_write(rom, &at, UINT32_C(0x0600),
-                                  UINT16_C(0x0020)) ||
-        !authored_seam_emit_write(rom, &at, UINT32_C(0x0604),
-                                  UINT16_C(0x0000)) ||
-        !authored_seam_emit_write(rom, &at, UINT32_C(0x0600),
-                                  UINT16_C(0x0021)) ||
-        !authored_seam_emit_write(rom, &at, UINT32_C(0x0604),
-                                  UINT16_C(0x0020)) ||
-        !authored_seam_emit_write(rom, &at, UINT32_C(0x0600),
-                                  UINT16_C(0x0022)) ||
-        !authored_seam_emit_write(rom, &at, UINT32_C(0x0604),
-                                  UINT16_C(0x0000)) ||
-        !authored_seam_emit_write(rom, &at, UINT32_C(0x0600),
-                                  UINT16_C(0x0023)) ||
-        !authored_seam_emit_write(rom, &at, UINT32_C(0x0604),
-                                  UINT16_C(0x0020)) ||
-        !authored_seam_emit_write(rom, &at, UINT32_C(0x0600),
-                                  UINT16_C(0x0012)) ||
-        !authored_seam_emit_write(rom, &at, UINT32_C(0x0604),
-                                  UINT16_C(0x0001)) ||
-        !authored_seam_emit_write(rom, &at, UINT32_C(0x0600),
-                                  UINT16_C(0x0015)) ||
-        !authored_seam_emit_write(rom, &at, UINT32_C(0x0604),
-                                  UINT16_C(0x0001)) ||
-        !authored_seam_emit_write(rom, &at, UINT32_C(0x0600),
-                                  UINT16_C(0x0016)) ||
-        !authored_seam_emit_write(rom, &at, UINT32_C(0x0604),
-                                  UINT16_C(0x0001)) ||
-        !authored_seam_emit_write(rom, &at, UINT32_C(0x0600),
-                                  UINT16_C(0x0010)) ||
-        !authored_seam_emit_write(rom, &at, UINT32_C(0x0604),
-                                  UINT16_C(0x0005)) ||
-        !authored_seam_emit_write(rom, &at, UINT32_C(0x0600),
-                                  UINT16_C(0x002c)) ||
-        !authored_seam_emit_write(rom, &at, UINT32_C(0x0604),
-                                  UINT16_C(0x3333)) ||
-        !authored_seam_emit_write(rom, &at, UINT32_C(0x0600),
-                                  UINT16_C(0x0030)) ||
-        !authored_seam_emit_write(rom, &at, UINT32_C(0x0604),
-                                  UINT16_C(0x0000)) ||
-        !authored_seam_emit_write(rom, &at, UINT32_C(0x0600),
-                                  UINT16_C(0x0031)) ||
-        !authored_seam_emit_write(rom, &at, UINT32_C(0x0604),
-                                  UINT16_C(0x0000)) ||
-        !authored_seam_emit_write(rom, &at, UINT32_C(0x0600),
-                                  UINT16_C(0x0013)) ||
-        !authored_seam_emit_write(rom, &at, UINT32_C(0x0604),
-                                  UINT16_C(0x0000))) {
-        return false;
-    }
-    /* Microprogram: eight canonical CG fetches, then NOPs. */
-    if (!authored_seam_emit_write(rom, &at, UINT32_C(0x0600),
-                                  UINT16_C(0x0014))) {
-        return false;
-    }
-    for (index = 0U; index < 8U; ++index) {
-        if (!authored_seam_emit_write(rom, &at, UINT32_C(0x0604),
-                                      (uint16_t)index)) {
-            return false;
-        }
-    }
-    for (index = 0U; index < 8U; ++index) {
-        if (!authored_seam_emit_write(rom, &at, UINT32_C(0x0604),
-                                      UINT16_C(0x0100))) {
-            return false;
-        }
-    }
-    /* Palette entry 0, palette offset register 0x05 clear, and both VCE
-     * priority registers clear. */
-    if (!authored_seam_emit_write(rom, &at, UINT32_C(0x0300),
-                                  UINT16_C(0x0001)) ||
-        !authored_seam_emit_write(rom, &at, UINT32_C(0x0304),
-                                  UINT16_C(0x0000)) ||
-        !authored_seam_emit_write(rom, &at, UINT32_C(0x0300),
-                                  UINT16_C(0x0002)) ||
-        !authored_seam_emit_write(rom, &at, UINT32_C(0x0304), palette) ||
-        !authored_seam_emit_write(rom, &at, UINT32_C(0x0300),
-                                  UINT16_C(0x0005)) ||
-        !authored_seam_emit_write(rom, &at, UINT32_C(0x0304),
-                                  UINT16_C(0x0000)) ||
-        !authored_seam_emit_write(rom, &at, UINT32_C(0x0300),
-                                  UINT16_C(0x0008)) ||
-        !authored_seam_emit_write(rom, &at, UINT32_C(0x0304),
-                                  UINT16_C(0x0000)) ||
-        !authored_seam_emit_write(rom, &at, UINT32_C(0x0300),
-                                  UINT16_C(0x0009)) ||
-        !authored_seam_emit_write(rom, &at, UINT32_C(0x0304),
-                                  UINT16_C(0x0000))) {
-        return false;
-    }
-    /* Picture mode 0x0500 enables the VDC background and BG0, then loop. */
-    if (!authored_seam_emit_write(rom, &at, UINT32_C(0x0300),
-                                  UINT16_C(0x0000)) ||
-        !authored_seam_emit_write(rom, &at, UINT32_C(0x0304),
-                                  UINT16_C(0x0500)) ||
-        !authored_seam_emit_instruction(rom, at, UINT16_C(0xa800),
-                                        UINT16_C(0x0000))) {
-        return false;
-    }
-    return true;
+    return authored_seam_emit_draw(rom, &at, palette);
 }
 
 #endif

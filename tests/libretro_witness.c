@@ -15,12 +15,9 @@
 #define EXPECTED_NEUTRAL_PCM INT16_C(-8192)
 #define EXPECTED_HIGH_PCM INT16_C(7680)
 #define EXPECTED_AUDIO_FRAMES 800U
-#define EXPECTED_A_PIXEL UINT32_C(0xff010101)
-#define EXPECTED_B_PIXEL UINT32_C(0xff020202)
-#define EXPECTED_X_PIXEL UINT32_C(0xff040404)
-#define EXPECTED_Y_PIXEL UINT32_C(0xff080808)
-#define EXPECTED_START_PIXEL UINT32_C(0xff101010)
-#define EXPECTED_PRESSED_PIXEL UINT32_C(0xff1f1f1f)
+/* Select is pad bit 4, the low-byte bit that moves the diagnostic palette. */
+#define EXPECTED_SELECT_PIXEL UINT32_C(0xff101010)
+#define EXPECTED_PRESSED_PIXEL UINT32_C(0xffffffff)
 
 struct host_state {
     bool accept_xrgb8888;
@@ -200,12 +197,19 @@ static int16_t RETRO_CALLCONV host_input_state(unsigned port,
                                               unsigned index,
                                               unsigned id)
 {
-    static const unsigned ids[5] = {
+    static const unsigned ids[12] = {
         RETRO_DEVICE_ID_JOYPAD_A,
         RETRO_DEVICE_ID_JOYPAD_B,
         RETRO_DEVICE_ID_JOYPAD_X,
         RETRO_DEVICE_ID_JOYPAD_Y,
-        RETRO_DEVICE_ID_JOYPAD_START
+        RETRO_DEVICE_ID_JOYPAD_L,
+        RETRO_DEVICE_ID_JOYPAD_R,
+        RETRO_DEVICE_ID_JOYPAD_SELECT,
+        RETRO_DEVICE_ID_JOYPAD_START,
+        RETRO_DEVICE_ID_JOYPAD_UP,
+        RETRO_DEVICE_ID_JOYPAD_DOWN,
+        RETRO_DEVICE_ID_JOYPAD_LEFT,
+        RETRO_DEVICE_ID_JOYPAD_RIGHT
     };
     unsigned bit;
 
@@ -213,7 +217,7 @@ static int16_t RETRO_CALLCONV host_input_state(unsigned port,
     if (port != 0U || device != RETRO_DEVICE_JOYPAD || index != 0U) {
         return 0;
     }
-    for (bit = 0U; bit < 5U; ++bit) {
+    for (bit = 0U; bit < 12U; ++bit) {
         if (id == ids[bit]) {
             return (host.delivered_mask & (UINT32_C(1) << bit)) != 0U ? 1 : 0;
         }
@@ -293,6 +297,24 @@ static bool captured_pcm_is_square_stereo(void)
     return found_low && found_high;
 }
 
+/* A zero-frequency guest holds one wave index for the whole render, so every
+ * sample equals the first. */
+static bool captured_pcm_is_constant(void)
+{
+    size_t frame;
+
+    if (host.audio_frames != EXPECTED_AUDIO_FRAMES) {
+        return false;
+    }
+    for (frame = 0U; frame < host.audio_frames; ++frame) {
+        if (host.audio_samples[frame * 2U] != host.first_left ||
+            host.audio_samples[frame * 2U + 1U] != host.first_left) {
+            return false;
+        }
+    }
+    return true;
+}
+
 static bool load_track(const uint8_t *track, size_t size)
 {
     const struct retro_game_info game = {NULL, track, size, NULL};
@@ -313,8 +335,9 @@ static bool test_system_contract_and_format_gate(uint8_t *track)
         system_info.library_version == NULL ||
         strcmp(system_info.library_version, OVADRIVE_VERSION) != 0 ||
         system_info.valid_extensions == NULL ||
-        strcmp(system_info.valid_extensions, "ovd|ovm") != 0 ||
-        system_info.need_fullpath || retro_api_version() != RETRO_API_VERSION ||
+        strcmp(system_info.valid_extensions, "cue|ovb|ovd|ovm") != 0 ||
+        !system_info.need_fullpath || !system_info.block_extract ||
+        retro_api_version() != RETRO_API_VERSION ||
         retro_load_game(&game) || host.pixel_format_requests != 1U ||
         host.video_calls != 0U || host.audio_batch_calls != 0U ||
         host.log_calls == 0U || host.last_log_level != RETRO_LOG_WARN ||
@@ -329,9 +352,9 @@ static bool test_system_contract_and_format_gate(uint8_t *track)
 /* The press must show in the very call that polls it. */
 static bool press_shows_in_the_same_call(void)
 {
-    host.input_mask = UINT32_C(1);
+    host.input_mask = UINT32_C(1) << 6; /* Select, delivered bit 6. */
     retro_run();
-    return host.first_pixel == EXPECTED_A_PIXEL;
+    return host.first_pixel == EXPECTED_SELECT_PIXEL;
 }
 
 static bool test_late_input_is_caught(void)
@@ -351,7 +374,7 @@ static bool test_late_input_is_caught(void)
             passed = passed && !press_shows_in_the_same_call() &&
                      host.first_pixel == EXPECTED_NEUTRAL_PIXEL;
             retro_run();
-            passed = passed && host.first_pixel == EXPECTED_A_PIXEL;
+            passed = passed && host.first_pixel == EXPECTED_SELECT_PIXEL;
         }
     }
     host.input_late = false;
@@ -362,9 +385,21 @@ static bool test_late_input_is_caught(void)
 
 static bool test_load_run_input_reset_and_audio(uint8_t *track)
 {
-    static const uint32_t button_pixels[5] = {
-        EXPECTED_A_PIXEL, EXPECTED_B_PIXEL, EXPECTED_X_PIXEL,
-        EXPECTED_Y_PIXEL, EXPECTED_START_PIXEL
+    /* The pixel each mapped id produces: palette = ((pad_word & 0x00ff) << 8)
+     * | 0x0088, luma = palette >> 8, pixel = 0xff000000 | luma * 0x010101. */
+    static const uint32_t button_pixels[12] = {
+        UINT32_C(0xff000000), /* A  I    0x0800 */
+        UINT32_C(0xff000000), /* B  II   0x0400 */
+        UINT32_C(0xff000000), /* X  III  0x0200 */
+        UINT32_C(0xff404040), /* Y  IV   0x0040 */
+        UINT32_C(0xff808080), /* L  V    0x0080 */
+        UINT32_C(0xff000000), /* R  VI   0x0100 */
+        UINT32_C(0xff101010), /* Select  0x0010 */
+        UINT32_C(0xff202020), /* Start   0x0020 */
+        UINT32_C(0xff010101), /* Up      0x0001 */
+        UINT32_C(0xff020202), /* Down    0x0002 */
+        UINT32_C(0xff040404), /* Left    0x0004 */
+        UINT32_C(0xff080808)  /* Right   0x0008 */
     };
     struct retro_system_av_info av_info;
     uint32_t neutral_pixel;
@@ -404,28 +439,34 @@ static bool test_load_run_input_reset_and_audio(uint8_t *track)
         return false;
     }
 
-    for (button = 0U; button < 5U; ++button) {
+    for (button = 0U; button < 12U; ++button) {
+        bool audio_ok;
+
         host.input_mask = UINT32_C(1) << button;
         retro_run();
+        /* The guest frequency is (0x80 + pad_low) & 0xff. L (0x0080) wraps it
+         * to zero, so its PCM is one constant sample; every other mapped bit
+         * leaves a square wave. */
+        audio_ok = button == 4U ? captured_pcm_is_constant()
+                                : captured_pcm_is_square_stereo();
         if (host.video_calls != button + 2U ||
             host.audio_batch_calls != button + 2U ||
             host.first_pixel != button_pixels[button] ||
             !delivered_frame_is_uniform(button_pixels[button]) ||
             host.audio_frames != EXPECTED_AUDIO_FRAMES ||
-            host.first_left != host.first_right ||
-            !captured_pcm_is_square_stereo()) {
+            host.first_left != host.first_right || !audio_ok) {
             return false;
         }
     }
 
-    host.input_mask = UINT32_C(0x1f);
+    host.input_mask = UINT32_C(0x0fff);
     retro_run();
-    if (host.video_calls != 7U || host.audio_batch_calls != 7U ||
+    if (host.video_calls != 14U || host.audio_batch_calls != 14U ||
         host.first_pixel != EXPECTED_PRESSED_PIXEL ||
         host.audio_frames != EXPECTED_AUDIO_FRAMES ||
         host.first_left != host.first_right ||
-        !captured_pcm_is_square_stereo() || host.input_polls < 7U ||
-        host.input_queries < 35U) {
+        !captured_pcm_is_square_stereo() || host.input_polls < 14U ||
+        host.input_queries < 168U) {
         return false;
     }
 
@@ -569,7 +610,14 @@ static bool test_input_descriptors(void)
                             UINT32_C(1) << RETRO_DEVICE_ID_JOYPAD_B |
                             UINT32_C(1) << RETRO_DEVICE_ID_JOYPAD_X |
                             UINT32_C(1) << RETRO_DEVICE_ID_JOYPAD_Y |
-                            UINT32_C(1) << RETRO_DEVICE_ID_JOYPAD_START;
+                            UINT32_C(1) << RETRO_DEVICE_ID_JOYPAD_L |
+                            UINT32_C(1) << RETRO_DEVICE_ID_JOYPAD_R |
+                            UINT32_C(1) << RETRO_DEVICE_ID_JOYPAD_SELECT |
+                            UINT32_C(1) << RETRO_DEVICE_ID_JOYPAD_START |
+                            UINT32_C(1) << RETRO_DEVICE_ID_JOYPAD_UP |
+                            UINT32_C(1) << RETRO_DEVICE_ID_JOYPAD_DOWN |
+                            UINT32_C(1) << RETRO_DEVICE_ID_JOYPAD_LEFT |
+                            UINT32_C(1) << RETRO_DEVICE_ID_JOYPAD_RIGHT;
     const struct retro_input_descriptor *entry = host.descriptors;
     uint32_t named = 0U;
 

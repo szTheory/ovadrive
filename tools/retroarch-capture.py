@@ -3,7 +3,7 @@
 
 The core comes from the archive tools/package-preview.sh writes. RetroArch
 (tools/build-retroarch.sh) records lossless video and PCM while its test input
-driver holds port-0 A for part of the run. A second run without the press is
+driver holds port-0 Up for part of the run. A second run without the press is
 planted as a failure the judge has to reject.
 
 The approach (SDL dummy drivers, test input driver, FFV1/PCM recording) follows
@@ -32,12 +32,12 @@ SEAM_DIRECT_PIXELS = 215040
 SEAM_PIXELS = SEAM_WIDTH * SEAM_HEIGHT      # 245760
 # Frames the frontend and guest pad scan may take to show an input change.
 INPUT_SLACK = 4
-RETRO_A = 8  # RETRO_DEVICE_ID_JOYPAD_A
+RETRO_UP = 4  # RETRO_DEVICE_ID_JOYPAD_UP
 BLACK, GRAY = bytes((0, 0, 0)), bytes((1, 1, 1))
 # The diagnostic guest's square wave has two levels. Its PSG frequency word is
-# 128, or 129 while A is held: half periods of 256 samples, or about 254.
+# 128, or 129 while Up is held: half periods of 256 samples, or about 254.
 LEVELS = {-8192, 7680}
-NEUTRAL_HALVES, A_HALVES = {256}, {254, 255}
+NEUTRAL_HALVES, PRESS_HALVES = {256}, {254, 255}
 
 
 class Rejected(Exception):
@@ -67,8 +67,8 @@ def record(retroarch, install, case, content, press):
               "param_str": "(0001:0002) Ovadrive Test Pad"}]
     if press:
         # Actions 16 and 32 press and release the buttons in the bit mask.
-        steps += [{"frame": PRESS_FRAME, "action": 16, "param_num": 1 << RETRO_A},
-                  {"frame": RELEASE_FRAME, "action": 32, "param_num": 1 << RETRO_A}]
+        steps += [{"frame": PRESS_FRAME, "action": 16, "param_num": 1 << RETRO_UP},
+                  {"frame": RELEASE_FRAME, "action": 32, "param_num": 1 << RETRO_UP}]
     (case / "joypad.json").write_text(json.dumps(steps))
     (case / "record.cfg").write_text(
         'vcodec = "ffv1"\nacodec = "pcm_s16le"\nformat = "matroska"\n'
@@ -77,7 +77,7 @@ def record(retroarch, install, case, content, press):
         "video_driver": "sdl2", "audio_driver": "sdl2", "menu_driver": "rgui",
         "input_driver": "test", "input_joypad_driver": "test",
         "test_input_file_joypad": case / "joypad.json",
-        "input_player1_joypad_index": 0, "input_player1_a_btn": RETRO_A,
+        "input_player1_joypad_index": 0, "input_player1_up_btn": RETRO_UP,
         "input_autodetect_enable": "false",
         "libretro_info_path": install, "video_gpu_record": "false",
         "config_save_on_exit": "false", "content_history_enable": "false",
@@ -141,7 +141,7 @@ def runs(values):
 
 
 def judge(frames, pcm):
-    """Accept only the authored diagnostic with one press and release of A."""
+    """Accept only the authored diagnostic with one press and release of Up."""
     need(len(frames) == RUN_FRAMES, f"expected {RUN_FRAMES} frames, got {len(frames)}")
     colors = []
     for index, frame in enumerate(frames):
@@ -150,7 +150,7 @@ def judge(frames, pcm):
     changes = runs(colors)
     shown = [run[0] for run in changes]
     need(shown == [BLACK, GRAY, BLACK],
-         f"no press-A change: expected black, gray, black, got "
+         f"no press-Up change: expected black, gray, black, got "
          f"{[color.hex() for color in shown]}")
     pressed, released = changes[1][1], changes[2][1]
     for name, at, scheduled in (("press", pressed, PRESS_FRAME),
@@ -167,7 +167,7 @@ def judge(frames, pcm):
     halves = runs(left)[1:-1]
     for name, first, last, expected in (
             ("before the press", 0, pressed - 1, NEUTRAL_HALVES),
-            ("while A is held", pressed + 1, released - 1, A_HALVES),
+            ("while Up is held", pressed + 1, released - 1, PRESS_HALVES),
             ("after the release", released + 1, RUN_FRAMES, NEUTRAL_HALVES)):
         lengths = {length for _, start, length in halves
                    if start >= first * SAMPLES_PER_FRAME
@@ -236,16 +236,16 @@ def main():
         pressed, released = judge(frames, pcm)
         print(f"capture accepted: {len(frames)} frames, {len(pcm) // 2} stereo "
               f"samples at {SAMPLE_RATE} Hz; black, gray from frame {pressed}, "
-              f"black from frame {released}; the pitch follows A")
+              f"black from frame {released}; the pitch follows Up")
 
         # The same pipeline without the press, its unchanged pitch under the
         # good video, and the good video with no sound.
         plain_frames, plain_pcm = decode(
             record(retroarch, install, out / "no-press", "diagnostic.ovd", False),
             WIDTH, HEIGHT)
-        must_reject("run without the A press", "no press-A change", judge,
+        must_reject("run without the Up press", "no press-Up change", judge,
                     plain_frames, plain_pcm)
-        must_reject("audio without the A press", "audio pitch while A is held",
+        must_reject("audio without the Up press", "audio pitch while Up is held",
                     judge, frames, plain_pcm)
         must_reject("silent audio", "audio levels", judge, frames,
                     array.array("h", bytes(len(pcm) * pcm.itemsize)))

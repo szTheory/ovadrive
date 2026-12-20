@@ -24,12 +24,13 @@ now_us() {
         esac
     fi
 }
-stage_begin() { stage_name=$1; stage_start=$(now_us); }
+stage_begin() { stage_name=$1; stage_start=$(now_us); stage_active=1; }
 stage_end() {
     stage_stop=$(now_us)
     [ "$stage_stop" -ge "$stage_start" ] || stage_stop=$stage_start
     printf 'stage=%s elapsed-ms=%s\n' "$stage_name" \
         $(( (stage_stop - stage_start) / 1000 ))
+    stage_active=0
 }
 pass() {
     printf 'pass %s\n' "$1"
@@ -45,7 +46,26 @@ cleanup() {
         rm -rf "$scratch"
     fi
 }
-trap cleanup EXIT
+# set -eu exits before stage_end on a failure, so a failed stage would otherwise
+# vanish from the output. Name the active stage and the total from an EXIT trap,
+# then remove the scratch directory on every exit, success included.
+stage_active=0
+on_exit() {
+    status=$?
+    if [ "$status" -ne 0 ] && [ "$stage_active" -eq 1 ]; then
+        stage_stop=$(now_us)
+        [ "$stage_stop" -ge "$stage_start" ] || stage_stop=$stage_start
+        printf 'stage=%s failed elapsed-ms=%s\n' "$stage_name" \
+            $(( (stage_stop - stage_start) / 1000 )) >&2
+        gate_stop=$(now_us)
+        [ "$gate_stop" -ge "$gate_start" ] || gate_stop=$gate_start
+        printf 'stage=total elapsed-ms=%s\n' \
+            $(( (gate_stop - gate_start) / 1000 )) >&2
+    fi
+    cleanup
+    exit "$status"
+}
+trap on_exit EXIT
 trap 'cleanup; exit 129' HUP
 trap 'cleanup; exit 130' INT
 trap 'cleanup; exit 143' TERM
@@ -65,6 +85,38 @@ run_captured() {
         sed 's/^pass //' >>"$pass_names" || :
     return "$captured_status"
 }
+
+# The firmware runner is a maintainer tool built on POSIX timers and signals.
+# The compiler guards and the one version source are resolved before the first
+# stage, so the fast stage can run the same live checks without a build.
+posix_runner=yes
+case $(uname -s) in
+    MINGW* | MSYS* | CYGWIN*)
+        posix_runner=no
+        printf '%s\n' '# firmware-runner=skipped, machine-speed=skipped, publish-release=skipped, stock-observer=skipped (require POSIX)'
+        ;;
+esac
+
+cc_command=${CC:-cc}
+clang_command=${CLANG:-clang}
+if ! command -v "$cc_command" >/dev/null 2>&1; then
+    printf '%s\n' 'The source witnesses require a C11 compiler (cc); install the platform compiler toolchain.' >&2
+    exit 1
+fi
+if ! command -v "$clang_command" >/dev/null 2>&1; then
+    printf '%s\n' 'The source witnesses require Clang for static analysis and sanitizers; install Clang or the Xcode command line tools.' >&2
+    exit 1
+fi
+
+# One tracked version source. Validate the value before it reaches sed or a
+# compiler flag, then build the define as one quoted word. OVADRIVE_VERSION
+# reaches every build site that compiles a source referencing it.
+version=$(sed -n '1p' VERSION)
+printf '%s\n' "$version" | grep -Eq '^[0-9]+\.[0-9]+(\.[0-9]+)?$' || {
+    printf '%s\n' 'VERSION must hold MAJOR.MINOR[.PATCH] for OVADRIVE_VERSION.' >&2
+    exit 1
+}
+version_define="-DOVADRIVE_VERSION=\"$version\""
 
 stage_begin public-tree
 tools/check-public-tree.sh --index
@@ -103,6 +155,27 @@ public_check=$PWD/tools/check-public-tree.sh
         fi
     done
 )
+stage_end
+
+# The cheap live checks run immediately after public-tree, so a syntax, version
+# or notes defect fails in seconds. This stage emits only its timing line and
+# calls no pass, so the recorded pass set is unchanged; the later version and
+# release-notes stages keep their planted controls in place.
+stage_begin fast
+sh tools/check-version.sh "$PWD"
+sh tools/check-release-notes.sh "$PWD"
+for script in $(git ls-files '*.sh') .githooks/pre-commit .githooks/pre-push; do
+    sh -n "$script"
+done
+for source in $(git ls-files '*.c'); do
+    if [ "$posix_runner" = no ]; then
+        case $source in
+            tools/*.c | tests/installed_preview.c) continue ;;
+        esac
+    fi
+    "$cc_command" -std=c11 -fsyntax-only -Wall -Wextra -Wpedantic -Werror \
+        -Isrc -Itests -Ithird_party/libretro "$version_define" "$source"
+done
 stage_end
 
 stage_begin hygiene
@@ -260,35 +333,249 @@ stage_begin hygiene
 )
 stage_end
 
-# The firmware runner is a maintainer tool built on POSIX timers and signals.
-posix_runner=yes
-case $(uname -s) in
-    MINGW* | MSYS* | CYGWIN*)
-        posix_runner=no
-        printf '%s\n' '# firmware-runner=skipped, machine-speed=skipped, publish-release=skipped, stock-observer=skipped (require POSIX)'
-        ;;
-esac
+stage_begin media
+# Media hygiene: every rule must reject its planted case with its own
+# media-rule= token, and the clean case must pass, so a broken rule cannot pass
+# silently. This stage emits only media-control= diagnostics and no pass name,
+# so tests/gate-passes.txt stays byte-identical.
+(
+    # A hook's GIT_DIR or GIT_INDEX_FILE must not leak into the scratch repos.
+    # shellcheck disable=SC2046
+    unset $(git rev-parse --local-env-vars)
+    media_root=$scratch/media
+    mkdir -p "$media_root"
 
-cc_command=${CC:-cc}
-clang_command=${CLANG:-clang}
-if ! command -v "$cc_command" >/dev/null 2>&1; then
-    printf '%s\n' 'The source witnesses require a C11 compiler (cc); install the platform compiler toolchain.' >&2
-    exit 1
-fi
-if ! command -v "$clang_command" >/dev/null 2>&1; then
-    printf '%s\n' 'The source witnesses require Clang for static analysis and sanitizers; install Clang or the Xcode command line tools.' >&2
-    exit 1
-fi
+    media_repo() {
+        git init -q "$media_root/$1"
+        printf '%s' "$media_root/$1"
+    }
+    # media_case NAME WANT TOKEN: run the index check in the prepared repo.
+    media_case() {
+        media_status=0
+        (cd "$media_root/$1" && "$public_check" --index) >"$scratch/media.log" 2>&1 ||
+            media_status=$?
+        if [ "$media_status" -ne "$2" ]; then
+            cat "$scratch/media.log" >&2
+            printf 'The media check returned %s for %s, expected %s.\n' \
+                "$media_status" "$1" "$2" >&2
+            exit 1
+        fi
+        if [ -n "$3" ] && ! grep -Fq "$3" "$scratch/media.log"; then
+            cat "$scratch/media.log" >&2
+            printf 'The media check did not name %s for %s.\n' "$3" "$1" >&2
+            exit 1
+        fi
+        printf 'media-control=%s\n' "$1"
+    }
+    # media_history_case NAME WANT TOKEN: run the added-history check.
+    media_history_case() {
+        media_status=0
+        (cd "$media_root/$1" && "$public_check" --history HEAD) \
+            >"$scratch/media.log" 2>&1 || media_status=$?
+        if [ "$media_status" -ne "$2" ]; then
+            cat "$scratch/media.log" >&2
+            printf 'The media history check returned %s for %s, expected %s.\n' \
+                "$media_status" "$1" "$2" >&2
+            exit 1
+        fi
+        if [ -n "$3" ] && ! grep -Fq "$3" "$scratch/media.log"; then
+            cat "$scratch/media.log" >&2
+            printf 'The media history check did not name %s for %s.\n' \
+                "$3" "$1" >&2
+            exit 1
+        fi
+        printf 'media-control=%s\n' "$1"
+    }
 
-# One tracked version source. Validate the value before it reaches sed or a
-# compiler flag, then build the define as one quoted word. OVADRIVE_VERSION
-# reaches every build site that compiles a source referencing it.
-version=$(sed -n '1p' VERSION)
-printf '%s\n' "$version" | grep -Eq '^[0-9]+\.[0-9]+(\.[0-9]+)?$' || {
-    printf '%s\n' 'VERSION must hold MAJOR.MINOR[.PATCH] for OVADRIVE_VERSION.' >&2
-    exit 1
-}
-version_define="-DOVADRIVE_VERSION=\"$version\""
+    repo=$(media_repo media-suffix)
+    : >"$repo/game.bin"
+    git -C "$repo" add game.bin
+    media_case media-suffix 1 'media-rule=media-suffix'
+
+    repo=$(media_repo pcfx-rom)
+    : >"$repo/pcfx.rom"
+    git -C "$repo" add pcfx.rom
+    media_case pcfx-rom 1 'media-rule=pcfx-rom'
+
+    # An ordinary tracked text file is not media: the rule must accept it.
+    repo=$(media_repo clean-text)
+    printf 'authored text\n' >"$repo/notes.md"
+    git -C "$repo" add notes.md
+    media_case clean-text 0 ''
+
+    # A committed media file fails the added-history scan. The identity is
+    # explicit because CI runs this gate with no configured Git identity.
+    repo=$(media_repo history-media)
+    : >"$repo/game.bin"
+    git -C "$repo" add game.bin
+    git -C "$repo" -c user.name=media-check \
+        -c user.email=media-check@example.invalid commit -qm control
+    media_history_case history-media 1 'media-rule=media-suffix'
+
+    # Boot magic is matched only at offset 0.
+    repo=$(media_repo boot-magic)
+    printf 'OVABOOT1\n' >"$repo/data.txt"
+    git -C "$repo" add data.txt
+    media_case boot-magic 1 'media-rule=boot-magic'
+
+    # CD001 at 0x8001. The filler is outside the base64 alphabet and the .dat
+    # name cannot match media-suffix, so only the cd001 rule can fire, and the
+    # blob loop reports it before the later base64 scan.
+    repo=$(media_repo cd001)
+    {
+        head -c 32769 /dev/zero | tr '\0' '-'
+        printf 'CD001'
+    } >"$repo/blob.dat"
+    git -C "$repo" add blob.dat
+    media_case cd001 1 'media-rule=cd001'
+
+    # A bare base64 run at the 512-character threshold fails; 511 characters,
+    # a pure hex run and a zero-byte file pass. The base64 run carries an
+    # uppercase letter so it is not mistaken for a hex digest list.
+    repo=$(media_repo base64)
+    printf 'A%0511d\n' 0 >"$repo/blob.txt"
+    git -C "$repo" add blob.txt
+    media_case base64 1 'media-rule=base64'
+
+    repo=$(media_repo short-base64)
+    printf '%0511d\n' 0 >"$repo/short.txt"
+    git -C "$repo" add short.txt
+    media_case short-base64 0 ''
+
+    # MIME-wrapped base64 (76-column line breaks) is still a bare base64 blob:
+    # the rule removes CR/LF before applying the 512-character threshold, so a
+    # run split across lines cannot evade it. Each line carries a non-hex
+    # prefix so the folded run is not mistaken for a hex digest list.
+    repo=$(media_repo wrapped-base64)
+    for line in 1 2 3 4 5 6 7 8; do
+        printf 'QUJD%072d\n' 0
+    done >"$repo/blob.txt"
+    git -C "$repo" add blob.txt
+    media_case wrapped-base64 1 'media-rule=base64'
+
+    repo=$(media_repo hex-digest)
+    printf '%064d\n' 0 >"$repo/hex.txt"
+    git -C "$repo" add hex.txt
+    media_case hex-digest 0 ''
+
+    # Eight 64-character hex digests fold to a 512-character run. A digest
+    # list is not base64, so the pure-hex folded run must still pass.
+    repo=$(media_repo hex-list)
+    for line in 1 2 3 4 5 6 7 8; do
+        printf '%064d\n' 0
+    done >"$repo/digests.txt"
+    git -C "$repo" add digests.txt
+    media_case hex-list 0 ''
+
+    repo=$(media_repo empty-file)
+    : >"$repo/empty.dat"
+    git -C "$repo" add empty.dat
+    media_case empty-file 0 ''
+
+    # A 1 MiB text blob fails the large-blob audit; one byte under passes.
+    # The filler is newlines, so it carries no long base64 run.
+    repo=$(media_repo large-blob)
+    yes '' | head -c 1048576 >"$repo/big.txt"
+    git -C "$repo" add big.txt
+    media_case large-blob 1 'media-rule=large-blob'
+
+    repo=$(media_repo under-large-blob)
+    yes '' | head -c 1048575 >"$repo/big.txt"
+    git -C "$repo" add big.txt
+    media_case under-large-blob 0 ''
+
+    # A NUL in the first 8 KiB is a binary blob.
+    repo=$(media_repo binary)
+    printf 'text\000more\n' >"$repo/blob.dat"
+    git -C "$repo" add blob.dat
+    media_case binary 1 'media-rule=binary'
+
+    # A tracked filename containing a space must still have its content
+    # scanned: the whole path reaches git cat-file as one argument rather than
+    # word-split fragments. The clean a and b files make the split bug resolve
+    # silently instead of failing, so this control fails on the old loop.
+    repo=$(media_repo space-name)
+    printf 'clean\n' >"$repo/a"
+    printf 'clean\n' >"$repo/b"
+    { printf 'hello world\n'; printf 'x\000y\n'; } >"$repo/a b"
+    git -C "$repo" add a b 'a b'
+    media_case space-name 1 'media-rule=binary'
+
+    # A tracked UTF-8 filename must reach the content scan unquoted. With the
+    # default core.quotePath, git lists the path as a quoted escape and
+    # git cat-file fails with an opaque error; the binary payload must report
+    # its own media-rule token instead.
+    utf8_name=$(printf 'caf\303\251.dat')
+    repo=$(media_repo utf8-name)
+    printf 'text\000more\n' >"$repo/$utf8_name"
+    git -C "$repo" add "$utf8_name"
+    media_case utf8-name 1 'media-rule=binary'
+
+    # A clean UTF-8 filename must pass rather than block the gate.
+    repo=$(media_repo utf8-clean)
+    printf 'authored text\n' >"$repo/$utf8_name"
+    git -C "$repo" add "$utf8_name"
+    media_case utf8-clean 0 ''
+
+    # An archive name is rejected in index mode.
+    repo=$(media_repo archive-suffix)
+    printf 'authored stand-in\n' >"$repo/bundle.zip"
+    git -C "$repo" add bundle.zip
+    media_case archive-suffix 1 'media-rule=archive-suffix'
+
+    # Archive magic with a non-media member: the .dat name avoids the suffix
+    # rule, and the tar header's NULs must report archive, never binary.
+    repo=$(media_repo archive-magic)
+    mkdir -p "$scratch/media-tar"
+    printf 'authored notes\n' >"$scratch/media-tar/notes.txt"
+    tar -cf "$repo/bundle.dat" -C "$scratch/media-tar" notes.txt
+    git -C "$repo" add bundle.dat
+    media_case archive-magic 1 'media-rule=archive'
+
+    # A tar member named like media is rejected as an archive member.
+    repo=$(media_repo archive-member)
+    mkdir -p "$scratch/media-member"
+    : >"$scratch/media-member/pcfx.rom"
+    tar -cf "$repo/bundle.dat" -C "$scratch/media-member" pcfx.rom
+    git -C "$repo" add bundle.dat
+    media_case archive-member 1 'media-rule=archive-member'
+
+    # The real vendored header passes; a one-byte mutation fails the digest.
+    header_status=0
+    "$public_check" --header-digest third_party/libretro/libretro.h \
+        >"$scratch/media.log" 2>&1 || header_status=$?
+    if [ "$header_status" -ne 0 ]; then
+        cat "$scratch/media.log" >&2
+        printf '%s\n' 'The real vendored header failed the digest check.' >&2
+        exit 1
+    fi
+    printf '%s\n' 'media-control=header-real'
+
+    cp third_party/libretro/libretro.h "$scratch/media-mutated.h"
+    printf 'x' | dd of="$scratch/media-mutated.h" bs=1 seek=0 conv=notrunc 2>/dev/null
+    header_status=0
+    "$public_check" --header-digest "$scratch/media-mutated.h" \
+        >"$scratch/media.log" 2>&1 || header_status=$?
+    if [ "$header_status" -ne 1 ] ||
+        ! grep -Fq 'media-rule=header-digest' "$scratch/media.log"; then
+        cat "$scratch/media.log" >&2
+        printf '%s\n' 'The header digest check accepted a mutated header.' >&2
+        exit 1
+    fi
+    printf '%s\n' 'media-control=header-mutated'
+
+    # A mutation staged in the index while the working tree holds the original
+    # must fail --index: the check hashes the index blob, not the file on disk.
+    repo=$(media_repo header-index)
+    mkdir -p "$repo/third_party/libretro"
+    cp third_party/libretro/libretro.h "$repo/third_party/libretro/libretro.h"
+    printf 'x' | dd of="$repo/third_party/libretro/libretro.h" bs=1 seek=0 \
+        conv=notrunc 2>/dev/null
+    git -C "$repo" add third_party/libretro/libretro.h
+    cp third_party/libretro/libretro.h "$repo/third_party/libretro/libretro.h"
+    media_case header-index 1 'media-rule=header-digest'
+)
+stage_end
 
 stage_begin build
 # One object set per compiler and flag flavour. The three core sources are
@@ -299,7 +586,7 @@ o2_flags="$o0_flags -O2"
 san_flags='-std=c11 -Wall -Wextra -Wpedantic -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -fno-omit-frame-pointer -Isrc'
 obj=$scratch/objects
 mkdir -p "$obj/o0" "$obj/o2" "$obj/san"
-for source in pcfx_machine pcfx_adpcm pcfx_video; do
+for source in pcfx_machine pcfx_adpcm pcfx_video pcfx_disc ovadrive_media ovadrive_sha256; do
     "$cc_command" $o0_flags -c "src/$source.c" -o "$obj/o0/$source.o"
     "$cc_command" $o2_flags -c "src/$source.c" -o "$obj/o2/$source.o"
     "$clang_command" $san_flags -c "src/$source.c" -o "$obj/san/$source.o"
@@ -310,6 +597,16 @@ done
 "$clang_command" $san_flags -c src/pcfx_diagnostic.c -o "$obj/san/pcfx_diagnostic.o"
 "$clang_command" $san_flags -Itests -Ithird_party/libretro "$version_define" \
     -c src/ovadrive_libretro.c -o "$obj/san/ovadrive_libretro.o"
+# The core-media witness admits a synthetic 1 MiB zero fixture, so it links a
+# core object whose expected digest is that fixture's SHA-256. The production
+# object above keeps the published digest.
+core_media_identity='-DOVADRIVE_TEST_FIRMWARE_SHA256="30e14955ebf1352266dc2ff8067e68104607e750abb9d3b36582b8af909fcb58"'
+"$cc_command" $o2_flags -Itests -Ithird_party/libretro "$version_define" \
+    "$core_media_identity" -DOVADRIVE_TEST -c src/ovadrive_libretro.c \
+    -o "$obj/o2/ovadrive_libretro_test.o"
+"$clang_command" $san_flags -Itests -Ithird_party/libretro "$version_define" \
+    "$core_media_identity" -DOVADRIVE_TEST -c src/ovadrive_libretro.c \
+    -o "$obj/san/ovadrive_libretro_test.o"
 # Link helpers expand each object path as its own quoted word, so a scratch
 # path containing a space survives. The flavour is chosen by the helper, never
 # by the compiler's name.
@@ -318,42 +615,72 @@ link_o0() {
     shift
     "$link_compiler" $o0_flags \
         "$obj/o0/pcfx_machine.o" "$obj/o0/pcfx_adpcm.o" \
-        "$obj/o0/pcfx_video.o" "$@"
+        "$obj/o0/pcfx_video.o" "$obj/o0/pcfx_disc.o" \
+        "$obj/o0/ovadrive_media.o" "$obj/o0/ovadrive_sha256.o" "$@"
 }
 link_o2() {
     link_compiler=$1
     shift
     "$link_compiler" $o2_flags \
         "$obj/o2/pcfx_machine.o" "$obj/o2/pcfx_adpcm.o" \
-        "$obj/o2/pcfx_video.o" "$obj/o2/pcfx_diagnostic.o" "$@"
+        "$obj/o2/pcfx_video.o" "$obj/o2/pcfx_disc.o" \
+        "$obj/o2/ovadrive_media.o" "$obj/o2/ovadrive_sha256.o" \
+        "$obj/o2/pcfx_diagnostic.o" "$@"
 }
 link_o2_plain() {
     link_compiler=$1
     shift
     "$link_compiler" $o2_flags \
         "$obj/o2/pcfx_machine.o" "$obj/o2/pcfx_adpcm.o" \
-        "$obj/o2/pcfx_video.o" "$@"
+        "$obj/o2/pcfx_video.o" "$obj/o2/pcfx_disc.o" \
+        "$obj/o2/ovadrive_media.o" "$obj/o2/ovadrive_sha256.o" "$@"
 }
 link_san() {
     link_compiler=$1
     shift
     "$link_compiler" $san_flags \
         "$obj/san/pcfx_machine.o" "$obj/san/pcfx_adpcm.o" \
-        "$obj/san/pcfx_video.o" "$obj/san/pcfx_diagnostic.o" "$@"
+        "$obj/san/pcfx_video.o" "$obj/san/pcfx_disc.o" \
+        "$obj/san/ovadrive_media.o" "$obj/san/ovadrive_sha256.o" \
+        "$obj/san/pcfx_diagnostic.o" "$@"
 }
 link_san_plain() {
     link_compiler=$1
     shift
     "$link_compiler" $san_flags \
         "$obj/san/pcfx_machine.o" "$obj/san/pcfx_adpcm.o" \
-        "$obj/san/pcfx_video.o" "$@"
+        "$obj/san/pcfx_video.o" "$obj/san/pcfx_disc.o" \
+        "$obj/san/ovadrive_media.o" "$obj/san/ovadrive_sha256.o" "$@"
 }
 stage_end
+
+# The shared core build is the one five-source compile. Run it into the scratch
+# tree and assert the platform core, the generated .info, the diagnostic fixture
+# the load line names and the load line itself. It emits no pass name, so the
+# recorded pass set is unchanged.
+if [ "$posix_runner" = yes ]; then
+stage_begin build-core
+core_ext=so
+case $(uname -s) in
+    Darwin) core_ext=dylib ;;
+esac
+core_log=$scratch/build-core.log
+sh tools/build-core.sh "$scratch/core" >"$core_log" 2>&1
+cat "$core_log"
+if [ ! -f "$scratch/core/ovadrive_libretro.$core_ext" ] ||
+    [ ! -f "$scratch/core/ovadrive_libretro.info" ] ||
+    [ ! -f "$scratch/core/diagnostic.ovd" ] ||
+    ! grep -Fq 'retroarch -L "' "$core_log"; then
+    printf '%s\n' 'The build-core stage did not produce the platform core, .info, diagnostic fixture and load line.' >&2
+    exit 1
+fi
+stage_end
+fi
 
 # The shipped core is built with -O2, so each witness runs once that way with
 # its TAP on stdout. The sanitized pass below runs the same witnesses --quiet.
 stage_begin witnesses
-for witness in reset video_probe video_frame v810 data_disc; do
+for witness in reset video_probe video_frame v810 data_disc disc scsi; do
     link_o2 "$cc_command" "tests/${witness}_witness.c" \
         -o "$scratch/$witness-witness"
     run_captured "$scratch/$witness.tap" "$scratch/$witness-witness"
@@ -362,7 +689,26 @@ link_o2 "$cc_command" -Itests -Ithird_party/libretro "$version_define" \
     "$obj/o2/ovadrive_libretro.o" tests/libretro_witness.c \
     -o "$scratch/libretro-witness"
 run_captured "$scratch/libretro.tap" "$scratch/libretro-witness"
+link_o2 "$cc_command" -Itests -Ithird_party/libretro "$version_define" \
+    "$core_media_identity" "$obj/o2/ovadrive_libretro_test.o" \
+    tests/core_media_witness.c -o "$scratch/core-media-witness"
+run_captured "$scratch/core-media.tap" "$scratch/core-media-witness"
 stage_end
+
+# The authored OVABOOT1 disc: generate the container into scratch, then boot
+# it through the drive/FIFO/DMA path to the loader's BG0 first scene. The
+# generator and the witness are POSIX-only, and the image is never committed.
+if [ "$posix_runner" = yes ]; then
+stage_begin boot
+mkdir "$scratch/boot"
+"$cc_command" $o0_flags -Itests tools/make-ovaboot1.c \
+    -o "$scratch/boot/make-ovaboot1"
+"$scratch/boot/make-ovaboot1" "$scratch/boot"
+link_o2_plain "$cc_command" tests/boot_witness.c -o "$scratch/boot-witness"
+run_captured "$scratch/boot.tap" "$scratch/boot-witness" \
+    --container "$scratch/boot/ovaboot1.ovb"
+stage_end
+fi
 
 if [ "$posix_runner" = yes ]; then
 stage_begin firmware
@@ -374,7 +720,7 @@ window_identity='-DOVADRIVE_TEST_FIRMWARE_SHA256="4ba07e288b7e0abb704b0aba43ff9c
 backup_identity='-DOVADRIVE_TEST_FIRMWARE_SHA256="bb96f36dc6f1254ccc901d6d817a0cf8e1074af623b6b84507c29aa1f53f1ea4"'
 raster_identity='-DOVADRIVE_TEST_FIRMWARE_SHA256="3bcc3e05fc104e883cf84aba913e96567fd6c6c50a1beb6cd50eb6ce0781a979"'
 select_identity='-DOVADRIVE_TEST_FIRMWARE_SHA256="f6c5e46d80b5db45193da180a454631bedf47690ecb65837789e167f2723023c"'
-king_identity='-DOVADRIVE_TEST_FIRMWARE_SHA256="1e46d67543983ab2b356e925766b70aec68c682ba0aaab9c7f85d94f26576d61"'
+king_identity='-DOVADRIVE_TEST_FIRMWARE_SHA256="2db2ff76df7179c7b5af59ecc3e43da7848466e255b17a50b348822e720a908e"'
 atn_identity='-DOVADRIVE_TEST_FIRMWARE_SHA256="9b5b29129af2e7fb2e54dacea32c27d14505e18d080c9e92a4d9828c0749f8bb"'
 other_stop_identity='-DOVADRIVE_TEST_FIRMWARE_SHA256="ffc6fb3dd2ebe956e5d847d9618451701cb7d90efefa5f4e9fe3f01d6fd5c480"'
 drive_identity='-DOVADRIVE_TEST_FIRMWARE_SHA256="5d9cbccc34b14e85e4553b41c693f09bd0540b2d65274fc82a62c834a61bdb30"'
@@ -429,6 +775,41 @@ mkdir "$scratch/video-capture-harness"
 run_captured "$scratch/video-capture.log" \
     sh tests/video_capture.sh "$cc_command" "$clang_command" \
     "$scratch/video-capture-harness"
+stage_end
+
+# The retail admission rung, the two-run admission harness and stop rule, the
+# planted sentinel in the record, package and notes, and the real-value privacy
+# scan's planted controls. The witnesses print their own pass names; the
+# sanitized run adds one more below.
+stage_begin retail
+run_captured "$scratch/retail.log" sh tests/retail_witness.sh
+run_captured "$scratch/retail-admit.log" sh tests/retail_admission_witness.sh
+run_captured "$scratch/retail-scan.log" sh tests/retail_private_scan.sh --control
+stage_end
+
+# The real-value privacy scan runs only where a private authority record
+# exists (the maintainer's machine); CI has none. It prints a typed skip when
+# no record is present and emits no pass name either way, so
+# tests/gate-passes.txt stays byte-identical. Where the record exists, a real
+# title, image directory or digest leaking into any tracked file (src/,
+# tests/, tools/ or elsewhere) fails the gate.
+stage_begin retail-private
+retail_private_found=0
+for retail_private_record in .planning/phases/*/*-AUTHORITY.md; do
+    [ -f "$retail_private_record" ] || continue
+    retail_private_found=1
+    sh tests/retail_private_scan.sh "$retail_private_record"
+done
+if [ "$retail_private_found" -eq 0 ]; then
+    printf '%s\n' 'retail-private-scan=skipped no-record'
+fi
+stage_end
+
+# The same admission and sentinel controls under Clang ASan/UBSan.
+stage_begin sanitized-retail
+run_captured "$scratch/retail-sanitized.log" \
+    sh tests/retail_witness.sh --sanitized
+pass sanitized-retail
 stage_end
 
 # The stock observer harness builds and runs the three machine sources behind
@@ -620,15 +1001,17 @@ fi
 pass analyzer-planted-control
 
 analyzed='src/pcfx_machine.c src/pcfx_adpcm.c src/pcfx_video.c src/pcfx_diagnostic.c
+    src/pcfx_disc.c src/ovadrive_media.c src/ovadrive_sha256.c
     src/ovadrive_libretro.c tests/reset_witness.c tests/v810_witness.c
-    tests/data_disc_witness.c tests/libretro_witness.c tests/video_probe_witness.c
-    tests/video_frame_witness.c'
+    tests/data_disc_witness.c tests/disc_witness.c tests/libretro_witness.c
+    tests/video_probe_witness.c tests/video_frame_witness.c
+    tests/scsi_witness.c tests/boot_witness.c tests/core_media_witness.c'
 if [ "$posix_runner" = yes ]; then
-    analyzed="$analyzed tools/firmware-runner.c tools/machine-speed.c tools/video-probe.c tools/video-capture.c tools/stock-observer.c"
+    analyzed="$analyzed tools/firmware-runner.c tools/machine-speed.c tools/video-probe.c tools/video-capture.c tools/stock-observer.c tools/make-ovaboot1.c"
 fi
 for source in $analyzed; do
     case $source in
-        src/ovadrive_libretro.c | tests/libretro_witness.c)
+        src/ovadrive_libretro.c | tests/libretro_witness.c | tests/core_media_witness.c)
             analyze "$source" "$version_define" ||
                 { cat "$scratch/analyzer.log" >&2; exit 1; } ;;
         *)
@@ -690,6 +1073,39 @@ if ! ASAN_OPTIONS=detect_leaks=0:halt_on_error=1 \
     exit 1
 fi
 pass sanitized-data-disc
+link_san "$clang_command" tests/disc_witness.c \
+    -o "$scratch/disc-witness-sanitized"
+if ! ASAN_OPTIONS=detect_leaks=0:halt_on_error=1 \
+    UBSAN_OPTIONS=halt_on_error=1 \
+    "$scratch/disc-witness-sanitized" --quiet \
+    >"$scratch/disc-sanitized.tap" 2>&1; then
+    cat "$scratch/disc-sanitized.tap" >&2
+    exit 1
+fi
+pass sanitized-disc
+link_san "$clang_command" tests/scsi_witness.c \
+    -o "$scratch/scsi-witness-sanitized"
+if ! ASAN_OPTIONS=detect_leaks=0:halt_on_error=1 \
+    UBSAN_OPTIONS=halt_on_error=1 \
+    "$scratch/scsi-witness-sanitized" --quiet \
+    >"$scratch/scsi-sanitized.tap" 2>&1; then
+    cat "$scratch/scsi-sanitized.tap" >&2
+    exit 1
+fi
+pass sanitized-scsi
+if [ "$posix_runner" = yes ]; then
+link_san_plain "$clang_command" tests/boot_witness.c \
+    -o "$scratch/boot-witness-sanitized"
+if ! ASAN_OPTIONS=detect_leaks=0:halt_on_error=1 \
+    UBSAN_OPTIONS=halt_on_error=1 \
+    "$scratch/boot-witness-sanitized" \
+    --container "$scratch/boot/ovaboot1.ovb" --quiet \
+    >"$scratch/boot-sanitized.tap" 2>&1; then
+    cat "$scratch/boot-sanitized.tap" >&2
+    exit 1
+fi
+pass sanitized-boot
+fi
 link_san "$clang_command" -Itests -Ithird_party/libretro "$version_define" \
     "$obj/san/ovadrive_libretro.o" tests/libretro_witness.c \
     -o "$scratch/libretro-witness-sanitized"
@@ -701,6 +1117,17 @@ if ! ASAN_OPTIONS=detect_leaks=0:halt_on_error=1 \
     exit 1
 fi
 pass sanitized-libretro
+link_san "$clang_command" -Itests -Ithird_party/libretro "$version_define" \
+    "$core_media_identity" "$obj/san/ovadrive_libretro_test.o" \
+    tests/core_media_witness.c -o "$scratch/core-media-witness-sanitized"
+if ! ASAN_OPTIONS=detect_leaks=0:halt_on_error=1 \
+    UBSAN_OPTIONS=halt_on_error=1 \
+    "$scratch/core-media-witness-sanitized" --quiet \
+    >"$scratch/core-media-sanitized.tap" 2>&1; then
+    cat "$scratch/core-media-sanitized.tap" >&2
+    exit 1
+fi
+pass sanitized-core-media
 if [ "$posix_runner" = yes ]; then
 link_san_plain "$clang_command" "$fixture_identity" \
     tools/firmware-runner.c -o "$scratch/authored-runner-sanitized"
@@ -841,12 +1268,12 @@ if [ "$version_status" -ne 1 ] ||
 fi
 pass version-installed-literal
 
-# Planted missing placeholder: removing @VERSION@ from the package script must
+# Planted missing placeholder: removing @VERSION@ from the shared build must
 # fail the package-version rule.
 version_package=$scratch/version-package
 version_copy "$version_package"
-sed 's/@VERSION@//' tools/package-preview.sh \
-    >"$version_package/tools/package-preview.sh"
+sed 's/@VERSION@//' tools/build-core.sh \
+    >"$version_package/tools/build-core.sh"
 version_status=0
 sh tools/check-version.sh "$version_package" \
     >"$scratch/version-package.log" 2>&1 || version_status=$?

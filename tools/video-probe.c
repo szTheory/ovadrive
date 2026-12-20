@@ -5,7 +5,10 @@
  * or a hash. */
 #define _POSIX_C_SOURCE 200809L
 
+#include "ovadrive_media.h"
+#include "ovadrive_sha256.h"
 #include "pcfx_machine.h"
+#include "pcfx_video.h"
 
 #include <errno.h>
 #include <fcntl.h>
@@ -29,6 +32,15 @@
 #define MAX_RUN_MS UINT32_C(120000)
 #define WATCHDOG_SECONDS 130U
 
+/* The frame-sampled layer modes take their samples at these completed-frame
+ * counters and stop once the last sample is taken, so the record's attempt
+ * count is host-independent. */
+#define LAYER_SAMPLE_COUNT 4U
+#define LAYER_STOP_FRAME UINT64_C(300)
+/* Distinct pixel values are counted up to this cap; the cap itself means "at
+ * least this many". */
+#define LAYER_DISTINCT_CAP 64U
+
 enum exit_status {
     EXIT_REACHED = 0,
     EXIT_REFUSED = 1,
@@ -43,99 +55,13 @@ struct run_spec {
     uint32_t milliseconds;
 };
 
-static uint32_t rotate_right(uint32_t word, unsigned count)
-{
-    return (word >> count) | (word << (32U - count));
-}
-
-/* SHA-256 compression per FIPS 180-4 sections 4.2.2 and 6.2.2. Copied from
- * tools/firmware-runner.c; the probe must not carry a second hash. */
-static void sha256_block(uint32_t state[8], const uint8_t block[64])
-{
-    static const uint32_t constants[64] = {
-        0x428a2f98U, 0x71374491U, 0xb5c0fbcfU, 0xe9b5dba5U,
-        0x3956c25bU, 0x59f111f1U, 0x923f82a4U, 0xab1c5ed5U,
-        0xd807aa98U, 0x12835b01U, 0x243185beU, 0x550c7dc3U,
-        0x72be5d74U, 0x80deb1feU, 0x9bdc06a7U, 0xc19bf174U,
-        0xe49b69c1U, 0xefbe4786U, 0x0fc19dc6U, 0x240ca1ccU,
-        0x2de92c6fU, 0x4a7484aaU, 0x5cb0a9dcU, 0x76f988daU,
-        0x983e5152U, 0xa831c66dU, 0xb00327c8U, 0xbf597fc7U,
-        0xc6e00bf3U, 0xd5a79147U, 0x06ca6351U, 0x14292967U,
-        0x27b70a85U, 0x2e1b2138U, 0x4d2c6dfcU, 0x53380d13U,
-        0x650a7354U, 0x766a0abbU, 0x81c2c92eU, 0x92722c85U,
-        0xa2bfe8a1U, 0xa81a664bU, 0xc24b8b70U, 0xc76c51a3U,
-        0xd192e819U, 0xd6990624U, 0xf40e3585U, 0x106aa070U,
-        0x19a4c116U, 0x1e376c08U, 0x2748774cU, 0x34b0bcb5U,
-        0x391c0cb3U, 0x4ed8aa4aU, 0x5b9cca4fU, 0x682e6ff3U,
-        0x748f82eeU, 0x78a5636fU, 0x84c87814U, 0x8cc70208U,
-        0x90befffaU, 0xa4506cebU, 0xbef9a3f7U, 0xc67178f2U
-    };
-    uint32_t words[64];
-    uint32_t a = state[0], b = state[1], c = state[2], d = state[3];
-    uint32_t e = state[4], f = state[5], g = state[6], h = state[7];
-
-    for (size_t i = 0; i < 16; ++i) {
-        const uint8_t *bytes = block + i * 4U;
-        words[i] = ((uint32_t)bytes[0] << 24) | ((uint32_t)bytes[1] << 16) |
-                   ((uint32_t)bytes[2] << 8) | (uint32_t)bytes[3];
-    }
-    for (size_t i = 16; i < 64; ++i) {
-        uint32_t x = words[i - 15];
-        uint32_t y = words[i - 2];
-        uint32_t s0 = rotate_right(x, 7) ^ rotate_right(x, 18) ^ (x >> 3);
-        uint32_t s1 = rotate_right(y, 17) ^ rotate_right(y, 19) ^ (y >> 10);
-        words[i] = words[i - 16] + s0 + words[i - 7] + s1;
-    }
-    for (size_t i = 0; i < 64; ++i) {
-        uint32_t sum1 = rotate_right(e, 6) ^ rotate_right(e, 11) ^
-                        rotate_right(e, 25);
-        uint32_t choice = (e & f) ^ (~e & g);
-        uint32_t first = h + sum1 + choice + constants[i] + words[i];
-        uint32_t sum0 = rotate_right(a, 2) ^ rotate_right(a, 13) ^
-                        rotate_right(a, 22);
-        uint32_t majority = (a & b) ^ (a & c) ^ (b & c);
-        h = g;
-        g = f;
-        f = e;
-        e = d + first;
-        d = c;
-        c = b;
-        b = a;
-        a = first + sum0 + majority;
-    }
-
-    state[0] += a;
-    state[1] += b;
-    state[2] += c;
-    state[3] += d;
-    state[4] += e;
-    state[5] += f;
-    state[6] += g;
-    state[7] += h;
-}
-
+/* The one FIPS 180-4 implementation lives in src/ovadrive_sha256.c. */
 static bool firmware_identity_matches(const uint8_t bytes[PCFX_ROM_SIZE])
 {
-    uint32_t state[8] = {
-        0x6a09e667U, 0xbb67ae85U, 0x3c6ef372U, 0xa54ff53aU,
-        0x510e527fU, 0x9b05688cU, 0x1f83d9abU, 0x5be0cd19U
-    };
-    uint8_t padding[64] = {0x80U};
-    uint64_t bit_length = (uint64_t)PCFX_ROM_SIZE * 8U;
     char digest[65];
 
-    _Static_assert(PCFX_ROM_SIZE % 64U == 0, "ROM must fill SHA-256 blocks");
-    for (size_t offset = 0; offset < PCFX_ROM_SIZE; offset += 64U) {
-        sha256_block(state, bytes + offset);
-    }
-    for (unsigned i = 0; i < 8; ++i) {
-        padding[63U - i] = (uint8_t)(bit_length >> (8U * i));
-    }
-    sha256_block(state, padding);
-    for (size_t i = 0; i < 8; ++i) {
-        (void)snprintf(digest + i * 8U, 9U, "%08" PRIx32, state[i]);
-    }
-    return strcmp(digest, FIRMWARE_SHA256) == 0;
+    ovadrive_sha256(bytes, (size_t)PCFX_ROM_SIZE, digest);
+    return ovadrive_sha256_hex_equals(digest, FIRMWARE_SHA256);
 }
 
 /* Read at most one ROM plus one byte. Hash the owned snapshot even when the
@@ -223,6 +149,38 @@ static const char *fault_name(enum pcfx_fault_cause cause)
     return "unknown";
 }
 
+/* One typed, path-free stop line. Every cause past a successful fetch has an
+ * opcode; the KING register and drive command are the only extra guest values
+ * the standing approval lets a stop name. */
+static void print_guest_stop(const struct pcfx_stop *stop, uint32_t attempts)
+{
+    if (stop->cause != PCFX_FAULT_UNALIGNED_FETCH &&
+        stop->cause != PCFX_FAULT_UNMAPPED_FETCH) {
+        printf("outcome=guest-stop fault=%s pc=0x%08" PRIx32
+               " address=0x%08" PRIx32 " opcode=0x%02x",
+               fault_name(stop->cause), stop->pc, stop->address,
+               (unsigned)stop->opcode);
+        if (stop->has_king_register) {
+            printf(" register=0x%02x", (unsigned)stop->king_register);
+        }
+        if (stop->has_drive_refusal) {
+            printf(" drive-command=0x%02x atn=%d",
+                   (unsigned)stop->drive_command,
+                   (int)stop->drive_atn);
+        }
+        printf(" attempts=%" PRIu32 "\n", attempts);
+    } else if (stop->has_address) {
+        printf("outcome=guest-stop fault=%s pc=0x%08" PRIx32
+               " address=0x%08" PRIx32 " attempts=%" PRIu32 "\n",
+               fault_name(stop->cause), stop->pc, stop->address,
+               attempts);
+    } else {
+        printf("outcome=guest-stop fault=%s pc=0x%08" PRIx32
+               " attempts=%" PRIu32 "\n",
+               fault_name(stop->cause), stop->pc, attempts);
+    }
+}
+
 /* The first set layer in the fixed reporting order. */
 static const char *layer_name(uint32_t layers)
 {
@@ -268,6 +226,414 @@ static void print_vce(const struct pcfx_video_observation *observation)
            observation->vce_vdc_spr_enable ? 1U : 0U);
 }
 
+/* ---- Frame-sampled layer modes --------------------------------------- */
+
+struct layer_sample {
+    uint64_t frame;
+    uint32_t nonblack;
+    uint32_t distinct_capped;
+    bool differs_from_masked;
+    bool stable;
+};
+
+struct layer_record {
+    const char *media;
+    bool visible_seen;
+    uint64_t first_visible_frame;
+    bool masked_uniform;
+    const char *vram_layer;
+    struct layer_sample samples[LAYER_SAMPLE_COUNT];
+    uint32_t attempts;
+    bool bram_written;
+    bool bram_applicable;
+};
+
+static bool backup_blank(const struct pcfx_machine *machine)
+{
+    for (uint32_t index = 0U; index < PCFX_BACKUP_SIZE; ++index) {
+        if (machine->backup_internal[index] != 0U ||
+            machine->backup_external[index] != 0U) {
+            return false;
+        }
+    }
+    return true;
+}
+
+static bool frame_uniform(const uint32_t *pixels, size_t count)
+{
+    for (size_t index = 1U; index < count; ++index) {
+        if (pixels[index] != pixels[0]) {
+            return false;
+        }
+    }
+    return true;
+}
+
+static uint32_t frame_nonblack(const uint32_t *pixels, size_t count)
+{
+    uint32_t nonblack = 0U;
+
+    for (size_t index = 0U; index < count; ++index) {
+        if (pixels[index] != 0U) {
+            ++nonblack;
+        }
+    }
+    return nonblack;
+}
+
+/* Counts distinct XRGB8888 words up to the cap. The values are compared, never
+ * printed, so no pixel enters the record. */
+static uint32_t frame_distinct_capped(const uint32_t *pixels, size_t count)
+{
+    uint32_t seen[LAYER_DISTINCT_CAP];
+    uint32_t distinct = 0U;
+
+    for (size_t index = 0U; index < count; ++index) {
+        uint32_t value = pixels[index];
+        uint32_t slot = 0U;
+        while (slot < distinct && seen[slot] != value) {
+            ++slot;
+        }
+        if (slot == distinct) {
+            if (distinct == LAYER_DISTINCT_CAP) {
+                return LAYER_DISTINCT_CAP;
+            }
+            seen[distinct] = value;
+            ++distinct;
+        }
+    }
+    return distinct;
+}
+
+/* The stable predicate over the rolling previous frame. The planted control
+ * forces pixel 0 to differ from the current frame immediately before the
+ * comparison, so every sample must report stable=0 regardless of the fixture;
+ * it exists only in a test build. */
+static bool layer_frames_stable(uint32_t *previous,
+                                const uint32_t *current,
+                                size_t count)
+{
+#ifdef OVADRIVE_TEST_MUTATE_FRAME
+    if (count != 0U) {
+        previous[0] = current[0] ^ UINT32_C(1);
+    }
+#endif
+    return pcfx_video_frame_stable(previous, current, count);
+}
+
+static int layer_sample_index(uint64_t counter)
+{
+    static const uint64_t frames[LAYER_SAMPLE_COUNT] = {
+        UINT64_C(8), UINT64_C(60), UINT64_C(120), UINT64_C(300)
+    };
+
+    for (unsigned index = 0U; index < LAYER_SAMPLE_COUNT; ++index) {
+        if (frames[index] == counter) {
+            return (int)index;
+        }
+    }
+    return -1;
+}
+
+static const char *visible_layer_name(const struct layer_record *record)
+{
+    if (!record->visible_seen) {
+        return "none";
+    }
+    return record->masked_uniform ? "king-bg0" : "mixed";
+}
+
+/* The tracked record: counts, layer names, frame numbers, booleans, attempts
+ * and PCs only. No path, pixel, palette word, digest or hash is printed. */
+static void print_layer_record(const struct layer_record *record,
+                               const struct pcfx_machine *machine)
+{
+    printf("probe=layer\n");
+    printf("media=%s\n", record->media);
+    if (record->visible_seen) {
+        printf("first_visible_frame=%" PRIu64 "\n",
+               record->first_visible_frame);
+    } else {
+        printf("first_visible_frame=none\n");
+    }
+    printf("visible_layer=%s\n", visible_layer_name(record));
+    printf("vram_first_nonuniform_layer=%s\n", record->vram_layer);
+    for (unsigned index = 0U; index < LAYER_SAMPLE_COUNT; ++index) {
+        const struct layer_sample *sample = &record->samples[index];
+        printf("frame=%" PRIu64 " nonblack=%" PRIu32
+               " distinct_capped=%" PRIu32 " differs_from_masked=%u"
+               " stable=%u\n",
+               sample->frame, sample->nonblack, sample->distinct_capped,
+               sample->differs_from_masked ? 1U : 0U,
+               sample->stable ? 1U : 0U);
+    }
+    print_counts(&machine->video_observation);
+    print_layers(&machine->video_observation);
+    printf("bram=%s bram_written=%u bram_outcome=%s\n",
+           record->bram_written ? "written" : "blank",
+           record->bram_written ? 1U : 0U,
+           record->bram_applicable ? "accepted" : "not-applicable");
+    printf("outcome=reached\n");
+    printf("attempts=%" PRIu32 "\n", record->attempts);
+}
+
+/* Steps two cold-booted machines in lockstep, one step each per attempt. The
+ * unmasked machine supplies the visible frame; the BG0-masked machine is the
+ * backdrop oracle. The run stops once the frame-300 sample is taken. Both
+ * callers reset each machine immediately before this call, so the backup arrays
+ * are zero at entry. */
+static int run_layer_pair(struct pcfx_machine *unmasked,
+                          struct pcfx_machine *masked,
+                          const struct run_spec *spec,
+                          const char *media_name,
+                          bool bram_applicable)
+{
+    struct timespec start;
+    struct layer_record record;
+    uint32_t *frame_unmasked = NULL;
+    uint32_t *frame_masked = NULL;
+    uint32_t *previous = NULL;
+    size_t pixel_count = 0U;
+    uint64_t last_counter = 0U;
+    bool have_previous = false;
+    bool reached = false;
+    bool runtime_limit = false;
+    uint32_t attempts = 0U;
+    int status = EXIT_REACHED;
+
+    memset(&record, 0, sizeof(record));
+    record.media = media_name;
+    record.bram_applicable = bram_applicable;
+    frame_unmasked = malloc(PCFX_VIDEO_FRAME_MAX_PIXELS *
+                            sizeof(*frame_unmasked));
+    frame_masked = malloc(PCFX_VIDEO_FRAME_MAX_PIXELS *
+                          sizeof(*frame_masked));
+    previous = malloc(PCFX_VIDEO_FRAME_MAX_PIXELS * sizeof(*previous));
+    if (frame_unmasked == NULL || frame_masked == NULL || previous == NULL) {
+        puts("outcome=host-error reason=allocation");
+        status = EXIT_HOST_ERROR;
+        goto done;
+    }
+    if (clock_gettime(CLOCK_MONOTONIC, &start) != 0) {
+        puts("outcome=host-error reason=clock");
+        status = EXIT_HOST_ERROR;
+        goto done;
+    }
+
+    while (attempts < spec->attempts) {
+        struct timespec now;
+        int64_t elapsed_ns;
+        enum pcfx_step_result step_unmasked;
+        enum pcfx_step_result step_masked;
+        struct pcfx_video_frame_view view_unmasked;
+        struct pcfx_video_frame_view view_masked;
+        int sample;
+
+        if (clock_gettime(CLOCK_MONOTONIC, &now) != 0) {
+            puts("outcome=host-error reason=clock");
+            status = EXIT_HOST_ERROR;
+            goto done;
+        }
+        elapsed_ns =
+            ((int64_t)now.tv_sec - (int64_t)start.tv_sec) * INT64_C(1000000000) +
+            ((int64_t)now.tv_nsec - (int64_t)start.tv_nsec);
+        if (elapsed_ns >= (int64_t)spec->milliseconds * INT64_C(1000000)) {
+            runtime_limit = true;
+            break;
+        }
+        ++attempts;
+        step_unmasked = pcfx_machine_step(unmasked);
+        step_masked = pcfx_machine_step(masked);
+        if (step_unmasked != PCFX_STEP_OK || step_masked != PCFX_STEP_OK) {
+            print_guest_stop(step_unmasked != PCFX_STEP_OK ? &unmasked->stop
+                                                           : &masked->stop,
+                             attempts);
+            status = EXIT_GUEST_STOP;
+            goto done;
+        }
+        /* The attribution compares the two machines' frames, so the frame
+         * counters must advance together. A composition-path change that let
+         * the host-only BG0 mask alter timing would otherwise compare
+         * mismatched frames and could report a wrong visible layer with exit
+         * 0; fail closed instead. */
+        if (masked->video_frame.counter != unmasked->video_frame.counter) {
+            puts("outcome=host-error reason=lockstep");
+            status = EXIT_HOST_ERROR;
+            goto done;
+        }
+        if (unmasked->video_frame.counter == last_counter) {
+            continue;
+        }
+        last_counter = unmasked->video_frame.counter;
+        if (!pcfx_machine_capture_frame(unmasked, frame_unmasked,
+                                        PCFX_VIDEO_FRAME_MAX_PIXELS,
+                                        &view_unmasked) ||
+            !pcfx_machine_capture_frame(masked, frame_masked,
+                                        PCFX_VIDEO_FRAME_MAX_PIXELS,
+                                        &view_masked) ||
+            view_unmasked.pixel_count != view_masked.pixel_count ||
+            view_unmasked.pixel_count == 0U) {
+            puts("outcome=host-error reason=frame");
+            status = EXIT_HOST_ERROR;
+            goto done;
+        }
+        pixel_count = view_unmasked.pixel_count;
+        if (!record.visible_seen &&
+            memcmp(frame_unmasked, frame_masked,
+                   pixel_count * sizeof(frame_unmasked[0])) != 0) {
+            record.visible_seen = true;
+            record.first_visible_frame = last_counter;
+            record.masked_uniform = frame_uniform(frame_masked, pixel_count);
+        }
+        sample = layer_sample_index(last_counter);
+        if (sample >= 0) {
+            struct layer_sample *entry = &record.samples[sample];
+            entry->frame = last_counter;
+            entry->nonblack = frame_nonblack(frame_unmasked, pixel_count);
+            entry->distinct_capped =
+                frame_distinct_capped(frame_unmasked, pixel_count);
+            entry->differs_from_masked =
+                memcmp(frame_unmasked, frame_masked,
+                       pixel_count * sizeof(frame_unmasked[0])) != 0;
+            entry->stable = have_previous &&
+                            layer_frames_stable(previous, frame_unmasked,
+                                                pixel_count);
+        }
+        if (last_counter >= LAYER_STOP_FRAME) {
+            reached = true;
+            break;
+        }
+        memcpy(previous, frame_unmasked, pixel_count * sizeof(previous[0]));
+        have_previous = true;
+    }
+
+    if (!reached) {
+        record.bram_written = !backup_blank(unmasked);
+        printf("bram=%s bram_written=%u bram_outcome=rejected\n",
+               record.bram_written ? "written" : "blank",
+               record.bram_written ? 1U : 0U);
+        printf("outcome=budget-exhausted limit=%s pc=0x%08" PRIx32
+               " attempts=%" PRIu32 "\n",
+               runtime_limit ? "runtime" : "attempts", unmasked->pc, attempts);
+        status = EXIT_BUDGET;
+        goto done;
+    }
+
+    record.attempts = attempts;
+    record.vram_layer = unmasked->video_observation.nonuniform_seen
+                            ? layer_name(
+                                  unmasked->video_observation.nonuniform_layers)
+                            : "none";
+    record.bram_written = !backup_blank(unmasked);
+    print_layer_record(&record, unmasked);
+
+done:
+    free(previous);
+    free(frame_masked);
+    free(frame_unmasked);
+    return status;
+}
+
+static int run_layer_ovb(const char *container, const struct run_spec *spec)
+{
+    struct ovadrive_media media;
+    struct pcfx_machine *unmasked;
+    struct pcfx_machine *masked;
+    enum pcfx_disc_refusal reason = PCFX_DISC_OK;
+    int status;
+
+    memset(&media, 0, sizeof(media));
+    media.view.fd = -1;
+    if (!ovadrive_media_open_ovb(container, &media, &reason)) {
+        printf("outcome=rejected-admission reason=%s\n",
+               pcfx_disc_refusal_token(reason));
+        return EXIT_REFUSED;
+    }
+    unmasked = malloc(sizeof(*unmasked));
+    masked = malloc(sizeof(*masked));
+    if (unmasked == NULL || masked == NULL) {
+        puts("outcome=host-error reason=allocation");
+        free(masked);
+        free(unmasked);
+        ovadrive_media_close(&media);
+        return EXIT_HOST_ERROR;
+    }
+    if (!pcfx_machine_reset(unmasked, media.loader, media.loader_size) ||
+        !pcfx_machine_reset(masked, media.loader, media.loader_size)) {
+        puts("outcome=host-error reason=setup");
+        status = EXIT_HOST_ERROR;
+    } else {
+        unmasked->video_frame.enabled = true;
+        masked->video_frame.enabled = true;
+        if (!pcfx_machine_load_disc(unmasked, &media.view) ||
+            !pcfx_machine_load_disc(masked, &media.view)) {
+            puts("outcome=host-error reason=disc");
+            status = EXIT_HOST_ERROR;
+        } else {
+            masked->video_frame.bg0_masked = true;
+            unmasked->video_observation.enabled = true;
+            status = run_layer_pair(unmasked, masked, spec, "authored-ovb",
+                                    false);
+        }
+    }
+    free(masked);
+    free(unmasked);
+    ovadrive_media_close(&media);
+    return status;
+}
+
+static int run_layer_run(const uint8_t *bytes, const struct run_spec *spec,
+                         const char *disc_path)
+{
+    struct ovadrive_media media;
+    struct pcfx_machine *unmasked;
+    struct pcfx_machine *masked;
+    bool have_disc = disc_path != NULL;
+    enum pcfx_disc_refusal reason = PCFX_DISC_OK;
+    int status;
+
+    memset(&media, 0, sizeof(media));
+    media.view.fd = -1;
+    if (have_disc && !ovadrive_media_open(disc_path, &media, &reason)) {
+        printf("outcome=rejected-admission reason=%s\n",
+               pcfx_disc_refusal_token(reason));
+        return EXIT_REFUSED;
+    }
+    unmasked = malloc(sizeof(*unmasked));
+    masked = malloc(sizeof(*masked));
+    if (unmasked == NULL || masked == NULL) {
+        puts("outcome=host-error reason=allocation");
+        free(masked);
+        free(unmasked);
+        ovadrive_media_close(&media);
+        return EXIT_HOST_ERROR;
+    }
+    if (!pcfx_machine_reset(unmasked, bytes, PCFX_ROM_SIZE) ||
+        !pcfx_machine_reset(masked, bytes, PCFX_ROM_SIZE)) {
+        puts("outcome=host-error reason=setup");
+        status = EXIT_HOST_ERROR;
+    } else {
+        unmasked->video_frame.enabled = true;
+        masked->video_frame.enabled = true;
+        if (!pcfx_machine_load_disc(unmasked,
+                                    have_disc ? &media.view : NULL) ||
+            !pcfx_machine_load_disc(masked,
+                                    have_disc ? &media.view : NULL)) {
+            puts("outcome=host-error reason=disc");
+            status = EXIT_HOST_ERROR;
+        } else {
+            masked->video_frame.bg0_masked = true;
+            unmasked->video_observation.enabled = true;
+            status = run_layer_pair(unmasked, masked, spec,
+                                    have_disc ? "present" : "absent", true);
+        }
+    }
+    free(masked);
+    free(unmasked);
+    ovadrive_media_close(&media);
+    return status;
+}
+
 static int run_probe(struct pcfx_machine *machine, const uint8_t *bytes,
                      const struct run_spec *spec)
 {
@@ -301,33 +667,7 @@ static int run_probe(struct pcfx_machine *machine, const uint8_t *bytes,
         machine->video_observation.attempt = attempts + 1U;
         ++attempts;
         if (pcfx_machine_step(machine) != PCFX_STEP_OK) {
-            const struct pcfx_stop *stop = &machine->stop;
-            /* Every cause past a successful fetch has an opcode. */
-            if (stop->cause != PCFX_FAULT_UNALIGNED_FETCH &&
-                stop->cause != PCFX_FAULT_UNMAPPED_FETCH) {
-                printf("outcome=guest-stop fault=%s pc=0x%08" PRIx32
-                       " address=0x%08" PRIx32 " opcode=0x%02x",
-                       fault_name(stop->cause), stop->pc, stop->address,
-                       (unsigned)stop->opcode);
-                if (stop->has_king_register) {
-                    printf(" register=0x%02x", (unsigned)stop->king_register);
-                }
-                if (stop->has_drive_refusal) {
-                    printf(" drive-command=0x%02x atn=%d",
-                           (unsigned)stop->drive_command,
-                           (int)stop->drive_atn);
-                }
-                printf(" attempts=%" PRIu32 "\n", attempts);
-            } else if (stop->has_address) {
-                printf("outcome=guest-stop fault=%s pc=0x%08" PRIx32
-                       " address=0x%08" PRIx32 " attempts=%" PRIu32 "\n",
-                       fault_name(stop->cause), stop->pc, stop->address,
-                       attempts);
-            } else {
-                printf("outcome=guest-stop fault=%s pc=0x%08" PRIx32
-                       " attempts=%" PRIu32 "\n",
-                       fault_name(stop->cause), stop->pc, attempts);
-            }
+            print_guest_stop(&machine->stop, attempts);
             return EXIT_GUEST_STOP;
         }
         if (observation->enable_seen && !enable_reported) {
@@ -364,6 +704,34 @@ static int run_probe(struct pcfx_machine *machine, const uint8_t *bytes,
     return EXIT_BUDGET;
 }
 
+/* The retail admission rung. It admits a cue through the shipped parser and
+ * prints only a rung, an outcome, a sector count and a typed refusal token; it
+ * never prints the argument, a path, a digest, a byte or a frame. No guest
+ * runs here, so the mode needs no BIOS. */
+static int run_retail_admit(const char *path)
+{
+    struct ovadrive_media media;
+    enum pcfx_disc_refusal reason = PCFX_DISC_OK;
+    int status = EXIT_REACHED;
+
+    memset(&media, 0, sizeof(media));
+    media.view.fd = -1;
+    if (ovadrive_media_open(path, &media, &reason)) {
+        printf("probe=retail\n");
+        printf("rung=loads\n");
+        printf("outcome=admitted\n");
+        printf("sectors=%" PRIu32 "\n", media.view.sector_count);
+    } else {
+        printf("probe=retail\n");
+        printf("rung=none\n");
+        printf("outcome=rejected-admission\n");
+        printf("refusal=%s\n", pcfx_disc_refusal_token(reason));
+        status = EXIT_REFUSED;
+    }
+    ovadrive_media_close(&media);
+    return status;
+}
+
 static void watchdog(int signal_number)
 {
     (void)signal_number;
@@ -378,11 +746,25 @@ int main(int argc, char **argv)
     bool qualify = argc == 3 && strcmp(argv[1], "--qualify") == 0;
     bool run = argc == 5 && strcmp(argv[1], "--run") == 0 &&
                parse_run(argv + 3, &spec);
+    bool layer_ovb = argc == 5 && strcmp(argv[1], "--layer-ovb") == 0 &&
+                     parse_run(argv + 3, &spec);
+    bool retail_admit = argc == 3 && strcmp(argv[1], "--retail-admit") == 0;
+    bool layer_run = false;
+    const char *disc_path = NULL;
     uint8_t *bytes;
     const char *refusal;
     int status = EXIT_REACHED;
 
-    if (!qualify && !run) {
+    if (argc == 5 && strcmp(argv[1], "--layer-run") == 0 &&
+        parse_run(argv + 3, &spec)) {
+        layer_run = true;
+    } else if (argc == 7 && strcmp(argv[1], "--layer-run") == 0 &&
+               parse_run(argv + 3, &spec) && strcmp(argv[5], "--disc") == 0) {
+        layer_run = true;
+        disc_path = argv[6];
+    }
+
+    if (!qualify && !run && !layer_ovb && !layer_run && !retail_admit) {
         puts("outcome=host-error reason=usage");
         return EXIT_HOST_ERROR;
     }
@@ -392,6 +774,16 @@ int main(int argc, char **argv)
         return EXIT_HOST_ERROR;
     }
     (void)alarm(WATCHDOG_SECONDS);
+
+    if (layer_ovb) {
+        status = run_layer_ovb(argv[2], &spec);
+        goto flush;
+    }
+
+    if (retail_admit) {
+        status = run_retail_admit(argv[2]);
+        goto flush;
+    }
 
     bytes = malloc(PCFX_ROM_SIZE);
     if (bytes == NULL) {
@@ -408,6 +800,8 @@ int main(int argc, char **argv)
         status = EXIT_REFUSED;
     } else if (qualify) {
         puts("outcome=qualified size=1048576");
+    } else if (layer_run) {
+        status = run_layer_run(bytes, &spec, disc_path);
     } else {
         struct pcfx_machine *machine = malloc(sizeof(*machine));
         if (machine == NULL) {
@@ -420,6 +814,7 @@ int main(int argc, char **argv)
     }
 
     free(bytes);
+flush:
     if (fflush(stdout) == EOF) {
         return EXIT_HOST_ERROR;
     }

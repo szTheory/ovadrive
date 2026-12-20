@@ -65,6 +65,28 @@ To build the Linux x86-64 preview from a clean checkout, run
 checksum and evidence together after smoke checks pass; `OUTPUT_DIR` must not
 already exist.
 
+## Host core build and fast checks
+
+Build the host core and its generated `.info` with one command:
+
+```sh
+sh tools/build-core.sh build/core
+```
+
+The script owns the one tracked five-source core list, generates the authored
+`diagnostic.ovd` fixture from the tracked builder, and prints the exact
+`retroarch -L "<abs core>" "<abs diagnostic.ovd>"` line to use. `tools/check-fast.sh`
+is the local positive-only fast path: public-tree, version, release-notes,
+`sh -n` and `-fsyntax-only`, with no compile, link or planted controls.
+`tools/check.sh` remains the canonical gate.
+
+The [docs/content-contract.md](content-contract.md) records the Phase 19d
+frontend contract, the migration sites and the firmware digest policy. It is
+the upstream input for the Phase 19d migration, not a description of the
+current core.
+
+The version axes are stated there too: `VERSION` is the package version and is `0.5.0`, so the v0.5 milestone tag and the package version coincide. The `v0.1`-`v0.4` tags remain source milestones whose downloadable packages reported their own versions; for those milestones the tag is not the package version.
+
 The hooks and CI reject reserved private paths in the source index and
 reachable history. Hooks can be bypassed, so configure branch protection on
 `main` to require the `required` check.
@@ -77,8 +99,9 @@ game or firmware figure, and no gate fails on its value.
 
 Pull requests and releases also run the packaged core in a headless RetroArch,
 built from a pinned commit by `tools/build-retroarch.sh`, and judge the
-recording with `tools/retroarch-capture.py`: a press and release of A must show
-in the video and in the pitch of the square wave. It uses dummy display and
+recording with `tools/retroarch-capture.py`: a press and release of Up — the
+low-byte button the diagnostic renders — must show in the video and in the
+pitch of the square wave. It uses dummy display and
 audio drivers, so it is not evidence of anything seen or heard on a real host.
 RetroArch is GPL-3.0; CI runs it and never packages it.
 
@@ -104,4 +127,8 @@ file rather than generated notes. The workflow's `dry_run` input defaults to
 true and creates nothing; clear it, on `main`, to create the draft. The v0.4
 rehearsal run and its close state are recorded in
 [docs/release-rehearsal.md](release-rehearsal.md); read the run's job durations
-with the `gh api .../jobs` recipe above rather than duplicating it here.
+with the `gh api .../jobs` recipe above rather than duplicating it here. The
+one real Deck smoke of that preview artifact is recorded in
+[docs/deck-smoke.md](deck-smoke.md); the receipt is `recorded` from Deck QA's
+bounded offscreen run, with core-list visibility, visible output, audio and
+physical controls still pending.

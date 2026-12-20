@@ -1,6 +1,8 @@
 #ifndef PCFX_MACHINE_H
 #define PCFX_MACHINE_H
 
+#include "pcfx_disc.h"
+
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
@@ -246,8 +248,8 @@ enum pcfx_drive_phase {
     PCFX_DRIVE_MESSAGE_IN
 };
 
-/* The CD drive, tray closed and no disc, with the console's side of its bus.
- * All zero after a cold reset. */
+/* The CD drive, tray closed, with the console's side of its bus. All zero
+ * after a cold reset: no disc, no read in progress. */
 struct pcfx_drive {
     enum pcfx_drive_phase phase;
     /* Lines the console drives: SEL 0x04, ACK 0x10, RST 0x80. */
@@ -269,8 +271,25 @@ struct pcfx_drive {
     bool interrupt;
     uint8_t command[PCFX_DRIVE_COMMAND_SIZE];
     uint8_t command_length;
-    uint8_t reply[PCFX_DRIVE_SENSE_SIZE];
-    uint8_t reply_position;
+    /* The single DATA_IN source: INQUIRY, READ TOC, MODE SENSE, the copied
+     * sense reply and the current READ sector all fill response, and the
+     * console takes response[response_position] until response_length. */
+    uint8_t response[PCFX_DISC_USER_SIZE];
+    size_t response_length;
+    size_t response_position;
+    /* One sector of read data, the only source the DMA start drains. A READ
+     * fills it through pcfx_disc_read_logical_sector; fifo_position counts the
+     * bytes the DMA has taken and never passes fifo_length. */
+    uint8_t fifo[PCFX_DISC_USER_SIZE];
+    size_t fifo_position;
+    size_t fifo_length;
+    /* The logical LBA the next refill reads, the sectors left in this READ,
+     * and the sectors served since cold reset. read_active marks a READ whose
+     * FIFO still has sectors to refill. */
+    uint32_t next_lba;
+    uint32_t remaining_sectors;
+    uint32_t sectors_served;
+    bool read_active;
     /* Pending sense, returned and cleared by request sense. */
     uint8_t sense_key;
     uint8_t sense_code;
@@ -327,12 +346,16 @@ struct pcfx_king_bg0 {
     uint16_t microprogram[16];    /* 0x14: sixteen halfwords. */
 };
 
-/* One pad port's scan, with no controller attached. All zero after a cold
- * reset. */
+/* One pad port's scan. All zero after a cold reset. */
 struct pcfx_pad_scan {
     uint64_t done_clock; /* When the running scan latches, or 0 for none. */
     uint8_t control;     /* Low three bits; bit 0 starts a scan. */
     bool latched;        /* A finished scan not yet read. */
+    /* The reference-exact halves captured when the scan latches: the 16-bit
+     * button word and the 0xF signature nibble. Both zero while no controller
+     * is attached. */
+    uint16_t data_low;
+    uint16_t data_high;
 };
 
 /* Internal per-instance state. ROM bytes are borrowed and immutable. */
@@ -374,8 +397,17 @@ struct pcfx_machine {
     uint8_t vdc_select[2];
     struct pcfx_vdc vdc[2];
     struct pcfx_pad_scan pad_scan[2];
+    /* Per-port controller: the 12-bit button word the host supplies and whether
+     * a controller is attached. Zero after a cold reset means no controller,
+     * which keeps the idle ports reading 0/0. */
+    uint16_t pad_buttons[2];
+    bool pad_attached[2];
     /* Served by the built-in KING ports. */
     struct pcfx_drive drive;
+    /* The disc the drive reads through. Borrowed from the host adapter: the
+     * machine never opens a file. All zero is no disc (present false); the
+     * host loads a view after reset with pcfx_machine_load_disc. */
+    struct pcfx_disc_view disc;
     /* KING registers the guest can read back: DMA address (18 bits) and size
      * (even, 18 bits), KRAM read and write address, page setting, background
      * mode (16 bits) and microprogram control (1 bit). KING memory accesses
@@ -385,6 +417,12 @@ struct pcfx_machine {
      * but not guest-readable. */
     uint32_t king_dma_address;
     uint32_t king_dma_size;
+    /* The DMA byte latch, the interrupt the size-0 drain raises, and the
+     * status bit 1 an accepted 0x0B start arms for the 0x600 report. */
+    bool king_dma_latch_valid;
+    uint8_t king_dma_latch;
+    bool king_dma_interrupt;
+    bool king_dma_status_bit1;
     uint32_t king_read_address;
     uint32_t king_write_address;
     uint32_t king_page_setting;
@@ -532,6 +570,18 @@ bool pcfx_diagnostic_snapshot(const struct pcfx_diagnostic *diagnostic,
 bool pcfx_machine_reset(struct pcfx_machine *machine,
                         const uint8_t *rom,
                         size_t rom_size);
+/* Copies a disc view into the machine, which must have been reset first. A
+ * NULL or absent view clears the disc. The view's descriptor stays owned by
+ * the caller and must outlive the machine. */
+bool pcfx_machine_load_disc(struct pcfx_machine *machine,
+                            const struct pcfx_disc_view *view);
+/* Sets one port's controller word, which the machine captures at the next scan
+ * latch rather than at scan start. A null machine or a port above 1 is
+ * ignored. buttons is masked to the 12 defined pad bits. The controller stays
+ * attached until the next reset. */
+void pcfx_machine_set_pad(struct pcfx_machine *machine,
+                          unsigned port,
+                          uint16_t buttons);
 enum pcfx_step_result pcfx_machine_step(struct pcfx_machine *machine);
 /* The index is masked to five bits. A null machine reads zero. */
 uint32_t pcfx_machine_read_system_register(const struct pcfx_machine *machine,

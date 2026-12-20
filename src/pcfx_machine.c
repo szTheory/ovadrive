@@ -52,6 +52,8 @@
 #define PCFX_KING_ADPCM_STATUS UINT32_C(0x0400)
 /* KING status bit 14: the drive's interrupt. */
 #define PCFX_KING_DRIVE_STATUS UINT32_C(0x4000)
+/* KING status bit 13: the DMA interrupt while its status bit 1 is armed. */
+#define PCFX_KING_DMA_STATUS UINT32_C(0x2000)
 #define PCFX_KING_RASTER_STATUS UINT32_C(0x0800)
 #define PCFX_IRQ_PAD UINT16_C(0x0010)
 /* Master clock ticks from starting a pad scan to its latch. */
@@ -293,8 +295,9 @@ static uint32_t *king_kept_register(struct pcfx_machine *machine,
 }
 
 /* A KING data read of a kept register. The page setting and microprogram
- * control read their low half from either port. Register 0x0B is the transfer
- * interrupt flag, clear since starting a transfer stops the guest. Register
+ * control read their low half from either port. Register 0x0B's low half is
+ * the DMA interrupt flag and acknowledge: it returns the flag and clears only
+ * the interrupt, leaving the armed status bit 1 as the reference does. Register
  * 0x53 is the sound playback status, and other numbers above 0x10 with no
  * readable register have nothing to report. */
 static bool read_king_register(struct pcfx_machine *machine,
@@ -307,8 +310,16 @@ static bool read_king_register(struct pcfx_machine *machine,
         *value = pcfx_adpcm_read_status(&machine->adpcm, machine->clock);
         return true;
     }
-    if (machine->king_select == 0x0bU ||
-        (machine->king_select > 0x10U && machine->king_select != 0x15U)) {
+    if (machine->king_select == 0x0bU) {
+        if (high) {
+            *value = 0U;
+            return true;
+        }
+        *value = machine->king_dma_interrupt ? 1U : 0U;
+        machine->king_dma_interrupt = false;
+        return true;
+    }
+    if (machine->king_select > 0x10U && machine->king_select != 0x15U) {
         *value = 0U;
         return true;
     }
@@ -367,6 +378,29 @@ static uint16_t *king_halfword(struct pcfx_machine *machine, uint32_t address)
 #define PCFX_DRIVE_CONSOLE_BITS UINT8_C(0x97)
 
 #define PCFX_DRIVE_TRANSFER_MODE UINT8_C(0x02)
+
+/* Sense keys and NEC additional sense codes, as the pinned reference names
+ * them. The 18-byte reply carries the key in [2] and the code in [12]. */
+#define PCFX_SENSE_NOT_READY UINT8_C(0x02)
+#define PCFX_SENSE_MEDIUM_ERROR UINT8_C(0x03)
+#define PCFX_SENSE_ILLEGAL_REQUEST UINT8_C(0x05)
+#define PCFX_NSE_NO_DISC UINT8_C(0x0b)
+#define PCFX_NSE_HEADER_READ_ERROR UINT8_C(0x16)
+#define PCFX_NSE_INVALID_COMMAND UINT8_C(0x20)
+#define PCFX_NSE_INVALID_PARAMETER UINT8_C(0x22)
+#define PCFX_NSE_END_OF_VOLUME UINT8_C(0x25)
+#define PCFX_NSE_INVALID_REQUEST_IN_CDB UINT8_C(0x27)
+
+/* The reference's INQUIRY payload: 0x24 bytes, peripheral 0x05, removable
+ * 0x80, ANSI 0x02, additional length 0x1F, vendor NEC and product
+ * CD-ROM DRIVE:FX. */
+static const uint8_t drive_inquiry[0x24] = {
+    0x05, 0x80, 0x02, 0x00, 0x1f, 0x00, 0x00, 0x00,
+    0x4e, 0x45, 0x43, 0x20, 0x20, 0x20, 0x20, 0x20,
+    0x43, 0x44, 0x2d, 0x52, 0x4f, 0x4d, 0x20, 0x44,
+    0x52, 0x49, 0x56, 0x45, 0x3a, 0x46, 0x58, 0x20,
+    0x31, 0x2e, 0x30, 0x20
+};
 /* Line bits I/O, C/D and MSG of each phase, at bit 2 and up. */
 static uint8_t drive_phase_lines(enum pcfx_drive_phase phase)
 {
@@ -404,42 +438,488 @@ static void drive_report_status(struct pcfx_drive *drive, uint8_t status)
     drive_request(drive);
 }
 
-/* Runs a complete command block: every command that needs a disc, and request
- * sense. Any other command is not modeled and is refused. */
-static bool drive_dispatch(struct pcfx_drive *drive)
+/* Whether the drive has a disc to serve. */
+static bool drive_has_disc(const struct pcfx_machine *machine)
 {
-    switch (drive->command[0]) {
-    case 0x00U: case 0x08U: case 0x0bU: case 0x1bU:
-    case 0x25U: case 0x28U: case 0x2bU: case 0x34U:
-    case 0x42U: case 0x43U: case 0x44U: case 0x45U:
-    case 0x47U: case 0x48U: case 0x49U: case 0x4bU:
-    case 0xa5U: case 0xa8U: case 0xa9U: case 0xd2U:
-    case 0xd8U: case 0xd9U: case 0xdaU: case 0xdbU:
-    case 0xdcU: case 0xddU: case 0xdeU:
-        drive->sense_key = 0x02U;  /* not ready */
-        drive->sense_code = 0x0bU; /* no disc */
-        drive_report_status(drive, PCFX_DRIVE_NO_MEDIUM_STATUS);
+    return machine->disc.present && machine->disc.fd >= 0;
+}
+
+/* The logical leadout: the physical file sectors from INDEX 01 to the end. The
+ * admission check keeps index01 below sector_count, so a live disc always has
+ * at least one logical sector. */
+static uint32_t drive_leadout(const struct pcfx_machine *machine)
+{
+    if (machine->disc.index01_file_sector >= machine->disc.sector_count) {
+        return 0U;
+    }
+    return machine->disc.sector_count - machine->disc.index01_file_sector;
+}
+
+/* Drops a READ's in-flight state: the response cursor, the FIFO cursor and the
+ * sector counter. The RST branch and every new command call it, so an
+ * interrupted multi-sector READ cannot append a stale sector to a later
+ * response. The cumulative sectors_served count stays. */
+static void drive_clear_read_state(struct pcfx_drive *drive)
+{
+    drive->read_active = false;
+    drive->remaining_sectors = 0U;
+    drive->next_lba = 0U;
+    drive->response_length = 0U;
+    drive->response_position = 0U;
+    drive->fifo_position = 0U;
+    drive->fifo_length = 0U;
+}
+
+/* Records a pending sense and reports CHECK CONDITION. */
+static void drive_check_condition(struct pcfx_drive *drive,
+                                  uint8_t key,
+                                  uint8_t code)
+{
+    drive->sense_key = key;
+    drive->sense_code = code;
+    drive_report_status(drive, PCFX_DRIVE_NO_MEDIUM_STATUS);
+}
+
+/* Starts a DATA_IN reply from response[0], or reports GOOD when it is empty. */
+static void drive_begin_data_in(struct pcfx_drive *drive)
+{
+    if (drive->response_length == 0U) {
+        drive_report_status(drive, 0U);
+        return;
+    }
+    drive->phase = PCFX_DRIVE_DATA_IN;
+    drive->response_position = 0U;
+    drive->data = drive->response[drive->response_position++];
+    drive_request(drive);
+}
+
+/* Loads one logical sector into the FIFO, the only sector the DMA drains. */
+static bool drive_read_sector(struct pcfx_machine *machine, uint32_t lba)
+{
+    struct pcfx_drive *drive = &machine->drive;
+    if (!pcfx_disc_read_logical_sector(&machine->disc, lba, drive->fifo)) {
+        return false;
+    }
+    drive->fifo_position = 0U;
+    drive->fifo_length = PCFX_DISC_USER_SIZE;
+    ++drive->sectors_served;
+    return true;
+}
+
+/* Refills the FIFO and the DATA_IN response with the next sector of a READ. */
+static bool drive_refill(struct pcfx_machine *machine)
+{
+    struct pcfx_drive *drive = &machine->drive;
+    if (!drive->read_active || drive->remaining_sectors == 0U) {
+        return false;
+    }
+    if (!drive_read_sector(machine, drive->next_lba)) {
+        return false;
+    }
+    ++drive->next_lba;
+    --drive->remaining_sectors;
+    memcpy(drive->response, drive->fifo, PCFX_DISC_USER_SIZE);
+    drive->response_length = PCFX_DISC_USER_SIZE;
+    drive->response_position = 0U;
+    drive->data = drive->response[drive->response_position++];
+    drive_request(drive);
+    return true;
+}
+
+static uint32_t drive_be16(const uint8_t *bytes)
+{
+    return ((uint32_t)bytes[0] << 8) | (uint32_t)bytes[1];
+}
+
+static uint32_t drive_be32(const uint8_t *bytes)
+{
+    return ((uint32_t)bytes[0] << 24) | ((uint32_t)bytes[1] << 16) |
+           ((uint32_t)bytes[2] << 8) | (uint32_t)bytes[3];
+}
+
+/* Converts an LBA to the reference's BCD minute, second and frame. */
+static void drive_lba_to_msf(uint32_t lba,
+                             uint8_t *minute,
+                             uint8_t *second,
+                             uint8_t *frame)
+{
+    uint32_t aba = lba + 150U;
+    uint32_t m = aba / (75U * 60U);
+    uint32_t s = (aba - m * 75U * 60U) / 75U;
+    uint32_t f = aba - m * 75U * 60U - s * 75U;
+    *minute = (uint8_t)(((m / 10U) << 4) | (m % 10U));
+    *second = (uint8_t)(((s / 10U) << 4) | (s % 10U));
+    *frame = (uint8_t)(((f / 10U) << 4) | (f % 10U));
+}
+
+/* READ(6)/READ(10): bound the count by the logical leadout, load the first
+ * sector and leave the rest for drive_refill. A read past the leadout is an
+ * end-of-volume error even with a zero count; READ(10) sc==0 exactly at the
+ * leadout is the reference's medium error. */
+static bool drive_start_read(struct pcfx_machine *machine,
+                             uint32_t lba,
+                             uint32_t count)
+{
+    struct pcfx_drive *drive = &machine->drive;
+    uint32_t leadout;
+    if (!drive_has_disc(machine)) {
+        drive_check_condition(drive, PCFX_SENSE_NOT_READY, PCFX_NSE_NO_DISC);
         return true;
-    case 0x1eU: /* prevent or allow removal: refused by the drive itself */
-        drive->sense_key = 0x05U;  /* illegal request */
-        drive->sense_code = 0x27U;
-        drive_report_status(drive, PCFX_DRIVE_NO_MEDIUM_STATUS);
+    }
+    leadout = drive_leadout(machine);
+    if (lba > leadout) {
+        drive_check_condition(drive, PCFX_SENSE_ILLEGAL_REQUEST,
+                              PCFX_NSE_END_OF_VOLUME);
+        return true;
+    }
+    if (count == 0U) {
+        if (lba == leadout) {
+            drive_check_condition(drive, PCFX_SENSE_MEDIUM_ERROR,
+                                  PCFX_NSE_HEADER_READ_ERROR);
+        } else {
+            drive_report_status(drive, 0U);
+        }
+        return true;
+    }
+    if (lba >= leadout) {
+        drive_check_condition(drive, PCFX_SENSE_ILLEGAL_REQUEST,
+                              PCFX_NSE_END_OF_VOLUME);
+        return true;
+    }
+    if (count > leadout - lba) {
+        count = leadout - lba;
+    }
+    if (!drive_read_sector(machine, lba)) {
+        drive_check_condition(drive, PCFX_SENSE_ILLEGAL_REQUEST,
+                              PCFX_NSE_END_OF_VOLUME);
+        return true;
+    }
+    drive->next_lba = lba + 1U;
+    drive->remaining_sectors = count - 1U;
+    drive->read_active = true;
+    memcpy(drive->response, drive->fifo, PCFX_DISC_USER_SIZE);
+    drive->response_length = PCFX_DISC_USER_SIZE;
+    drive_begin_data_in(drive);
+    return true;
+}
+
+/* SEEK(6)/SEEK(10): a no-op that refuses an LBA at or past the leadout. */
+static bool drive_seek(struct pcfx_machine *machine, uint32_t lba)
+{
+    struct pcfx_drive *drive = &machine->drive;
+    if (!drive_has_disc(machine)) {
+        drive_check_condition(drive, PCFX_SENSE_NOT_READY, PCFX_NSE_NO_DISC);
+        return true;
+    }
+    if (lba >= drive_leadout(machine)) {
+        drive_check_condition(drive, PCFX_SENSE_ILLEGAL_REQUEST,
+                              PCFX_NSE_END_OF_VOLUME);
+        return true;
+    }
+    drive_report_status(drive, 0U);
+    return true;
+}
+
+/* READ TOC for the one data track and its leadout. */
+static bool drive_read_toc(struct pcfx_machine *machine)
+{
+    struct pcfx_drive *drive = &machine->drive;
+    unsigned alloc = ((unsigned)drive->command[7] << 8) | drive->command[8];
+    unsigned starting = drive->command[6];
+    const unsigned first = 1U;
+    const unsigned last = 1U;
+    bool msf = (drive->command[1] & 0x02U) != 0U;
+    uint8_t *out = drive->response;
+    size_t real = 0U;
+    unsigned track;
+
+    if (alloc == 0U) {
+        drive_report_status(drive, 0U);
+        return true;
+    }
+    if ((drive->command[1] & (uint8_t)~0x02U) != 0U ||
+        drive->command[2] != 0U || drive->command[3] != 0U ||
+        drive->command[4] != 0U || drive->command[5] != 0U ||
+        drive->command[9] != 0U) {
+        drive_check_condition(drive, PCFX_SENSE_ILLEGAL_REQUEST,
+                              PCFX_NSE_INVALID_PARAMETER);
+        return true;
+    }
+    if (starting == 0U) {
+        starting = first;
+    } else if (starting == 0xaaU) {
+        starting = last + 1U;
+    } else if (starting > last) {
+        drive_check_condition(drive, PCFX_SENSE_ILLEGAL_REQUEST,
+                              PCFX_NSE_INVALID_PARAMETER);
+        return true;
+    }
+    memset(out, 0, 4U);
+    out[2] = (uint8_t)first;
+    out[3] = (uint8_t)last;
+    real = 4U;
+    for (track = starting; track <= last + 1U; ++track) {
+        bool leadout = track == last + 1U;
+        uint32_t lba = leadout ? drive_leadout(machine) : 0U;
+        uint8_t *sub = &out[real];
+        sub[0] = 0U;
+        sub[1] = (uint8_t)(0x04U | (1U << 4)); /* data track, ADR 1 */
+        sub[2] = leadout ? 0xaaU : (uint8_t)track;
+        sub[3] = 0U;
+        if (msf) {
+            uint8_t minute;
+            uint8_t second;
+            uint8_t frame;
+            drive_lba_to_msf(lba, &minute, &second, &frame);
+            sub[4] = 0U;
+            sub[5] = minute;
+            sub[6] = second;
+            sub[7] = frame;
+        } else {
+            sub[4] = (uint8_t)(lba >> 24);
+            sub[5] = (uint8_t)(lba >> 16);
+            sub[6] = (uint8_t)(lba >> 8);
+            sub[7] = (uint8_t)lba;
+        }
+        real += 8U;
+    }
+    out[0] = (uint8_t)((real - 2U) >> 8);
+    out[1] = (uint8_t)(real - 2U);
+    drive->response_length = alloc < real ? (size_t)alloc : real;
+    drive_begin_data_in(drive);
+    return true;
+}
+
+/* One mode page's default and alterable-mask bytes, in reference order. */
+struct drive_mode_page {
+    uint8_t code;
+    uint8_t length;
+    uint8_t defaults[14];
+    uint8_t masks[14];
+};
+
+static const struct drive_mode_page drive_mode_pages[] = {
+    {0x28U, 4U, {0, 0, 0, 0}, {0, 0, 0, 0}},
+    {0x29U, 1U, {0}, {0}},
+    {0x2aU, 2U, {0x00U, 0x11U}, {0, 0}},
+    {0x2bU, 1U, {0}, {0}},
+    {0x0eU,
+     14U,
+     {0x04U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x01U, 0xffU,
+      0x02U, 0xffU, 0x00U, 0x00U, 0x00U, 0x00U},
+     {0x04U, 0x00U, 0x00U, 0x01U, 0x00U, 0x00U, 0x01U, 0x00U,
+      0x02U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U}}
+};
+
+/* MODE SENSE(6): the reference's header, block descriptor and pages. */
+static bool drive_mode_sense(struct pcfx_machine *machine)
+{
+    struct pcfx_drive *drive = &machine->drive;
+    unsigned pc = ((unsigned)drive->command[2] >> 6) & 0x03U;
+    unsigned page = (unsigned)drive->command[2] & 0x3fU;
+    bool dbd = (drive->command[1] & 0x08U) != 0U;
+    unsigned alloc = drive->command[4];
+    uint8_t *out = drive->response;
+    size_t index = 0U;
+    bool any = false;
+    size_t p;
+
+    if (alloc == 0U) {
+        drive_report_status(drive, 0U);
+        return true;
+    }
+    if (pc == 3U) {
+        drive_check_condition(drive, PCFX_SENSE_ILLEGAL_REQUEST,
+                              PCFX_NSE_INVALID_PARAMETER);
+        return true;
+    }
+    if (page == 0x00U) {
+        if (dbd || pc != 0U) {
+            drive_check_condition(drive, PCFX_SENSE_ILLEGAL_REQUEST,
+                                  PCFX_NSE_INVALID_PARAMETER);
+            return true;
+        }
+        memset(out, 0, 0x0aU);
+        out[0] = 0x09U;
+        out[2] = 0x80U;
+        out[9] = 0x0fU;
+        drive->response_length = alloc > 0x0aU ? 0x0aU : (size_t)alloc;
+        drive_begin_data_in(drive);
+        return true;
+    }
+    memset(out, 0, 4U);
+    out[3] = dbd ? 0x00U : 0x08U;
+    index = 4U;
+    if (!dbd) {
+        out[index++] = 0x00U;
+        out[index++] = 0x00U;
+        out[index++] = 0x00U;
+        out[index++] = 0x6eU;
+        out[index++] = 0x00U;
+        out[index++] = 0x00U;
+        out[index++] = 0x08U;
+        out[index++] = 0x00U;
+    }
+    for (p = 0U; p < sizeof(drive_mode_pages) / sizeof(drive_mode_pages[0]);
+         ++p) {
+        const struct drive_mode_page *mode_page = &drive_mode_pages[p];
+        unsigned v;
+        /* Page 0x3F is the reference's fetch-everything code: every page
+         * matches because code | 0x3F is 0x3F. */
+        if (page != 0x3fU && mode_page->code != page) {
+            continue;
+        }
+        any = true;
+        out[index++] = mode_page->code;
+        out[index++] = mode_page->length;
+        for (v = 0U; v < mode_page->length; ++v) {
+            out[index++] = pc == 0x01U ? mode_page->masks[v]
+                                       : mode_page->defaults[v];
+        }
+    }
+    if (!any) {
+        drive_check_condition(drive, PCFX_SENSE_ILLEGAL_REQUEST,
+                              PCFX_NSE_INVALID_PARAMETER);
+        return true;
+    }
+    if (alloc > index) {
+        alloc = (unsigned)index;
+    }
+    out[0] = (uint8_t)(alloc - 1U);
+    drive->response_length = alloc;
+    drive_begin_data_in(drive);
+    return true;
+}
+
+/* Runs a complete command block: the MEDIA-03 subset with the reference's
+ * exact responses and sense. Any other opcode is refused, not stopped. */
+static bool drive_dispatch(struct pcfx_machine *machine)
+{
+    struct pcfx_drive *drive = &machine->drive;
+
+    /* A new command owns the response and FIFO: no READ state survives from an
+     * interrupted one. A READ re-establishes it below. */
+    drive_clear_read_state(drive);
+    switch (drive->command[0]) {
+    case 0x00U: /* test unit ready */
+        if (!drive_has_disc(machine)) {
+            drive_check_condition(drive, PCFX_SENSE_NOT_READY,
+                                  PCFX_NSE_NO_DISC);
+            return true;
+        }
+        drive_report_status(drive, 0U);
         return true;
     case 0x03U: /* request sense */
-        memset(drive->reply, 0, sizeof(drive->reply));
-        drive->reply[0] = 0x70U;
-        drive->reply[2] = drive->sense_key;
-        drive->reply[7] = 0x0aU;
-        drive->reply[12] = drive->sense_code;
+        memset(drive->response, 0, PCFX_DRIVE_SENSE_SIZE);
+        drive->response[0] = 0x70U;
+        drive->response[2] = drive->sense_key;
+        drive->response[7] = 0x0aU;
+        drive->response[12] = drive->sense_code;
+        drive->response_length = PCFX_DRIVE_SENSE_SIZE;
         drive->sense_key = 0U;
         drive->sense_code = 0U;
-        drive->phase = PCFX_DRIVE_DATA_IN;
-        drive->data = drive->reply[0];
-        drive->reply_position = 1U;
-        drive_request(drive);
+        drive_begin_data_in(drive);
         return true;
-    default:
-        return false;
+    case 0x12U: { /* inquiry */
+        unsigned alloc = drive->command[4];
+        if (alloc > sizeof(drive_inquiry)) {
+            alloc = (unsigned)sizeof(drive_inquiry);
+        }
+        if (alloc == 0U) {
+            drive_report_status(drive, 0U);
+            return true;
+        }
+        memcpy(drive->response, drive_inquiry, sizeof(drive_inquiry));
+        drive->response_length = alloc;
+        drive_begin_data_in(drive);
+        return true;
+    }
+    case 0x44U: { /* read header */
+        uint32_t lba = drive_be32(drive->command + 2);
+        unsigned alloc = (unsigned)drive_be16(drive->command + 7);
+        /* The reference's medium check runs before the handler, so a missing
+         * disc wins even for a zero allocation. */
+        if (!drive_has_disc(machine)) {
+            drive_check_condition(drive, PCFX_SENSE_NOT_READY,
+                                  PCFX_NSE_NO_DISC);
+            return true;
+        }
+        if (alloc == 0U) {
+            drive_report_status(drive, 0U);
+            return true;
+        }
+        if (lba >= drive_leadout(machine)) {
+            drive_check_condition(drive, PCFX_SENSE_ILLEGAL_REQUEST,
+                                  PCFX_NSE_INVALID_PARAMETER);
+            return true;
+        }
+        memset(drive->response, 0, 8U);
+        drive->response[0] = machine->disc.mode;
+        if ((drive->command[1] & 0x02U) != 0U) {
+            uint8_t minute;
+            uint8_t second;
+            uint8_t frame;
+            drive_lba_to_msf(lba, &minute, &second, &frame);
+            drive->response[4] = 0U;
+            drive->response[5] = minute;
+            drive->response[6] = second;
+            drive->response[7] = frame;
+        } else {
+            drive->response[4] = (uint8_t)(lba >> 24);
+            drive->response[5] = (uint8_t)(lba >> 16);
+            drive->response[6] = (uint8_t)(lba >> 8);
+            drive->response[7] = (uint8_t)lba;
+        }
+        drive->response_length = alloc > 8U ? 8U : alloc;
+        drive_begin_data_in(drive);
+        return true;
+    }
+    case 0x08U: { /* read(6) */
+        uint32_t lba = ((uint32_t)(drive->command[1] & 0x1fU) << 16) |
+                       ((uint32_t)drive->command[2] << 8) |
+                       (uint32_t)drive->command[3];
+        uint32_t count = drive->command[4];
+        if (count == 0U) {
+            count = 256U;
+        }
+        return drive_start_read(machine, lba, count);
+    }
+    case 0x28U: /* read(10) */
+        return drive_start_read(machine, drive_be32(drive->command + 2),
+                                drive_be16(drive->command + 7));
+    case 0x43U: /* read toc */
+        if (!drive_has_disc(machine)) {
+            drive_check_condition(drive, PCFX_SENSE_NOT_READY,
+                                  PCFX_NSE_NO_DISC);
+            return true;
+        }
+        return drive_read_toc(machine);
+    case 0x0bU: { /* seek(6) */
+        uint32_t lba = ((uint32_t)(drive->command[1] & 0x1fU) << 16) |
+                       ((uint32_t)drive->command[2] << 8) |
+                       (uint32_t)drive->command[3];
+        return drive_seek(machine, lba);
+    }
+    case 0x2bU: /* seek(10) */
+        return drive_seek(machine, drive_be32(drive->command + 2));
+    case 0x1bU: /* start/stop unit: a no-op */
+        if (!drive_has_disc(machine)) {
+            drive_check_condition(drive, PCFX_SENSE_NOT_READY,
+                                  PCFX_NSE_NO_DISC);
+            return true;
+        }
+        drive_report_status(drive, 0U);
+        return true;
+    case 0x1eU: /* prevent/allow removal: always refused */
+        drive_check_condition(drive, PCFX_SENSE_ILLEGAL_REQUEST,
+                              PCFX_NSE_INVALID_REQUEST_IN_CDB);
+        return true;
+    case 0x1aU: /* mode sense(6) */
+        return drive_mode_sense(machine);
+    default: /* every other opcode is an invalid command */
+        drive_check_condition(drive, PCFX_SENSE_ILLEGAL_REQUEST,
+                              PCFX_NSE_INVALID_COMMAND);
+        return true;
     }
 }
 
@@ -454,8 +934,9 @@ static uint8_t drive_command_size(uint8_t operation)
 
 /* One evaluation of the bus after a console write: at most one handshake edge
  * or phase change. The drive answers at once. */
-static bool drive_advance(struct pcfx_drive *drive)
+static bool drive_advance(struct pcfx_machine *machine)
 {
+    struct pcfx_drive *drive = &machine->drive;
     bool ack = (drive->control & PCFX_DRIVE_ACK) != 0U;
 
     if (drive->phase == PCFX_DRIVE_BUS_FREE) {
@@ -483,15 +964,23 @@ static bool drive_advance(struct pcfx_drive *drive)
         if (drive->command_length != 0U &&
             drive->command_length >= drive_command_size(drive->command[0])) {
             drive->command_length = 0U;
-            return drive_dispatch(drive);
+            return drive_dispatch(machine);
         }
         drive_request(drive);
         break;
     case PCFX_DRIVE_DATA_IN:
-        if (drive->reply_position >= PCFX_DRIVE_SENSE_SIZE) {
-            drive_report_status(drive, 0U); /* good */
+        if (drive->response_position >= drive->response_length) {
+            if (drive->read_active && drive->remaining_sectors > 0U) {
+                if (!drive_refill(machine)) {
+                    drive_check_condition(drive, PCFX_SENSE_ILLEGAL_REQUEST,
+                                          PCFX_NSE_END_OF_VOLUME);
+                }
+            } else {
+                drive->read_active = false;
+                drive_report_status(drive, 0U); /* good */
+            }
         } else {
-            drive->data = drive->reply[drive->reply_position++];
+            drive->data = drive->response[drive->response_position++];
             drive_request(drive);
         }
         break;
@@ -523,11 +1012,12 @@ static void drive_receive(struct pcfx_drive *drive)
 /* A KING data write to the drive's registers 0x00 to 0x03: data lines,
  * console control, mode and expected phase. Their high halves do nothing, and
  * while RST is held only the control register listens. */
-static bool write_drive_register(struct pcfx_drive *drive,
+static bool write_drive_register(struct pcfx_machine *machine,
                                  unsigned select,
                                  bool high,
                                  uint32_t value)
 {
+    struct pcfx_drive *drive = &machine->drive;
     bool reset_held = (drive->control & PCFX_DRIVE_RST) != 0U;
     if (select == 7U) { /* receive start, from either half */
         if (!reset_held &&
@@ -556,6 +1046,7 @@ static bool write_drive_register(struct pcfx_drive *drive,
                 drive->received = 0U;
                 drive->phase = PCFX_DRIVE_BUS_FREE;
                 drive->req = false;
+                drive_clear_read_state(drive);
                 return true;
             }
         } else if ((value & PCFX_DRIVE_ATN) != 0U) {
@@ -565,7 +1056,7 @@ static bool write_drive_register(struct pcfx_drive *drive,
                 (uint8_t)(value & (PCFX_DRIVE_SEL | PCFX_DRIVE_ACK));
             drive->console = (uint8_t)(value & PCFX_DRIVE_CONSOLE_BITS);
         }
-        return drive_advance(drive);
+        return drive_advance(machine);
     }
     if (reset_held) {
         return true;
@@ -585,7 +1076,7 @@ static bool write_drive_register(struct pcfx_drive *drive,
     } else {
         drive->expected_phase = (uint8_t)(value & UINT32_C(0x07));
     }
-    return drive_advance(drive);
+    return drive_advance(machine);
 }
 
 /* BSY, REQ, MSG, C/D and I/O from the drive with SEL and RST from the
@@ -606,8 +1097,9 @@ static uint32_t drive_lines(const struct pcfx_drive *drive)
  * receiving it takes the byte: an ACK pulse moves the drive on. With no byte
  * ready it would acknowledge something the receive never saw, which is not
  * modeled. */
-static bool take_drive_byte(struct pcfx_drive *drive, uint32_t *value)
+static bool take_drive_byte(struct pcfx_machine *machine, uint32_t *value)
 {
+    struct pcfx_drive *drive = &machine->drive;
     if ((drive->control & PCFX_DRIVE_RST) != 0U) {
         *value = 0U;
         return true;
@@ -621,11 +1113,11 @@ static bool take_drive_byte(struct pcfx_drive *drive, uint32_t *value)
     }
     drive->byte_ready = false;
     drive->control |= PCFX_DRIVE_ACK;
-    if (!drive_advance(drive)) {
+    if (!drive_advance(machine)) {
         return false;
     }
     drive->control &= (uint8_t)~PCFX_DRIVE_ACK;
-    if (!drive_advance(drive)) {
+    if (!drive_advance(machine)) {
         return false;
     }
     drive_receive(drive);
@@ -703,7 +1195,9 @@ static void advance_timer(struct pcfx_machine *machine)
     }
 }
 
-/* Latches every pad scan whose time has come and clears its start bit. */
+/* Latches every pad scan whose time has come and clears its start bit. The
+ * controller word is captured here, at the latch, so a button pressed mid-scan
+ * is seen when the reference sees it. */
 static void advance_pads(struct pcfx_machine *machine)
 {
     for (unsigned port = 0U; port < 2U; ++port) {
@@ -712,6 +1206,13 @@ static void advance_pads(struct pcfx_machine *machine)
             scan->done_clock = 0U;
             scan->latched = true;
             scan->control &= (uint8_t)~PCFX_PAD_SCAN_START;
+            scan->data_low = machine->pad_attached[port]
+                                 ? machine->pad_buttons[port]
+                                 : 0U;
+            /* The reference returns buttons | (0xF << 28); a 16-bit button
+             * word leaves the 0xF signature nibble in the high half. */
+            scan->data_high = machine->pad_attached[port] ? UINT16_C(0xf000)
+                                                          : 0U;
         }
     }
 }
@@ -980,7 +1481,8 @@ static bool read_builtin_port(struct pcfx_machine *machine,
 {
     switch (address) {
     /* An idle console with no controller: the status shows a finished scan,
-     * whose data is zero. Reading the low data half acknowledges it. */
+     * whose data is zero. An attached controller reports its latched word; a
+     * low read acknowledges the scan and a high read leaves it latched. */
     case PCFX_PORT_PAD_CONTROL:
     case PCFX_PORT_PAD_CONTROL + 0x80U:
         advance_pads(machine);
@@ -993,12 +1495,12 @@ static bool read_builtin_port(struct pcfx_machine *machine,
             return false;
         }
         advance_pads(machine);
+        *value = machine->pad_scan[address >> 7].data_low;
         machine->pad_scan[address >> 7].latched = false;
-        *value = 0U;
         return true;
     case PCFX_PORT_PAD_HIGH:
     case PCFX_PORT_PAD_HIGH + 0x80U:
-        *value = 0U;
+        *value = machine->pad_scan[address >> 7].data_high;
         return width == 2U;
     case PCFX_PORT_VCE_SELECT:
         if (width != 2U) {
@@ -1024,7 +1526,12 @@ static bool read_builtin_port(struct pcfx_machine *machine,
             *value |= PCFX_KING_RASTER_STATUS;
             machine->king_raster_pending = false;
         }
-        if (machine->drive.interrupt) {
+        /* The reference's else-if: a pending DMA interrupt hides a pending
+         * drive interrupt, so both report only 0x2000. This is a status read,
+         * not an acknowledgement. */
+        if (machine->king_dma_interrupt && machine->king_dma_status_bit1) {
+            *value |= PCFX_KING_DMA_STATUS;
+        } else if (machine->drive.interrupt) {
             *value |= PCFX_KING_DRIVE_STATUS;
         }
         pcfx_adpcm_advance(&machine->adpcm, machine->clock);
@@ -1043,7 +1550,7 @@ static bool read_builtin_port(struct pcfx_machine *machine,
     case PCFX_PORT_KING_DATA + 2U:
         if (machine->king_select == 0x05U &&
             address != PCFX_PORT_KING_DATA) {
-            return take_drive_byte(&machine->drive, value);
+            return take_drive_byte(machine, value);
         }
         if (machine->king_select <= 0x07U) {
             if (machine->king_select == 0x07U) {
@@ -1101,19 +1608,17 @@ static bool read_port(struct pcfx_machine *machine,
 }
 
 /* A KING data write can be discarded only when it merely sets a value that
- * the video, sound, RAINBOW or DMA side would use later. The drive's registers
- * are handled apart, as are 0x40, 0x44 and the ADPCM registers; KRAM data,
+ * the video, sound, RAINBOW or DMA side would use later. The drive registers,
+ * 0x0B, 0x40/0x44 and the ADPCM registers are handled apart; KRAM data,
  * unknown numbers and values that enable an interrupt or start a DMA transfer
  * are refused. */
-static bool king_write_is_inert(unsigned select, bool high, uint32_t value)
+static bool king_write_is_inert(unsigned select, uint32_t value)
 {
     switch (select) {
     case 0x08U: /* sub-channel start and interrupt, in either half */
         return (value & UINT32_C(3)) == 0U;
     case 0x09U: case 0x0aU: /* DMA address and size */
         return true;
-    case 0x0bU: /* DMA start and interrupt enable */
-        return high || (value & UINT32_C(3)) == 0U;
     case 0x0cU: case 0x0dU: /* KRAM read and write address */
     case 0x0fU: case 0x10U: /* page and background mode */
     case 0x12U: case 0x13U: case 0x14U: case 0x15U: case 0x16U:
@@ -1224,6 +1729,83 @@ static void observe_king_write(struct pcfx_machine *machine,
     }
 }
 
+/* One DMA byte: the first latches, the second stores the reference's
+ * little-endian halfword at the masked address in the page the page setting
+ * selects. The address moves one halfword and wraps its low 17 bits; the size
+ * drops by two and raises the interrupt at zero. The store never leaves
+ * king_memory and never passes the masked index. */
+static void machine_dma_byte(struct pcfx_machine *machine, uint8_t byte)
+{
+    uint16_t *slot;
+
+    if (!machine->king_dma_latch_valid) {
+        machine->king_dma_latch = byte;
+        machine->king_dma_latch_valid = true;
+        return;
+    }
+    slot = &machine->king_memory[machine->king_page_setting & 1U]
+                                [machine->king_dma_address & UINT32_C(0x3ffff)];
+    *slot = (uint16_t)(machine->king_dma_latch | ((uint16_t)byte << 8));
+    machine->king_dma_address =
+        ((machine->king_dma_address + 1U) & UINT32_C(0x1ffff)) |
+        (machine->king_dma_address & UINT32_C(0x20000));
+    machine->king_dma_size =
+        (machine->king_dma_size - 2U) & UINT32_C(0x3fffe);
+    machine->king_dma_latch_valid = false;
+    if (machine->king_dma_size == 0U) {
+        machine->king_dma_interrupt = true;
+    }
+}
+
+/* An accepted 0x0B start drains up to the programmed DMA size. The same bytes
+ * advance the SCSI DATA_IN response, so a sector boundary refills the next
+ * sector and the end of the response advances to STATUS exactly as the PIO
+ * path does. The latch is reset so a new start begins on a byte boundary. */
+static void machine_dma_start(struct pcfx_machine *machine)
+{
+    struct pcfx_drive *drive = &machine->drive;
+    size_t limit = (size_t)machine->king_dma_size;
+    size_t drained = 0U;
+
+    machine->king_dma_latch_valid = false;
+    while (drained < limit) {
+        if (drive->fifo_position >= drive->fifo_length) {
+            /* The current sector's bytes are gone: refill the next one or
+             * complete the READ. */
+            if (drive->read_active && drive->remaining_sectors > 0U) {
+                if (!drive_refill(machine)) {
+                    drive_check_condition(drive, PCFX_SENSE_ILLEGAL_REQUEST,
+                                          PCFX_NSE_END_OF_VOLUME);
+                    break;
+                }
+                drive->response_position = drive->fifo_position;
+                continue;
+            }
+            drive->read_active = false;
+            drive_report_status(drive, 0U);
+            break;
+        }
+        machine_dma_byte(machine, drive->fifo[drive->fifo_position]);
+        ++drive->fifo_position;
+        drive->response_position = drive->fifo_position;
+        ++drained;
+        if (drive->response_position >= drive->response_length) {
+            if (drive->read_active && drive->remaining_sectors > 0U) {
+                if (!drive_refill(machine)) {
+                    drive_check_condition(drive, PCFX_SENSE_ILLEGAL_REQUEST,
+                                          PCFX_NSE_END_OF_VOLUME);
+                    break;
+                }
+                drive->response_position = drive->fifo_position;
+            } else {
+                drive->read_active = false;
+                drive_report_status(drive, 0U);
+                break;
+            }
+        }
+    }
+}
+
 /* Ports served while no device callbacks are attached, following the pinned
  * reference. Each latch is named; anything else is refused. */
 static bool write_builtin_port(struct pcfx_machine *machine,
@@ -1274,7 +1856,7 @@ static bool write_builtin_port(struct pcfx_machine *machine,
     case PCFX_PORT_KING_DATA:
     case PCFX_PORT_KING_DATA + 2U:
         if (machine->king_select <= 0x03U || machine->king_select == 0x07U) {
-            if (write_drive_register(&machine->drive, machine->king_select,
+            if (write_drive_register(machine, machine->king_select,
                                      address != PCFX_PORT_KING_DATA, value)) {
                 return true;
             }
@@ -1283,6 +1865,28 @@ static bool write_builtin_port(struct pcfx_machine *machine,
             machine->stop.drive_atn =
                 machine->king_select == 1U && (value & PCFX_DRIVE_ATN) != 0U;
             return false;
+        }
+        /* Register 0x0B low half: the DMA start. This plan binds the start
+         * here per MEDIA-03; the verified reference starts a send on a 0x05
+         * low-half write and a receive on 0x07 (see docs/media-admission.md).
+         * Bit 1 is taken from the written value; an accepted start also forces
+         * it so the authored loader's start-only write arms the 0x600 report
+         * (a recorded deviation). An accepted start clears the interrupt
+         * before the drain; any write clears the stale interrupt, as the
+         * reference's 0x0B write does. */
+        if (machine->king_select == 0x0bU) {
+            if (address == PCFX_PORT_KING_DATA) {
+                machine->king_dma_status_bit1 = (value & UINT32_C(2)) != 0U;
+                machine->king_dma_interrupt = false;
+                machine->king_dma_latch_valid = false;
+                if ((value & UINT32_C(1)) != 0U) {
+                    machine->king_dma_status_bit1 = true;
+                    machine_dma_start(machine);
+                }
+            } else {
+                machine->king_dma_interrupt = false;
+            }
+            return true;
         }
         /* Observed before the register-specific handling, so registers 0x0e
          * and 0x40 that return early are seen as well. */
@@ -1320,8 +1924,7 @@ static bool write_builtin_port(struct pcfx_machine *machine,
             return true;
         }
         keep_king_register(machine, address != PCFX_PORT_KING_DATA, value);
-        if (!king_write_is_inert(machine->king_select,
-                                 address != PCFX_PORT_KING_DATA, value)) {
+        if (!king_write_is_inert(machine->king_select, value)) {
             return false;
         }
         uint32_t mask;
@@ -1688,6 +2291,35 @@ bool pcfx_machine_reset(struct pcfx_machine *machine,
     machine->system_register[PCFX_SYSREG_PIR] = UINT32_C(0x00008100);
     machine->system_register[PCFX_SYSREG_TKCW] = UINT32_C(0x000000e0);
     return true;
+}
+
+bool pcfx_machine_load_disc(struct pcfx_machine *machine,
+                            const struct pcfx_disc_view *view)
+{
+    if (machine == NULL) {
+        return false;
+    }
+    if (view == NULL) {
+        memset(&machine->disc, 0, sizeof(machine->disc));
+        machine->disc.fd = -1;
+        return true;
+    }
+    machine->disc = *view;
+    if (!machine->disc.present) {
+        machine->disc.fd = -1;
+    }
+    return true;
+}
+
+void pcfx_machine_set_pad(struct pcfx_machine *machine,
+                          unsigned port,
+                          uint16_t buttons)
+{
+    if (machine == NULL || port > 1U) {
+        return;
+    }
+    machine->pad_attached[port] = true;
+    machine->pad_buttons[port] = (uint16_t)(buttons & UINT16_C(0x0fff));
 }
 
 enum pcfx_step_result pcfx_machine_step(struct pcfx_machine *machine)
