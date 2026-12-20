@@ -9,7 +9,12 @@
  * borrows the view. A .cue is admitted through ovadrive_media_open; the
  * authored OVABOOT1 container is admitted through ovadrive_media_open_ovb,
  * which also owns the loader ROM bytes the machine borrows. A bare .bin is
- * refused so the image always resolves from a cue's own directory. */
+ * refused so the image always resolves from a cue's own directory.
+ *
+ * Precondition: a caller must start from a cleared adapter with
+ * view.fd == -1 (a zeroed struct must set view.fd = -1) before the first open.
+ * ovadrive_media_close then closes only the descriptor an open produced; on a
+ * zeroed struct without that assignment it would close descriptor 0. */
 struct ovadrive_media {
     struct pcfx_disc_view view;
     /* Owned by the adapter for the container path, NULL for a cue. The machine

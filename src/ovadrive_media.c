@@ -191,6 +191,9 @@ bool ovadrive_media_open_ovb(const char *path,
     return true;
 }
 
+/* Releases the descriptor an open produced. The adapter must have started with
+ * view.fd == -1 (see ovadrive_media.h); a zeroed struct without that
+ * assignment would make fd 0 look open and close stdin. */
 void ovadrive_media_close(struct ovadrive_media *media)
 {
     if (media == NULL) {
