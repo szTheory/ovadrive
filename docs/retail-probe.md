@@ -34,9 +34,11 @@ refusal=<typed token>
 `sectors` is the physical sector count of the admitted image, a derived count
 and not a byte. `refusal` is one of the typed, path-free tokens in
 [media-admission.md](media-admission.md); the expected first blocker for a
-multi-track retail cue is `disc-multitrack`. Any argument shape other than
-`--retail-admit <cue>` prints `outcome=host-error reason=usage` and exits with
-the host-error status.
+well-formed multi-track retail cue is `disc-multitrack`. Any argument shape
+other than `--retail-admit <cue>` prints `outcome=host-error reason=usage` and
+exits with the host-error status. A syntactically valid three-argument call
+whose second argument is not a `.cue` path is treated as the cue path and
+refused with the typed media token `disc-not-cue`, not the usage line.
 
 ## Rung ladder
 
@@ -68,8 +70,8 @@ counter. A typed refusal token is the only free-form string it may carry.
 Run admission first. If the parser refuses, record the exact typed token and
 the smallest proposed fix, and stop: do not spend a boot run on the same
 refusal, because the refusal cannot change between runs. Only an admitted cue
-may reach the boot rung. This phase records the multi-track blocker; it does not
-implement a multi-track admission fix.
+may reach the boot rung. This phase records the typed admission blocker the
+authorized cue actually produced, and implements no admission fix.
 
 ## Private records
 
@@ -98,9 +100,14 @@ image writes no record. The record may name the title because it is private; no
 tracked file may.
 
 The stop rule follows from the record: admission runs first, and a typed
-refusal ends the probe for that run. A `disc-multitrack` refusal is recorded
-with the smallest proposed fix and is not retried as a boot run. No
-multi-track admission fix is implemented from a refusal.
+refusal ends the probe for that run. The recorded outcome of this phase is the
+typed fact: the authorized cue was refused before the multi-track check with
+`disc-malformed` (an unrecognized first directive), `highest-rung=none`,
+`phase=explicitly-partial`. The smallest proposed fix is to tolerate comment
+and metadata directives (`REM`, `CATALOG`, `TITLE`, `PERFORMER`) before the
+first `TRACK`; it is not implemented, and the refusal is not retried as a boot
+run. `disc-multitrack` remains the generic expected token for a well-formed
+multi-track cue, not this phase's recorded outcome.
 
 ## Private evidence
 
