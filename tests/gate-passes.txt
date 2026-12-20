@@ -170,6 +170,7 @@ a KING memory byte read stops and names it
 a KING memory byte write is zero extended
 a KING memory word read takes two halfwords
 a KING memory word write stores two halfwords
+a MODE1/2048 cue is refused with a typed token
 a Mode 1 user byte 2 bit 5 is accepted
 a Mode 2 Form 2 sector is refused
 a RAINBOW port write is counted
@@ -202,6 +203,7 @@ a drive reset clears what the registers read
 a drive reset drops a partial command
 a drive reset drops the receive
 a drive reset frees the bus and ignores writes
+a drive-removal cold boot differs and keeps the no-disc sense
 a fetch from backup memory stops
 a guest VCE palette write composes an entry-0 backdrop
 a halfword port write keeps only its halfword
@@ -482,6 +484,7 @@ odd fetch address stops before reading
 odd internal backup bytes read ones and keep nothing
 offsets 0x04-0x06 keep 16 bits and 0x07 keeps eight
 one 0x14 data write at address 15 wraps the address to 0
+one cold boot reaches the loader BG0 first scene at 512x480
 one guest program retains the BG0 and VCE priority registers
 one half of a kept KING register is replaced alone
 one half of the DMA size is replaced alone
@@ -546,6 +549,7 @@ reset replays guest and output deterministically
 reset returns the picture mode to zero
 reset selects encoder register zero
 restarting loads a full period
+sanitized-boot
 sanitized-data-disc
 sanitized-disc
 sanitized-firmware-runner cases=55
@@ -581,6 +585,7 @@ the DMA address and size read back masked
 the DMA interrupt clears at 0x0B only
 the KING read step is signed and wraps inside 17 bits
 the KING select latch keeps seven bits
+the OVABOOT1 container splits into a loader and a 2352 image
 the RAINBOW transfer enable is accepted and raises nothing
 the VCE layer enable alone never attributes rainbow
 the accessors decode the layer, dot-clock, interlace and combine bits
@@ -588,6 +593,7 @@ the affine master enable declines
 the backdrop is entry 0, not the distinct entry 1
 the backup memory control port takes writes
 the bg3 budget of VCE bits 10-13 and a distinct window latch bg3
+the container view reads LBA 2 program bytes directly
 the counter reads in ticks rounded up, low 16 bits
 the decoder register ports take writes
 the drive bus is free after reset
@@ -597,6 +603,7 @@ the end interrupt follows the rate and only the sound status read acknowledges i
 the external bus reset port takes writes
 the first display line cancels a running copy
 the first wrap composes one black 512x480 frame
+the generated sector has a valid EDC and the documented boot header
 the host bg0 mask composes only the entry-0 backdrop
 the host bg0 mask suppresses the mode-5 branch alone
 the interrupt mask is not counted
@@ -631,6 +638,7 @@ the transfer enable alone never attributes rainbow
 the write address steps and wraps at 16 bits
 the wrong-palette variant changes exactly the backdrop
 transfer mode receives the sense bytes and interrupts at status
+two cold boots agree on sectors, KING bytes and frame
 two cold runs compose byte-identical frame state
 two consecutive captures return the same counter and pixels
 two mode-5 compositions are byte-identical

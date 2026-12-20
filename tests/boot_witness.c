@@ -384,14 +384,16 @@ static void test_mode_2048_refused(void)
             "FILE \"disc.bin\" BINARY\n"
             "  TRACK 01 MODE1/2048\n"
             "    INDEX 01 00:00:00\n";
-        if (fwrite(text, 1U, sizeof(text) - 1U, cue) == sizeof(text) - 1U &&
-            fclose(cue) == 0) {
+        bool wrote = fwrite(text, 1U, sizeof(text) - 1U, cue) ==
+                     sizeof(text) - 1U;
+        if (fclose(cue) != 0) {
+            wrote = false;
+        }
+        if (wrote) {
             passed = !ovadrive_media_open(cue_path, &media, &reason) &&
                      reason == PCFX_DISC_REFUSED_MODE_2048 &&
                      strcmp(pcfx_disc_refusal_token(reason),
                             "disc-mode-2048") == 0;
-        } else {
-            (void)fclose(cue);
         }
     } else {
         (void)close(fd);
