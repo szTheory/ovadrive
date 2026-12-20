@@ -553,8 +553,9 @@ static void drive_lba_to_msf(uint32_t lba,
 }
 
 /* READ(6)/READ(10): bound the count by the logical leadout, load the first
- * sector and leave the rest for drive_refill. READ(10) sc==0 at the leadout is
- * the reference's medium error; otherwise a zero count is a GOOD no-op. */
+ * sector and leave the rest for drive_refill. A read past the leadout is an
+ * end-of-volume error even with a zero count; READ(10) sc==0 exactly at the
+ * leadout is the reference's medium error. */
 static bool drive_start_read(struct pcfx_machine *machine,
                              uint32_t lba,
                              uint32_t count)
@@ -566,6 +567,11 @@ static bool drive_start_read(struct pcfx_machine *machine,
         return true;
     }
     leadout = drive_leadout(machine);
+    if (lba > leadout) {
+        drive_check_condition(drive, PCFX_SENSE_ILLEGAL_REQUEST,
+                              PCFX_NSE_END_OF_VOLUME);
+        return true;
+    }
     if (count == 0U) {
         if (lba == leadout) {
             drive_check_condition(drive, PCFX_SENSE_MEDIUM_ERROR,
