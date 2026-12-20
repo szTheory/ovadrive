@@ -169,8 +169,14 @@ for script in $(git ls-files '*.sh') .githooks/pre-commit .githooks/pre-push; do
 done
 for source in $(git ls-files '*.c'); do
     if [ "$posix_runner" = no ]; then
+        # These witnesses use POSIX-only APIs (getpid, ftruncate, opendir,
+        # lstat, symlink, mkdtemp, mkstemp) and are never run on Windows
+        # because the run stages are posix_runner-gated; they are skipped
+        # from the Windows syntax check, not from POSIX.
         case $source in
-            tools/*.c | tests/installed_preview.c) continue ;;
+            tools/*.c | tests/installed_preview.c | tests/disc_witness.c | \
+                tests/core_media_witness.c | tests/boot_witness.c | \
+                tests/scsi_witness.c) continue ;;
         esac
     fi
     "$cc_command" -std=c11 -fsyntax-only -Wall -Wextra -Wpedantic -Werror \

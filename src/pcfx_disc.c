@@ -416,12 +416,12 @@ static enum pcfx_disc_refusal open_bin(const char *cue_path,
     if (printed < 0 || (size_t)printed >= sizeof(path)) {
         return PCFX_DISC_REFUSED_PATH;
     }
-    if (lstat(path, &info) != 0) {
+    if (ovadrive_path_is_link(path)) {
+        return PCFX_DISC_REFUSED_SYMLINK;
+    }
+    if (stat(path, &info) != 0) {
         return errno == ENOENT ? PCFX_DISC_REFUSED_BIN_MISSING
                                : PCFX_DISC_REFUSED_BIN_UNREADABLE;
-    }
-    if (S_ISLNK(info.st_mode)) {
-        return PCFX_DISC_REFUSED_SYMLINK;
     }
     if (!S_ISREG(info.st_mode)) {
         return PCFX_DISC_REFUSED_BIN_NOT_REGULAR;

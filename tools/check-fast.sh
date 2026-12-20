@@ -89,8 +89,10 @@ printf '%s\n' "$version" | grep -Eq '^[0-9]+\.[0-9]+(\.[0-9]+)?$' || {
     exit 1
 }
 version_define="-DOVADRIVE_VERSION=\"$version\""
-# tools/*.c and tests/installed_preview.c include POSIX headers; on Windows
-# they are outside the portable syntax check, as in the canonical gate.
+# tools/*.c, tests/installed_preview.c and the four POSIX-only witnesses use
+# POSIX headers and APIs; on Windows they are outside the portable syntax
+# check, as in the canonical gate. The witnesses are never run on Windows
+# because the run stages are posix_runner-gated.
 c_skip_posix=0
 case $(uname -s) in
     MINGW* | MSYS* | CYGWIN*) c_skip_posix=1 ;;
@@ -98,7 +100,9 @@ esac
 for source in $(git ls-files '*.c'); do
     if [ "$c_skip_posix" -eq 1 ]; then
         case $source in
-            tools/*.c | tests/installed_preview.c) continue ;;
+            tools/*.c | tests/installed_preview.c | tests/disc_witness.c | \
+                tests/core_media_witness.c | tests/boot_witness.c | \
+                tests/scsi_witness.c) continue ;;
         esac
     fi
     "${CC:-cc}" -std=c11 -fsyntax-only -Wall -Wextra -Wpedantic -Werror \
