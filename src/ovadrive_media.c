@@ -43,7 +43,7 @@ static bool read_exact(int fd, uint8_t *buffer, size_t size, uint64_t offset)
     size_t got = 0;
 
     while (got < size) {
-        ssize_t count = pread(fd, buffer + got, size - got,
+        ssize_t count = ovadrive_pread(fd, buffer + got, size - got,
                               (off_t)(offset + (uint64_t)got));
         if (count <= 0) {
             return false;
