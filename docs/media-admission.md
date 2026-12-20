@@ -221,18 +221,25 @@ never allocated per command.
 
 - Registers `0x09` (address, `0x3FFFF`), `0x0A` (size, `0x3FFFE`) and `0x0B`
   (start and interrupt acknowledge).
-- A low-half `0x0B` write with the start bit drains at most the current FIFO
-  sector into `king_memory[king_page_setting & 1][address & 0x3FFFF]` as the
+- A low-half `0x0B` write with the start bit drains up to the programmed size
+  into `king_memory[king_page_setting & 1][address & 0x3FFFF]` as the
   reference's little-endian halfword (`latch | (byte << 8)`). The address moves
   one halfword and wraps its low 17 bits; the size drops by two and raises the
   DMA interrupt at zero.
+- The drained bytes are the SCSI DATA_IN response: the response cursor advances
+  with the FIFO, a sector boundary refills the next sector, and the end of a
+  READ advances to STATUS/MESSAGE_IN exactly as the PIO path does. A
+  multi-sector READ can therefore be served entirely by DMA.
 - **Deviation, recorded:** the phase binds the DMA start to a `0x0B` low-half
   write with the start bit, per MEDIA-03. The verified reference starts a send
   on a `0x05` low-half write and a receive on a `0x07` write under mode bit 1;
   it uses `0x0B` for the status bits and the interrupt acknowledge. The
   authored loader and the witnesses use the `0x0B` start.
-- The supported transfer is one READ plus one `0x0B` start per sector. A start
-  drains only the current FIFO sector; it never spans sectors.
+- **Deviation, recorded:** status bit 1 is taken from the written value, but an
+  accepted start also forces it so the authored loader's start-only write arms
+  the `0x600` report. A `0x0B` read returns and clears only the interrupt; it
+  leaves status bit 1 as the reference does, so a guest that arms bit 1 once
+  keeps it across acknowledges.
 - An accepted start clears the interrupt before the drain, so a stale interrupt
   never survives a new start.
 - Per-source acknowledgement: the drive interrupt clears at the `0x07` read and

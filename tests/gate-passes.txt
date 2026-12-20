@@ -276,6 +276,7 @@ a skewed CG fetch order declines
 a sound port write is counted
 a sprite table transfer does not wrap its source
 a sprite table transfer lasts 1024 video clocks
+a start-only 0x0B write drains and raises the interrupt
 a stopped instruction advances no time
 a symlink .bin is refused
 a timer interrupt enters its handler and RETI returns
@@ -307,6 +308,7 @@ all 768 diagnostic pixels are pinned at three pad states
 an absolute, parent, separator or wildcard .bin token is refused
 an accepted 0x0B start clears a stale interrupt
 an already pending request wakes a halted machine
+an armed 0x0B write does not start DMA
 an attached device owns a read with nothing to report
 an attached device owns the DMA status read
 an attached device owns the pad data read

@@ -296,10 +296,10 @@ static uint32_t *king_kept_register(struct pcfx_machine *machine,
 
 /* A KING data read of a kept register. The page setting and microprogram
  * control read their low half from either port. Register 0x0B's low half is
- * the DMA interrupt flag and acknowledge: it returns the flag and clears both
- * the interrupt and the status bit 1 an accepted start armed. Register 0x53 is
- * the sound playback status, and other numbers above 0x10 with no readable
- * register have nothing to report. */
+ * the DMA interrupt flag and acknowledge: it returns the flag and clears only
+ * the interrupt, leaving the armed status bit 1 as the reference does. Register
+ * 0x53 is the sound playback status, and other numbers above 0x10 with no
+ * readable register have nothing to report. */
 static bool read_king_register(struct pcfx_machine *machine,
                                bool high,
                                uint32_t *value)
@@ -317,7 +317,6 @@ static bool read_king_register(struct pcfx_machine *machine,
         }
         *value = machine->king_dma_interrupt ? 1U : 0U;
         machine->king_dma_interrupt = false;
-        machine->king_dma_status_bit1 = false;
         return true;
     }
     if (machine->king_select > 0x10U && machine->king_select != 0x15U) {
@@ -1856,10 +1855,11 @@ static bool write_builtin_port(struct pcfx_machine *machine,
         /* Register 0x0B low half: the DMA start. This plan binds the start
          * here per MEDIA-03; the verified reference starts a send on a 0x05
          * low-half write and a receive on 0x07 (see docs/media-admission.md).
-         * An accepted start clears the interrupt before the drain, arms the
-         * status bit the 0x600 report checks, and drains the current FIFO
-         * sector. Any write clears the stale interrupt, as the reference's
-         * 0x0B write does. */
+         * Bit 1 is taken from the written value; an accepted start also forces
+         * it so the authored loader's start-only write arms the 0x600 report
+         * (a recorded deviation). An accepted start clears the interrupt
+         * before the drain; any write clears the stale interrupt, as the
+         * reference's 0x0B write does. */
         if (machine->king_select == 0x0bU) {
             if (address == PCFX_PORT_KING_DATA) {
                 machine->king_dma_status_bit1 = (value & UINT32_C(2)) != 0U;

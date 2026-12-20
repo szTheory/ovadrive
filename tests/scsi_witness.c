@@ -787,6 +787,75 @@ static void test_stale_interrupt(void)
     fixture_free(&fixture);
 }
 
+/* A start-only 0x0B write drains the sector and forces the status bit the
+ * authored loader's 0x600 poll reads. */
+static void test_dma_start_only(void)
+{
+    struct fixture fixture = {.fd = -1};
+    uint8_t cdb[6];
+    uint32_t pc = PROGRAM_PC;
+    bool passed;
+
+    if (!fixture_init(&fixture, 3U)) {
+        fixture_free(&fixture);
+        report_test("a start-only 0x0B write drains and raises the interrupt",
+                    false, "fixture");
+        return;
+    }
+    cdb_read6(cdb, 0U, 1U);
+    if (!emit_prologue(fixture.rom, &pc) ||
+        !emit_send(fixture.rom, &pc, cdb, sizeof(cdb)) ||
+        !emit_dma(fixture.rom, &pc, 0U, 0U, PCFX_DISC_USER_SIZE, 1U) ||
+        !emit_finish(fixture.rom, &pc) || !run_program(fixture.machine)) {
+        fixture_free(&fixture);
+        report_test("a start-only 0x0B write drains and raises the interrupt",
+                    false, "program");
+        return;
+    }
+    passed = !fixture.machine->stopped &&
+             fixture.machine->king_dma_status_bit1 &&
+             fixture.machine->king_dma_interrupt &&
+             fixture.machine->king_dma_size == 0U &&
+             fixture.machine->drive.sectors_served == 1U;
+    report_test("a start-only 0x0B write drains and raises the interrupt",
+                passed, "status bit, interrupt, size or served");
+    fixture_free(&fixture);
+}
+
+/* An arm-only 0x0B write (bit 1, no start bit) sets the status bit and drains
+ * nothing. */
+static void test_dma_arm_only(void)
+{
+    struct fixture fixture = {.fd = -1};
+    uint8_t cdb[6];
+    uint32_t pc = PROGRAM_PC;
+    bool passed;
+
+    if (!fixture_init(&fixture, 3U)) {
+        fixture_free(&fixture);
+        report_test("an armed 0x0B write does not start DMA", false, "fixture");
+        return;
+    }
+    cdb_read6(cdb, 0U, 1U);
+    if (!emit_prologue(fixture.rom, &pc) ||
+        !emit_send(fixture.rom, &pc, cdb, sizeof(cdb)) ||
+        !emit_dma(fixture.rom, &pc, 0U, 0U, PCFX_DISC_USER_SIZE, 2U) ||
+        !emit_finish(fixture.rom, &pc) || !run_program(fixture.machine)) {
+        fixture_free(&fixture);
+        report_test("an armed 0x0B write does not start DMA", false, "program");
+        return;
+    }
+    passed = !fixture.machine->stopped &&
+             fixture.machine->king_dma_status_bit1 &&
+             !fixture.machine->king_dma_interrupt &&
+             fixture.machine->king_dma_size == PCFX_DISC_USER_SIZE &&
+             fixture.machine->drive.fifo_position == 0U &&
+             fixture.machine->king_memory[0][0] == 0U;
+    report_test("an armed 0x0B write does not start DMA", passed,
+                "status bit, size, FIFO or KING bytes");
+    fixture_free(&fixture);
+}
+
 static void test_unit_ready(void)
 {
     struct fixture fixture = {.fd = -1};
@@ -1503,6 +1572,8 @@ int main(int argc, char **argv)
     test_read6_dma_two_sectors();
     test_reset_clears_read();
     test_stale_interrupt();
+    test_dma_start_only();
+    test_dma_arm_only();
     test_unit_ready();
     test_read_header();
     test_read_header_msf();
