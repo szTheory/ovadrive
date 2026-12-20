@@ -20,7 +20,7 @@
 #endif
 
 #define EXPECTED_NEUTRAL_PIXEL UINT32_C(0xff000000)
-#define EXPECTED_A_PIXEL UINT32_C(0xff010101)
+#define EXPECTED_UP_PIXEL UINT32_C(0xff010101)
 #define EXPECTED_NEUTRAL_PCM INT16_C(-8192)
 #define EXPECTED_HIGH_PCM INT16_C(7680)
 #define EXPECTED_AUDIO_FRAMES 800U
@@ -439,7 +439,7 @@ static int16_t RETRO_CALLCONV host_input_state(unsigned port,
 {
     ++host.input_queries;
     if (port == 0U && device == RETRO_DEVICE_JOYPAD && index == 0U &&
-        id == RETRO_DEVICE_ID_JOYPAD_A) {
+        id == RETRO_DEVICE_ID_JOYPAD_UP) {
         return (host.input_mask & UINT32_C(1)) != 0U ? 1 : 0;
     }
     return 0;
@@ -681,8 +681,8 @@ static bool run_smoke(const char *module_path, const char *metadata_path,
     host.input_mask = UINT32_C(1);
     outputs_clear();
     api.run();
-    if (!output_matches(EXPECTED_A_PIXEL)) {
-        (void)fail("port-zero A input did not change the installed frame");
+    if (!output_matches(EXPECTED_UP_PIXEL)) {
+        (void)fail("port-zero Up input did not change the installed frame");
         goto done;
     }
     if (host.input_polls != 2U || host.input_queries < 10U) {

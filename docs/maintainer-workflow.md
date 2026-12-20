@@ -99,8 +99,9 @@ game or firmware figure, and no gate fails on its value.
 
 Pull requests and releases also run the packaged core in a headless RetroArch,
 built from a pinned commit by `tools/build-retroarch.sh`, and judge the
-recording with `tools/retroarch-capture.py`: a press and release of A must show
-in the video and in the pitch of the square wave. It uses dummy display and
+recording with `tools/retroarch-capture.py`: a press and release of Up — the
+low-byte button the diagnostic renders — must show in the video and in the
+pitch of the square wave. It uses dummy display and
 audio drivers, so it is not evidence of anything seen or heard on a real host.
 RetroArch is GPL-3.0; CI runs it and never packages it.
 

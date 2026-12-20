@@ -40,7 +40,7 @@ static unsigned test_number;
 static unsigned failures;
 static bool quiet;
 static char scratch_root[4096];
-static char system_dir[4096];
+static char system_dir[sizeof(scratch_root) + 32];
 
 struct host_state {
     bool accept_xrgb8888;
@@ -200,7 +200,7 @@ static bool write_cue(const char *cue_path, const char *bin_name)
  * next. */
 static void bios_clear(void)
 {
-    char path[4096];
+    char path[sizeof(system_dir) + 32];
     struct stat info;
 
     (void)snprintf(path, sizeof(path), "%s/pcfx.rom", system_dir);
@@ -216,7 +216,7 @@ static void bios_clear(void)
 
 static bool write_zero_bios(void)
 {
-    char path[4096];
+    char path[sizeof(system_dir) + 32];
     uint8_t *bytes = (uint8_t *)calloc((size_t)PCFX_ROM_SIZE, 1U);
     bool ok;
 
@@ -448,7 +448,7 @@ static bool test_data_route_still_loads(void)
 
 static bool test_ovb_path_loads(void)
 {
-    char path[4096];
+    char path[sizeof(system_dir) + 32];
 
     (void)snprintf(path, sizeof(path), "%s/ovaboot1.ovb", scratch_root);
     if (!write_container(path)) {
@@ -465,7 +465,7 @@ static bool test_ovb_path_loads(void)
 
 static bool test_ovd_path_loads(void)
 {
-    char path[4096];
+    char path[sizeof(system_dir) + 32];
     uint8_t track[AUTHORED_TRACK_SIZE];
 
     authored_track_build(track);
@@ -480,7 +480,7 @@ static bool test_ovd_path_loads(void)
 
 static bool test_ovm_path_loads(void)
 {
-    char path[4096];
+    char path[sizeof(system_dir) + 32];
     uint8_t *rom = (uint8_t *)malloc(AUTHORED_SEAM_ROM_SIZE);
     bool ok;
 
@@ -529,7 +529,7 @@ static void bios_missing(void)
 
 static void bios_unreadable(void)
 {
-    char path[4096];
+    char path[sizeof(system_dir) + 32];
 
     (void)write_zero_bios();
     (void)snprintf(path, sizeof(path), "%s/pcfx.rom", system_dir);
@@ -538,7 +538,7 @@ static void bios_unreadable(void)
 
 static void bios_not_regular(void)
 {
-    char path[4096];
+    char path[sizeof(system_dir) + 32];
 
     bios_clear();
     (void)snprintf(path, sizeof(path), "%s/pcfx.rom", system_dir);
@@ -547,7 +547,7 @@ static void bios_not_regular(void)
 
 static void bios_short(void)
 {
-    char path[4096];
+    char path[sizeof(system_dir) + 32];
     uint8_t bytes[1024];
 
     memset(bytes, 0, sizeof(bytes));
@@ -558,7 +558,7 @@ static void bios_short(void)
 
 static void bios_oversized(void)
 {
-    char path[4096];
+    char path[sizeof(system_dir) + 32];
     uint8_t *bytes = (uint8_t *)calloc((size_t)PCFX_ROM_SIZE + 1U, 1U);
 
     if (bytes == NULL) {
@@ -572,7 +572,7 @@ static void bios_oversized(void)
 
 static void bios_wrong_identity(void)
 {
-    char path[4096];
+    char path[sizeof(system_dir) + 32];
     uint8_t *bytes = (uint8_t *)malloc((size_t)PCFX_ROM_SIZE);
 
     if (bytes == NULL) {
@@ -688,7 +688,7 @@ static bool test_pad_injection(void)
 {
     char cue[4096];
     char bin[4096];
-    char seam_path[4096];
+    char seam_path[sizeof(scratch_root) + 32];
     const struct pcfx_machine *active;
     uint8_t *rom;
     bool passed;
