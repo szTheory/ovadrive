@@ -62,7 +62,7 @@ frame=120 nonblack=<count> distinct_capped=<count> differs_from_masked=<0|1> sta
 frame=300 nonblack=<count> distinct_capped=<count> differs_from_masked=<0|1> stable=<0|1>
 counts=<layer>=<nonzero>/<distinct> ...
 layers=<layer>=<0|1> ...
-bram=blank bram_written=<0|1> bram_outcome=accepted|rejected|not-applicable
+bram=blank|written bram_written=<0|1> bram_outcome=accepted|rejected|not-applicable
 outcome=reached
 attempts=<count>
 ```
@@ -74,9 +74,12 @@ predicate on the unmasked machine. `first_visible_frame` is the first completed
 frame where the two machines differ. `visible_layer` is `king-bg0` when that
 frame's masked frame is one colour, `mixed` when it is not, and `none` when the
 frames never differ. `vram_first_nonuniform_layer` is the retained-VRAM upper
-bound, not the visible layer. `bram_outcome=accepted` means the blank-BRAM run
-reached the frame-300 sample with no guest stop; it does not identify the
-screen. `not-applicable` is the authored-loader case, which has no BIOS.
+bound, not the visible layer. `bram=blank` and `bram_written=0` agree when the
+guest never wrote BRAM; `bram=written` replaces it once `bram_written=1`, so the
+two fields cannot contradict each other. `bram_outcome=accepted` means the
+blank-BRAM run reached the frame-300 sample with no guest stop; it does not
+identify the screen. `not-applicable` is the authored-loader case, which has no
+BIOS.
 
 ## Derived result
 

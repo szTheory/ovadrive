@@ -368,7 +368,8 @@ static void print_layer_record(const struct layer_record *record,
     }
     print_counts(&machine->video_observation);
     print_layers(&machine->video_observation);
-    printf("bram=blank bram_written=%u bram_outcome=%s\n",
+    printf("bram=%s bram_written=%u bram_outcome=%s\n",
+           record->bram_written ? "written" : "blank",
            record->bram_written ? 1U : 0U,
            record->bram_applicable ? "accepted" : "not-applicable");
     printf("outcome=reached\n");
@@ -509,7 +510,8 @@ static int run_layer_pair(struct pcfx_machine *unmasked,
 
     if (!reached) {
         record.bram_written = !backup_blank(unmasked);
-        printf("bram=blank bram_written=%u bram_outcome=rejected\n",
+        printf("bram=%s bram_written=%u bram_outcome=rejected\n",
+               record.bram_written ? "written" : "blank",
                record.bram_written ? 1U : 0U);
         printf("outcome=budget-exhausted limit=%s pc=0x%08" PRIx32
                " attempts=%" PRIu32 "\n",
