@@ -85,3 +85,29 @@ run records live under gitignored `.planning/` and `.local/` paths.
 `ovadrive_media_close` closes the descriptor it owns and a zeroed struct without
 that assignment would close descriptor 0. The mode closes the adapter before it
 returns.
+
+## Authority record
+
+No retail probe starts without a dated, scoped authority record under
+gitignored `.planning/`, separate from the standing BIOS approval. The record
+names one title, one format and region, one host, one bounded run and the
+lawful-media confirmation, and it carries `image=present`, an absolute `cue=`,
+the cue's `image-sha256=`, a created `record-dir=`, `deck=not-authorized`,
+`publishing=not-authorized` and `bios-approval=separate-2026-12-16`. An absent
+image writes no record. The record may name the title because it is private; no
+tracked file may.
+
+The stop rule follows from the record: admission runs first, and a typed
+refusal ends the probe for that run. A `disc-multitrack` refusal is recorded
+with the smallest proposed fix and is not retried as a boot run. No
+multi-track admission fix is implemented from a refusal.
+
+## Private evidence
+
+Private run records, captures and raw output are private runtime outputs under
+`.local/` and are never tracked, packaged, published or quoted in notes.
+Tracked prose says only "the authorized title" and carries typed tokens,
+counts and derived properties. The real-value privacy scan reads the authority
+record at run time and fails if the title, image directory or digest appears in
+a tracked file; a planted control proves the scan can fail.
+

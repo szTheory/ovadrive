@@ -567,6 +567,13 @@ reset replays guest and output deterministically
 reset returns the picture mode to zero
 reset selects encoder register zero
 restarting loads a full period
+retail-admit-multitrack
+retail-admit-positive
+retail-notes-planted
+retail-private-scan-clean
+retail-private-scan-planted
+retail-sentinel-notes
+retail-sentinel-record
 sanitized-boot
 sanitized-core-media
 sanitized-data-disc
@@ -574,6 +581,7 @@ sanitized-disc
 sanitized-firmware-runner cases=55
 sanitized-libretro
 sanitized-reset
+sanitized-retail
 sanitized-scsi
 sanitized-v810
 sanitized-video-frame

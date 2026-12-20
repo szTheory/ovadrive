@@ -777,6 +777,21 @@ run_captured "$scratch/video-capture.log" \
     "$scratch/video-capture-harness"
 stage_end
 
+# The retail admission rung, the planted sentinel in the record, package and
+# notes, and the real-value privacy scan's planted controls. The witness prints
+# its own pass names; the sanitized run adds one more below.
+stage_begin retail
+run_captured "$scratch/retail.log" sh tests/retail_witness.sh
+run_captured "$scratch/retail-scan.log" sh tests/retail_private_scan.sh --control
+stage_end
+
+# The same admission and sentinel controls under Clang ASan/UBSan.
+stage_begin sanitized-retail
+run_captured "$scratch/retail-sanitized.log" \
+    sh tests/retail_witness.sh --sanitized
+pass sanitized-retail
+stage_end
+
 # The stock observer harness builds and runs the three machine sources behind
 # the declared query; that build needs no BIOS, so the seam is proven on every
 # run. The two v0.3 debts the seam removes are a quoted .c include and an
