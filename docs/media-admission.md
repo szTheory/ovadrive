@@ -241,3 +241,5 @@ drive interrupt. The DMA and drive bits use the reference's `else if`, so when
 both are pending the read reports only `0x2000`. The drive and DMA state are
 per machine instance and reset to zero.
 
+`dma-trigger=pending-trace`. The `0x05`/`0x07` triggers are added only if the
+19-03 private trace names them; until then the `0x0B` start is the only path.
