@@ -568,7 +568,9 @@ reset returns the picture mode to zero
 reset selects encoder register zero
 restarting loads a full period
 retail-admit-multitrack
+retail-admit-no-boot-on-refusal
 retail-admit-positive
+retail-admit-two-run
 retail-notes-planted
 retail-private-scan-clean
 retail-private-scan-planted

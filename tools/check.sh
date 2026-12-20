@@ -777,11 +777,13 @@ run_captured "$scratch/video-capture.log" \
     "$scratch/video-capture-harness"
 stage_end
 
-# The retail admission rung, the planted sentinel in the record, package and
-# notes, and the real-value privacy scan's planted controls. The witness prints
-# its own pass names; the sanitized run adds one more below.
+# The retail admission rung, the two-run admission harness and stop rule, the
+# planted sentinel in the record, package and notes, and the real-value privacy
+# scan's planted controls. The witnesses print their own pass names; the
+# sanitized run adds one more below.
 stage_begin retail
 run_captured "$scratch/retail.log" sh tests/retail_witness.sh
+run_captured "$scratch/retail-admit.log" sh tests/retail_admission_witness.sh
 run_captured "$scratch/retail-scan.log" sh tests/retail_private_scan.sh --control
 stage_end
 
