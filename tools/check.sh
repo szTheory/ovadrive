@@ -597,6 +597,16 @@ done
 "$clang_command" $san_flags -c src/pcfx_diagnostic.c -o "$obj/san/pcfx_diagnostic.o"
 "$clang_command" $san_flags -Itests -Ithird_party/libretro "$version_define" \
     -c src/ovadrive_libretro.c -o "$obj/san/ovadrive_libretro.o"
+# The core-media witness admits a synthetic 1 MiB zero fixture, so it links a
+# core object whose expected digest is that fixture's SHA-256. The production
+# object above keeps the published digest.
+core_media_identity='-DOVADRIVE_TEST_FIRMWARE_SHA256="30e14955ebf1352266dc2ff8067e68104607e750abb9d3b36582b8af909fcb58"'
+"$cc_command" $o2_flags -Itests -Ithird_party/libretro "$version_define" \
+    "$core_media_identity" -c src/ovadrive_libretro.c \
+    -o "$obj/o2/ovadrive_libretro_test.o"
+"$clang_command" $san_flags -Itests -Ithird_party/libretro "$version_define" \
+    "$core_media_identity" -c src/ovadrive_libretro.c \
+    -o "$obj/san/ovadrive_libretro_test.o"
 # Link helpers expand each object path as its own quoted word, so a scratch
 # path containing a space survives. The flavour is chosen by the helper, never
 # by the compiler's name.
@@ -679,6 +689,10 @@ link_o2 "$cc_command" -Itests -Ithird_party/libretro "$version_define" \
     "$obj/o2/ovadrive_libretro.o" tests/libretro_witness.c \
     -o "$scratch/libretro-witness"
 run_captured "$scratch/libretro.tap" "$scratch/libretro-witness"
+link_o2 "$cc_command" -Itests -Ithird_party/libretro "$version_define" \
+    "$core_media_identity" "$obj/o2/ovadrive_libretro_test.o" \
+    tests/core_media_witness.c -o "$scratch/core-media-witness"
+run_captured "$scratch/core-media.tap" "$scratch/core-media-witness"
 stage_end
 
 # The authored OVABOOT1 disc: generate the container into scratch, then boot
@@ -956,13 +970,13 @@ analyzed='src/pcfx_machine.c src/pcfx_adpcm.c src/pcfx_video.c src/pcfx_diagnost
     src/ovadrive_libretro.c tests/reset_witness.c tests/v810_witness.c
     tests/data_disc_witness.c tests/disc_witness.c tests/libretro_witness.c
     tests/video_probe_witness.c tests/video_frame_witness.c
-    tests/scsi_witness.c tests/boot_witness.c'
+    tests/scsi_witness.c tests/boot_witness.c tests/core_media_witness.c'
 if [ "$posix_runner" = yes ]; then
     analyzed="$analyzed tools/firmware-runner.c tools/machine-speed.c tools/video-probe.c tools/video-capture.c tools/stock-observer.c tools/make-ovaboot1.c"
 fi
 for source in $analyzed; do
     case $source in
-        src/ovadrive_libretro.c | tests/libretro_witness.c)
+        src/ovadrive_libretro.c | tests/libretro_witness.c | tests/core_media_witness.c)
             analyze "$source" "$version_define" ||
                 { cat "$scratch/analyzer.log" >&2; exit 1; } ;;
         *)
@@ -1068,6 +1082,17 @@ if ! ASAN_OPTIONS=detect_leaks=0:halt_on_error=1 \
     exit 1
 fi
 pass sanitized-libretro
+link_san "$clang_command" -Itests -Ithird_party/libretro "$version_define" \
+    "$core_media_identity" "$obj/san/ovadrive_libretro_test.o" \
+    tests/core_media_witness.c -o "$scratch/core-media-witness-sanitized"
+if ! ASAN_OPTIONS=detect_leaks=0:halt_on_error=1 \
+    UBSAN_OPTIONS=halt_on_error=1 \
+    "$scratch/core-media-witness-sanitized" --quiet \
+    >"$scratch/core-media-sanitized.tap" 2>&1; then
+    cat "$scratch/core-media-sanitized.tap" >&2
+    exit 1
+fi
+pass sanitized-core-media
 if [ "$posix_runner" = yes ]; then
 link_san_plain "$clang_command" "$fixture_identity" \
     tools/firmware-runner.c -o "$scratch/authored-runner-sanitized"

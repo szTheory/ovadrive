@@ -73,7 +73,7 @@ printf '%s\n' "$version" |
 version_define="-DOVADRIVE_VERSION=\"$version\""
 
 # The one core source list. A missing member fails closed before any compile.
-core_sources='src/pcfx_machine.c src/pcfx_adpcm.c src/pcfx_video.c src/pcfx_disc.c src/pcfx_diagnostic.c src/ovadrive_libretro.c'
+core_sources='src/pcfx_machine.c src/pcfx_adpcm.c src/pcfx_video.c src/pcfx_disc.c src/ovadrive_media.c src/ovadrive_sha256.c src/pcfx_diagnostic.c src/ovadrive_libretro.c'
 for source in $core_sources; do
     [ -f "$source" ] || build_rule missing-source
 done
