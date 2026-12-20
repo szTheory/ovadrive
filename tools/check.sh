@@ -592,17 +592,24 @@ o2_flags="$o0_flags -O2"
 san_flags='-std=c11 -Wall -Wextra -Wpedantic -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -fno-omit-frame-pointer -Isrc'
 obj=$scratch/objects
 mkdir -p "$obj/o0" "$obj/o2" "$obj/san"
+# The Windows Clang targets MSVC and cannot see the POSIX headers, so the
+# sanitizer objects are built only where the POSIX runner is available. The
+# gcc object sets below stay unconditional.
 for source in pcfx_machine pcfx_adpcm pcfx_video pcfx_disc ovadrive_media ovadrive_sha256; do
     "$cc_command" $o0_flags -c "src/$source.c" -o "$obj/o0/$source.o"
     "$cc_command" $o2_flags -c "src/$source.c" -o "$obj/o2/$source.o"
-    "$clang_command" $san_flags -c "src/$source.c" -o "$obj/san/$source.o"
+    if [ "$posix_runner" = yes ]; then
+        "$clang_command" $san_flags -c "src/$source.c" -o "$obj/san/$source.o"
+    fi
 done
 "$cc_command" $o2_flags -c src/pcfx_diagnostic.c -o "$obj/o2/pcfx_diagnostic.o"
 "$cc_command" $o2_flags -Itests -Ithird_party/libretro "$version_define" \
     -c src/ovadrive_libretro.c -o "$obj/o2/ovadrive_libretro.o"
-"$clang_command" $san_flags -c src/pcfx_diagnostic.c -o "$obj/san/pcfx_diagnostic.o"
-"$clang_command" $san_flags -Itests -Ithird_party/libretro "$version_define" \
-    -c src/ovadrive_libretro.c -o "$obj/san/ovadrive_libretro.o"
+if [ "$posix_runner" = yes ]; then
+    "$clang_command" $san_flags -c src/pcfx_diagnostic.c -o "$obj/san/pcfx_diagnostic.o"
+    "$clang_command" $san_flags -Itests -Ithird_party/libretro "$version_define" \
+        -c src/ovadrive_libretro.c -o "$obj/san/ovadrive_libretro.o"
+fi
 # The core-media witness admits a synthetic 1 MiB zero fixture, so it links a
 # core object whose expected digest is that fixture's SHA-256. The production
 # object above keeps the published digest.
@@ -610,9 +617,11 @@ core_media_identity='-DOVADRIVE_TEST_FIRMWARE_SHA256="30e14955ebf1352266dc2ff806
 "$cc_command" $o2_flags -Itests -Ithird_party/libretro "$version_define" \
     "$core_media_identity" -DOVADRIVE_TEST -c src/ovadrive_libretro.c \
     -o "$obj/o2/ovadrive_libretro_test.o"
-"$clang_command" $san_flags -Itests -Ithird_party/libretro "$version_define" \
-    "$core_media_identity" -DOVADRIVE_TEST -c src/ovadrive_libretro.c \
-    -o "$obj/san/ovadrive_libretro_test.o"
+if [ "$posix_runner" = yes ]; then
+    "$clang_command" $san_flags -Itests -Ithird_party/libretro "$version_define" \
+        "$core_media_identity" -DOVADRIVE_TEST -c src/ovadrive_libretro.c \
+        -o "$obj/san/ovadrive_libretro_test.o"
+fi
 # Link helpers expand each object path as its own quoted word, so a scratch
 # path containing a space survives. The flavour is chosen by the helper, never
 # by the compiler's name.
@@ -686,7 +695,14 @@ fi
 # The shipped core is built with -O2, so each witness runs once that way with
 # its TAP on stdout. The sanitized pass below runs the same witnesses --quiet.
 stage_begin witnesses
+# disc and scsi use POSIX-only APIs (symlink, mkdtemp, mkstemp) and are not
+# run on Windows; the other witnesses run everywhere.
 for witness in reset video_probe video_frame v810 data_disc disc scsi; do
+    if [ "$posix_runner" = no ]; then
+        case $witness in
+            disc | scsi) continue ;;
+        esac
+    fi
     link_o2 "$cc_command" "tests/${witness}_witness.c" \
         -o "$scratch/$witness-witness"
     run_captured "$scratch/$witness.tap" "$scratch/$witness-witness"
@@ -695,10 +711,12 @@ link_o2 "$cc_command" -Itests -Ithird_party/libretro "$version_define" \
     "$obj/o2/ovadrive_libretro.o" tests/libretro_witness.c \
     -o "$scratch/libretro-witness"
 run_captured "$scratch/libretro.tap" "$scratch/libretro-witness"
+if [ "$posix_runner" = yes ]; then
 link_o2 "$cc_command" -Itests -Ithird_party/libretro "$version_define" \
     "$core_media_identity" "$obj/o2/ovadrive_libretro_test.o" \
     tests/core_media_witness.c -o "$scratch/core-media-witness"
 run_captured "$scratch/core-media.tap" "$scratch/core-media-witness"
+fi
 stage_end
 
 # The authored OVABOOT1 disc: generate the container into scratch, then boot
@@ -986,7 +1004,10 @@ stage_begin publish
 stage_end
 fi
 
-# -Werror does not cover analyzer findings; -analyzer-werror does.
+# -Werror does not cover analyzer findings; -analyzer-werror does. The
+# Windows Clang targets MSVC and cannot see the POSIX headers, so the
+# analyzer runs only where the POSIX runner is available.
+if [ "$posix_runner" = yes ]; then
 stage_begin analysis
 analyze() {
     source=$1
@@ -1027,7 +1048,10 @@ for source in $analyzed; do
 done
 pass analysis
 stage_end
+fi
 
+# Clang ASan/UBSan is POSIX-only here; see the analyzer gate above.
+if [ "$posix_runner" = yes ]; then
 stage_begin sanitizers
 link_san "$clang_command" tests/reset_witness.c \
     -o "$scratch/reset-witness-sanitized"
@@ -1173,6 +1197,7 @@ run_captured "$scratch/firmware-sanitized.log" \
 fi
 pass sanitizers
 stage_end
+fi
 
 # One version source, enforced live. The checker runs on the tree, then on two
 # scratch copies each carrying one planted wrong value; the build control proves
