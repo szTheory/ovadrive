@@ -292,3 +292,14 @@ READ(10), so the load/entry addresses and the full READ sequence cannot be
 observed without interactive selection. Only opcode numbers, counts and
 outcomes were recorded; no firmware bytes, paths, hashes, frames or per-title
 rows. The public authored-loader proof is independent and stays green.
+
+A second bounded attempt added scripted pad input to the private headless
+reference host: a single button held from frame 120 to 220, and separately all
+buttons held from frame 100 to 300, across 600 frames. Every run was
+frame-identical to the no-input run (`first_nonblack=8`, the same non-black
+counts through frame 480), so the scripted input did not reach the menu. First
+blocker: the headless host's synthetic pad path does not change the BIOS menu
+frame; the menu selection is not accepted through it. No READ(6)/READ(10) was
+observed and no load/entry address was reached. The `trace-unavailable`
+deviation stands; one interactive controller action on a real host is the
+remaining route. Counts and outcomes only; no bytes or paths were recorded.
