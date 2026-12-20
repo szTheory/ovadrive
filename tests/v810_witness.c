@@ -3852,6 +3852,95 @@ static void test_idle_pad_ports(void)
                     ports.count == 1U && machine->gpr[2] != 0U);
 }
 
+/* Starts a scan on a port at the current clock, latches it 1536 clocks later
+ * and returns the low and high halves through the given pointers. */
+static bool pad_scan_halves(uint32_t port, uint16_t *low, uint16_t *high)
+{
+    uint64_t start = machine->clock;
+
+    if (!port_write(port, 5U)) {
+        return false;
+    }
+    machine->clock = start + 1536U;
+    if (port_step(0xe441U, port, 0x5a5aU) != PCFX_STEP_OK ||
+        machine->gpr[2] != 8U) {
+        return false;
+    }
+    if (port_step(0xe441U, port + 0x40U, 0x5a5aU) != PCFX_STEP_OK) {
+        return false;
+    }
+    *low = (uint16_t)machine->gpr[2];
+    if (port_step(0xe441U, port + 0x42U, 0x5a5aU) != PCFX_STEP_OK) {
+        return false;
+    }
+    *high = (uint16_t)machine->gpr[2];
+    return true;
+}
+
+/* An attached controller returns the reference low and high halves, the word is
+ * captured at the latch, and the setter masks and refuses. */
+static void test_pad_data(void)
+{
+    uint16_t low = 0U;
+    uint16_t high = 0U;
+    uint16_t second_low = 0U;
+    uint16_t second_high = 0U;
+    bool passed = true;
+
+    /* Attached with no buttons: low zero, high the 0xF signature nibble. */
+    begin(0U, 0U);
+    pcfx_machine_set_pad(machine, 0U, 0U);
+    passed = passed && pad_scan_halves(0x00U, &low, &high) &&
+             low == 0U && high == UINT16_C(0xf000);
+    /* Port 1 stays unattached and reads zero. */
+    passed = passed && pad_scan_halves(0x80U, &low, &high) &&
+             low == 0U && high == 0U;
+
+    /* I (0x0800) pressed reads the low bit and keeps the high nibble. */
+    begin(0U, 0U);
+    pcfx_machine_set_pad(machine, 0U, UINT16_C(0x0800));
+    passed = passed && pad_scan_halves(0x00U, &low, &high) &&
+             low == UINT16_C(0x0800) && high == UINT16_C(0xf000);
+    /* Releasing reads zero, and a second identical run matches. */
+    pcfx_machine_set_pad(machine, 0U, 0U);
+    passed = passed && pad_scan_halves(0x00U, &low, &high) &&
+             low == 0U && high == UINT16_C(0xf000);
+    begin(0U, 0U);
+    pcfx_machine_set_pad(machine, 0U, UINT16_C(0x0800));
+    passed = passed && pad_scan_halves(0x00U, &second_low, &second_high) &&
+             second_low == UINT16_C(0x0800) &&
+             second_high == UINT16_C(0xf000);
+    report_test("an attached pad returns the reference low and high halves",
+                passed);
+
+    /* The word is captured at the latch, not at scan start: a button pressed
+     * after the start write but before the 1536th clock is seen. */
+    begin(0U, 0U);
+    pcfx_machine_set_pad(machine, 0U, 0U);
+    machine->clock = 100U;
+    passed = port_write(0x00U, 5U);
+    pcfx_machine_set_pad(machine, 0U, UINT16_C(0x0800));
+    machine->clock = 100U + 1536U;
+    report_test("the pad word is captured at the latch",
+                passed && port_reads(0x00U, 8U) &&
+                    port_reads(0x40U, UINT16_C(0x0800)) &&
+                    port_reads(0x42U, UINT16_C(0xf000)));
+
+    /* A null machine and a port above 1 are ignored, and the setter masks the
+     * word to the 12 defined bits. */
+    begin(0U, 0U);
+    pcfx_machine_set_pad(NULL, 0U, UINT16_C(0x0800));
+    pcfx_machine_set_pad(machine, 2U, UINT16_C(0x0800));
+    passed = !machine->pad_attached[0] && !machine->pad_attached[1] &&
+             machine->pad_buttons[0] == 0U && machine->pad_buttons[1] == 0U;
+    pcfx_machine_set_pad(machine, 0U, UINT16_C(0xffff));
+    passed = passed && machine->pad_buttons[0] == UINT16_C(0x0fff) &&
+             pad_scan_halves(0x00U, &low, &high) &&
+             low == UINT16_C(0x0fff) && high == UINT16_C(0xf000);
+    report_test("the pad setter ignores a null machine and an out-of-range port",
+                passed);
+}
+
 static void test_clock_stops_and_replay(void)
 {
     static const struct {
@@ -4275,6 +4364,7 @@ int main(int argc, char **argv)
     test_mirrored_unused();
     test_vertical_blank();
     test_idle_pad_ports();
+    test_pad_data();
     test_pad_scan();
     test_clock_stops_and_replay();
     test_video_status();

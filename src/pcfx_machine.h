@@ -346,12 +346,16 @@ struct pcfx_king_bg0 {
     uint16_t microprogram[16];    /* 0x14: sixteen halfwords. */
 };
 
-/* One pad port's scan, with no controller attached. All zero after a cold
- * reset. */
+/* One pad port's scan. All zero after a cold reset. */
 struct pcfx_pad_scan {
     uint64_t done_clock; /* When the running scan latches, or 0 for none. */
     uint8_t control;     /* Low three bits; bit 0 starts a scan. */
     bool latched;        /* A finished scan not yet read. */
+    /* The reference-exact halves captured when the scan latches: the 16-bit
+     * button word and the 0xF signature nibble. Both zero while no controller
+     * is attached. */
+    uint16_t data_low;
+    uint16_t data_high;
 };
 
 /* Internal per-instance state. ROM bytes are borrowed and immutable. */
@@ -393,6 +397,11 @@ struct pcfx_machine {
     uint8_t vdc_select[2];
     struct pcfx_vdc vdc[2];
     struct pcfx_pad_scan pad_scan[2];
+    /* Per-port controller: the 12-bit button word the host supplies and whether
+     * a controller is attached. Zero after a cold reset means no controller,
+     * which keeps the idle ports reading 0/0. */
+    uint16_t pad_buttons[2];
+    bool pad_attached[2];
     /* Served by the built-in KING ports. */
     struct pcfx_drive drive;
     /* The disc the drive reads through. Borrowed from the host adapter: the
@@ -566,6 +575,13 @@ bool pcfx_machine_reset(struct pcfx_machine *machine,
  * the caller and must outlive the machine. */
 bool pcfx_machine_load_disc(struct pcfx_machine *machine,
                             const struct pcfx_disc_view *view);
+/* Sets one port's controller word, which the machine captures at the next scan
+ * latch rather than at scan start. A null machine or a port above 1 is
+ * ignored. buttons is masked to the 12 defined pad bits. The controller stays
+ * attached until the next reset. */
+void pcfx_machine_set_pad(struct pcfx_machine *machine,
+                          unsigned port,
+                          uint16_t buttons);
 enum pcfx_step_result pcfx_machine_step(struct pcfx_machine *machine);
 /* The index is masked to five bits. A null machine reads zero. */
 uint32_t pcfx_machine_read_system_register(const struct pcfx_machine *machine,

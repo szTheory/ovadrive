@@ -1195,7 +1195,9 @@ static void advance_timer(struct pcfx_machine *machine)
     }
 }
 
-/* Latches every pad scan whose time has come and clears its start bit. */
+/* Latches every pad scan whose time has come and clears its start bit. The
+ * controller word is captured here, at the latch, so a button pressed mid-scan
+ * is seen when the reference sees it. */
 static void advance_pads(struct pcfx_machine *machine)
 {
     for (unsigned port = 0U; port < 2U; ++port) {
@@ -1204,6 +1206,13 @@ static void advance_pads(struct pcfx_machine *machine)
             scan->done_clock = 0U;
             scan->latched = true;
             scan->control &= (uint8_t)~PCFX_PAD_SCAN_START;
+            scan->data_low = machine->pad_attached[port]
+                                 ? machine->pad_buttons[port]
+                                 : 0U;
+            /* The reference returns buttons | (0xF << 28); a 16-bit button
+             * word leaves the 0xF signature nibble in the high half. */
+            scan->data_high = machine->pad_attached[port] ? UINT16_C(0xf000)
+                                                          : 0U;
         }
     }
 }
@@ -1472,7 +1481,8 @@ static bool read_builtin_port(struct pcfx_machine *machine,
 {
     switch (address) {
     /* An idle console with no controller: the status shows a finished scan,
-     * whose data is zero. Reading the low data half acknowledges it. */
+     * whose data is zero. An attached controller reports its latched word; a
+     * low read acknowledges the scan and a high read leaves it latched. */
     case PCFX_PORT_PAD_CONTROL:
     case PCFX_PORT_PAD_CONTROL + 0x80U:
         advance_pads(machine);
@@ -1485,12 +1495,12 @@ static bool read_builtin_port(struct pcfx_machine *machine,
             return false;
         }
         advance_pads(machine);
+        *value = machine->pad_scan[address >> 7].data_low;
         machine->pad_scan[address >> 7].latched = false;
-        *value = 0U;
         return true;
     case PCFX_PORT_PAD_HIGH:
     case PCFX_PORT_PAD_HIGH + 0x80U:
-        *value = 0U;
+        *value = machine->pad_scan[address >> 7].data_high;
         return width == 2U;
     case PCFX_PORT_VCE_SELECT:
         if (width != 2U) {
@@ -2299,6 +2309,17 @@ bool pcfx_machine_load_disc(struct pcfx_machine *machine,
         machine->disc.fd = -1;
     }
     return true;
+}
+
+void pcfx_machine_set_pad(struct pcfx_machine *machine,
+                          unsigned port,
+                          uint16_t buttons)
+{
+    if (machine == NULL || port > 1U) {
+        return;
+    }
+    machine->pad_attached[port] = true;
+    machine->pad_buttons[port] = (uint16_t)(buttons & UINT16_C(0x0fff));
 }
 
 enum pcfx_step_result pcfx_machine_step(struct pcfx_machine *machine)
