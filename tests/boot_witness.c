@@ -12,6 +12,11 @@
  * is refused; the existing no-disc behavior is unchanged. */
 
 #define _POSIX_C_SOURCE 200809L
+#if defined(__APPLE__)
+/* Darwin declares mkdtemp in <unistd.h> only for the full Darwin namespace;
+ * a strict -std=c11 build needs this before the headers. */
+#define _DARWIN_C_SOURCE 1
+#endif
 
 #include "authored_seam_fixture.h"
 #include "ovadrive_media.h"
@@ -366,19 +371,20 @@ static void test_drive_removal(const struct ovadrive_media *media,
 
 static void test_mode_2048_refused(void)
 {
-    char cue_path[] = "/tmp/ovaboot1-cue-XXXXXX.cue";
+    char dir[] = "/tmp/ovaboot1-cue-XXXXXX";
+    char cue_path[sizeof(dir) + sizeof("/disc.cue")];
     FILE *cue;
     struct ovadrive_media media;
     enum pcfx_disc_refusal reason = PCFX_DISC_OK;
     bool passed = false;
-    int fd = mkstemp(cue_path);
 
-    if (fd < 0) {
+    if (mkdtemp(dir) == NULL) {
         report_test("a MODE1/2048 cue is refused with a typed token", false,
-                    "mkstemp");
+                    "mkdtemp");
         return;
     }
-    cue = fdopen(fd, "wb");
+    (void)snprintf(cue_path, sizeof(cue_path), "%s/disc.cue", dir);
+    cue = fopen(cue_path, "wb");
     if (cue != NULL) {
         static const char text[] =
             "FILE \"disc.bin\" BINARY\n"
@@ -395,10 +401,9 @@ static void test_mode_2048_refused(void)
                      strcmp(pcfx_disc_refusal_token(reason),
                             "disc-mode-2048") == 0;
         }
-    } else {
-        (void)close(fd);
     }
     (void)unlink(cue_path);
+    (void)rmdir(dir);
     report_test("a MODE1/2048 cue is refused with a typed token", passed,
                 "the cue was admitted or the token differs");
 }
