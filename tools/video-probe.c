@@ -306,15 +306,16 @@ static uint32_t frame_distinct_capped(const uint32_t *pixels, size_t count)
 }
 
 /* The stable predicate over the rolling previous frame. The planted control
- * flips one bit immediately before the comparison so every sample must report
- * stable=0; it exists only in a test build. */
+ * forces pixel 0 to differ from the current frame immediately before the
+ * comparison, so every sample must report stable=0 regardless of the fixture;
+ * it exists only in a test build. */
 static bool layer_frames_stable(uint32_t *previous,
                                 const uint32_t *current,
                                 size_t count)
 {
 #ifdef OVADRIVE_TEST_MUTATE_FRAME
     if (count != 0U) {
-        previous[0] ^= UINT32_C(1);
+        previous[0] = current[0] ^ UINT32_C(1);
     }
 #endif
     return pcfx_video_frame_stable(previous, current, count);
