@@ -2,6 +2,8 @@
 
 #include "pcfx_disc.h"
 
+#include "ovadrive_portability.h"
+
 #include <errno.h>
 #include <fcntl.h>
 #include <stddef.h>
@@ -89,7 +91,7 @@ static enum pcfx_disc_refusal read_cue(const char *cue_path,
     size_t want;
     size_t got = 0;
     uint8_t extra;
-    int fd = open(cue_path, O_RDONLY | O_NONBLOCK);
+    int fd = open(cue_path, OVADRIVE_OPEN_READ);
 
     if (fd < 0) {
         return errno == ENOENT ? PCFX_DISC_REFUSED_MISSING
@@ -392,7 +394,7 @@ static enum pcfx_disc_refusal open_bin(const char *cue_path,
     struct stat info;
     enum pcfx_disc_refusal reason;
     int printed;
-    int flags = O_RDONLY | O_NONBLOCK;
+    int flags = OVADRIVE_OPEN_READ;
     int fd;
     uint64_t size;
     uint64_t sectors;

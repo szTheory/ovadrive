@@ -2,6 +2,7 @@
 
 #include "libretro.h"
 #include "ovadrive_media.h"
+#include "ovadrive_portability.h"
 #include "ovadrive_sha256.h"
 #include "pcfx_machine.h"
 
@@ -695,7 +696,7 @@ static bool read_file_span(const char *path, size_t expected, uint8_t **out,
         *token = "disc-null";
         return false;
     }
-    fd = open(path, O_RDONLY | O_NONBLOCK);
+    fd = open(path, OVADRIVE_OPEN_READ);
     if (fd < 0) {
         *token = errno == ENOENT ? "missing" : "unreadable";
         return false;
