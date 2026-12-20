@@ -451,6 +451,16 @@ static int run_layer_pair(struct pcfx_machine *unmasked,
             status = EXIT_GUEST_STOP;
             goto done;
         }
+        /* The attribution compares the two machines' frames, so the frame
+         * counters must advance together. A composition-path change that let
+         * the host-only BG0 mask alter timing would otherwise compare
+         * mismatched frames and could report a wrong visible layer with exit
+         * 0; fail closed instead. */
+        if (masked->video_frame.counter != unmasked->video_frame.counter) {
+            puts("outcome=host-error reason=lockstep");
+            status = EXIT_HOST_ERROR;
+            goto done;
+        }
         if (unmasked->video_frame.counter == last_counter) {
             continue;
         }
