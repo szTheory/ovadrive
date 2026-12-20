@@ -1,6 +1,12 @@
+#define _POSIX_C_SOURCE 200809L
+
 #include "libretro.h"
+#include "ovadrive_media.h"
+#include "ovadrive_sha256.h"
 #include "pcfx_machine.h"
 
+#include <errno.h>
+#include <fcntl.h>
 #include <inttypes.h>
 #include <limits.h>
 #include <stddef.h>
@@ -8,6 +14,8 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
+#include <unistd.h>
 
 /* The version has one tracked source, the VERSION file at the repository
  * root. Every build site passes it as -DOVADRIVE_VERSION; there is no compiled
@@ -21,6 +29,17 @@
 /* A seam frame interval is about 119,665 guest instructions (measured), so the
  * diagnostic budget cannot reach one; this cap still bounds every call. */
 #define OVADRIVE_SEAM_STEP_BUDGET UINT32_C(1000000)
+/* One fixed firmware name under the frontend's system directory. */
+#define OVADRIVE_PATH_BUFFER 4096U
+
+/* The published Mednafen PC-FX v1.00 digest. The witness may override it so a
+ * synthetic 1 MiB fixture can prove admission without a private BIOS. */
+#ifndef OVADRIVE_TEST_FIRMWARE_SHA256
+#define OVADRIVE_FIRMWARE_SHA256 \
+    "4b44ccf5d84cc83daa2e6a2bee00fdafa14eb58bdf5859e96d8861a891675417"
+#else
+#define OVADRIVE_FIRMWARE_SHA256 OVADRIVE_TEST_FIRMWARE_SHA256
+#endif
 
 static const uint8_t diagnostic_magic[8] = {
     UINT8_C(0x4f), UINT8_C(0x56), UINT8_C(0x41), UINT8_C(0x44),
@@ -36,7 +55,9 @@ static const uint8_t seam_magic[8] = {
 enum active_kind {
     ACTIVE_NONE = 0,
     ACTIVE_DIAGNOSTIC,
-    ACTIVE_SEAM
+    ACTIVE_SEAM,
+    ACTIVE_CUE,
+    ACTIVE_OVB
 };
 
 static enum active_kind active_kind;
@@ -44,6 +65,9 @@ static struct pcfx_diagnostic *active_diagnostic;
 static struct pcfx_machine *active_machine;
 static uint8_t *active_rom;
 static uint32_t *active_frame;
+/* The adapter-owned descriptor and container loader for the path routes. The
+ * machine borrows the view and, for a container, the loader bytes. */
+static struct ovadrive_media active_media = { .view = { .fd = -1 } };
 static retro_environment_t environment_callback;
 static retro_video_refresh_t video_callback;
 static retro_audio_sample_t audio_sample_callback;
@@ -114,24 +138,40 @@ static uint32_t poll_pad_mask(void)
 
 /* Installs the candidate content path and only then releases what the previous
  * kind owned, so exactly one path and one ownership set stay live. A null
- * candidate for a kind means no active content. */
+ * candidate for a kind means no active content. A container's loader bytes are
+ * owned by the copied media and freed by ovadrive_media_close. */
 static void activate_content(enum active_kind kind,
                              struct pcfx_diagnostic *diagnostic,
                              struct pcfx_machine *machine,
                              uint8_t *rom,
-                             uint32_t *frame)
+                             uint32_t *frame,
+                             const struct ovadrive_media *media)
 {
     enum active_kind previous_kind = active_kind;
     struct pcfx_diagnostic *previous_diagnostic = active_diagnostic;
     struct pcfx_machine *previous_machine = active_machine;
     uint8_t *previous_rom = active_rom;
     uint32_t *previous_frame = active_frame;
+    struct ovadrive_media previous_media = active_media;
 
     active_kind = kind;
     active_diagnostic = diagnostic;
     active_machine = machine;
     active_rom = rom;
     active_frame = frame;
+    if (media != NULL) {
+        active_media = *media;
+    } else {
+        active_media.view.fd = -1;
+        active_media.view.image_size = 0;
+        active_media.view.image_offset = 0;
+        active_media.view.sector_count = 0;
+        active_media.view.index01_file_sector = 0;
+        active_media.view.mode = 0;
+        active_media.view.present = false;
+        active_media.loader = NULL;
+        active_media.loader_size = 0;
+    }
 
     if (previous_kind == ACTIVE_DIAGNOSTIC) {
         pcfx_diagnostic_destroy(previous_diagnostic);
@@ -139,19 +179,35 @@ static void activate_content(enum active_kind kind,
         free(previous_machine);
         free(previous_rom);
         free(previous_frame);
+    } else if (previous_kind == ACTIVE_CUE || previous_kind == ACTIVE_OVB) {
+        free(previous_machine);
+        free(previous_rom);
+        free(previous_frame);
+        ovadrive_media_close(&previous_media);
     }
     guest_stop_logged = false;
 }
 
-/* Cold reset then enable, in that order: the reset clears the whole machine,
- * including the frame seam's enabled flag. */
-static bool seam_reset(struct pcfx_machine *machine, const uint8_t *rom)
+/* Cold reset then enable, then load the disc view: the reset clears the whole
+ * machine, including the frame seam's enabled flag and the borrowed disc. */
+static bool content_reset(struct pcfx_machine *machine, const uint8_t *rom,
+                          const struct pcfx_disc_view *view)
 {
     if (!pcfx_machine_reset(machine, rom, PCFX_ROM_SIZE)) {
         return false;
     }
     machine->video_frame.enabled = true;
+    if (view != NULL && view->present) {
+        if (!pcfx_machine_load_disc(machine, view)) {
+            return false;
+        }
+    }
     return true;
+}
+
+static bool seam_reset(struct pcfx_machine *machine, const uint8_t *rom)
+{
+    return content_reset(machine, rom, NULL);
 }
 
 static bool publish_outputs(const struct pcfx_diag_snapshot *snapshot)
@@ -341,9 +397,9 @@ void retro_get_system_info(struct retro_system_info *info)
     }
     info->library_name = "Ovadrive";
     info->library_version = OVADRIVE_VERSION;
-    info->valid_extensions = "ovd|ovm";
-    info->need_fullpath = false;
-    info->block_extract = false;
+    info->valid_extensions = "cue|ovb|ovd|ovm";
+    info->need_fullpath = true;
+    info->block_extract = true;
 }
 
 void retro_get_system_av_info(struct retro_system_av_info *info)
@@ -353,7 +409,8 @@ void retro_get_system_av_info(struct retro_system_av_info *info)
      * SET_GEOMETRY only moves the viewport, so seam content must report its
      * own 512x480 base here or the recording is initialized at the
      * diagnostic's 32x24. The maximum stays 512x480 for both kinds. */
-    bool seam = active_kind == ACTIVE_SEAM;
+    bool seam = active_kind == ACTIVE_SEAM || active_kind == ACTIVE_CUE ||
+                active_kind == ACTIVE_OVB;
     unsigned base_width = seam ? PCFX_VIDEO_FRAME_MAX_WIDTH
                                : PCFX_DIAG_FRAME_WIDTH;
     unsigned base_height = seam ? PCFX_VIDEO_FRAME_MAX_HEIGHT
@@ -396,6 +453,18 @@ void retro_reset(void)
         } else {
             log_message(RETRO_LOG_ERROR, "Ovadrive seam reset failed");
         }
+        return;
+    }
+    if ((active_kind == ACTIVE_CUE || active_kind == ACTIVE_OVB) &&
+        active_machine != NULL) {
+        const uint8_t *rom = active_kind == ACTIVE_OVB ? active_media.loader
+                                                       : active_rom;
+        if (rom != NULL &&
+            content_reset(active_machine, rom, &active_media.view)) {
+            guest_stop_logged = false;
+        } else {
+            log_message(RETRO_LOG_ERROR, "Ovadrive content reset failed");
+        }
     }
 }
 
@@ -406,7 +475,8 @@ void retro_run(void)
     uint32_t pad_mask;
     uint32_t scans_before;
     unsigned attempt;
-    if (active_kind == ACTIVE_SEAM) {
+    if (active_kind == ACTIVE_SEAM || active_kind == ACTIVE_CUE ||
+        active_kind == ACTIVE_OVB) {
         run_seam();
         return;
     }
@@ -499,7 +569,7 @@ static bool load_diagnostic(const struct retro_game_info *game)
         reject_content();
         return false;
     }
-    activate_content(ACTIVE_DIAGNOSTIC, candidate, NULL, NULL, NULL);
+    activate_content(ACTIVE_DIAGNOSTIC, candidate, NULL, NULL, NULL, NULL);
     describe_inputs();
     return true;
 }
@@ -540,20 +610,297 @@ static bool load_seam(const struct retro_game_info *game)
         log_message(RETRO_LOG_ERROR, "Ovadrive could not reset the seam machine");
         return false;
     }
-    activate_content(ACTIVE_SEAM, NULL, machine, rom, frame);
+    activate_content(ACTIVE_SEAM, NULL, machine, rom, frame, NULL);
     /* The seam guest never reads a pad: its pad scan has no controller
      * attached. It therefore advertises no input descriptors, and run_seam's
      * poll is per-call pacing only. */
     return true;
 }
 
+/* Case-insensitive extension check on the final path component. The token
+ * never appears in a log; the extension only chooses a route. */
+static bool path_has_extension(const char *path, const char *extension)
+{
+    size_t path_length;
+    size_t extension_length;
+    size_t index;
+
+    if (path == NULL || extension == NULL) {
+        return false;
+    }
+    path_length = strlen(path);
+    extension_length = strlen(extension);
+    if (path_length < extension_length + 1U) {
+        return false;
+    }
+    if (path[path_length - extension_length - 1U] != '.') {
+        return false;
+    }
+    for (index = 0U; index < extension_length; ++index) {
+        char character = path[path_length - extension_length + index];
+        if (character >= 'A' && character <= 'Z') {
+            character = (char)(character - 'A' + 'a');
+        }
+        if (character != extension[index]) {
+            return false;
+        }
+    }
+    return true;
+}
+
+static void log_refusal(const char *prefix, const char *token)
+{
+    char message[96];
+
+    if (token == NULL) {
+        return;
+    }
+    (void)snprintf(message, sizeof(message), "Ovadrive %s: %s", prefix, token);
+    log_message(RETRO_LOG_WARN, message);
+}
+
+/* Read exactly expected bytes from a regular file. The token is typed and
+ * path-free; it is the only thing a caller may log. */
+static bool read_file_span(const char *path, size_t expected, uint8_t **out,
+                           const char **token)
+{
+    struct stat info;
+    uint8_t *bytes;
+    size_t offset = 0U;
+    int fd;
+
+    *out = NULL;
+    *token = NULL;
+    if (path == NULL) {
+        *token = "disc-null";
+        return false;
+    }
+    fd = open(path, O_RDONLY | O_NONBLOCK);
+    if (fd < 0) {
+        *token = errno == ENOENT ? "missing" : "unreadable";
+        return false;
+    }
+    if (fstat(fd, &info) != 0) {
+        (void)close(fd);
+        *token = "unreadable";
+        return false;
+    }
+    if (!S_ISREG(info.st_mode)) {
+        (void)close(fd);
+        *token = "not-regular";
+        return false;
+    }
+    if (info.st_size > (off_t)expected) {
+        (void)close(fd);
+        *token = "oversized";
+        return false;
+    }
+    if (info.st_size < (off_t)expected) {
+        (void)close(fd);
+        *token = "short";
+        return false;
+    }
+    bytes = (uint8_t *)malloc(expected);
+    if (bytes == NULL) {
+        (void)close(fd);
+        *token = "unreadable";
+        return false;
+    }
+    while (offset < expected) {
+        ssize_t count = read(fd, bytes + offset, expected - offset);
+        if (count <= 0) {
+            free(bytes);
+            (void)close(fd);
+            *token = "unreadable";
+            return false;
+        }
+        offset += (size_t)count;
+    }
+    if (close(fd) != 0) {
+        free(bytes);
+        *token = "unreadable";
+        return false;
+    }
+    *out = bytes;
+    return true;
+}
+
+static const char *system_directory(void)
+{
+    const char *directory = NULL;
+
+    if (environment_callback == NULL ||
+        !environment_callback(RETRO_ENVIRONMENT_GET_SYSTEM_DIRECTORY,
+                              &directory) ||
+        directory == NULL) {
+        return NULL;
+    }
+    return directory;
+}
+
+/* The user-supplied pcfx.rom: exact 1 MiB, published digest, typed path-free
+ * refusal. The caller owns the returned buffer on success. */
+static const char *load_bios(const char *system_dir, uint8_t **out)
+{
+    char path[OVADRIVE_PATH_BUFFER];
+    uint8_t *bytes = NULL;
+    const char *token = NULL;
+    char digest[65];
+    int printed;
+
+    *out = NULL;
+    printed = snprintf(path, sizeof(path), "%s/pcfx.rom", system_dir);
+    if (printed <= 0 || (size_t)printed >= sizeof(path)) {
+        return "system-directory";
+    }
+    if (!read_file_span(path, (size_t)PCFX_ROM_SIZE, &bytes, &token)) {
+        return token;
+    }
+    ovadrive_sha256(bytes, (size_t)PCFX_ROM_SIZE, digest);
+    if (!ovadrive_sha256_hex_equals(digest, OVADRIVE_FIRMWARE_SHA256)) {
+        free(bytes);
+        return "wrong-identity";
+    }
+    *out = bytes;
+    return NULL;
+}
+
+static bool load_cue_path(const char *path)
+{
+    struct ovadrive_media media;
+    struct pcfx_machine *machine;
+    uint32_t *frame;
+    uint8_t *bios = NULL;
+    enum pcfx_disc_refusal reason = PCFX_DISC_OK;
+    const char *system_dir;
+    const char *token;
+
+    media.view.fd = -1;
+    system_dir = system_directory();
+    if (system_dir == NULL) {
+        log_refusal("firmware refused", "system-directory");
+        return false;
+    }
+    token = load_bios(system_dir, &bios);
+    if (token != NULL) {
+        log_refusal("firmware refused", token);
+        return false;
+    }
+    if (!ovadrive_media_open(path, &media, &reason)) {
+        free(bios);
+        log_refusal("disc refused", pcfx_disc_refusal_token(reason));
+        return false;
+    }
+    machine = (struct pcfx_machine *)malloc(sizeof(*machine));
+    frame = (uint32_t *)malloc((size_t)PCFX_VIDEO_FRAME_MAX_PIXELS *
+                               sizeof(*frame));
+    if (machine == NULL || frame == NULL) {
+        free(machine);
+        free(frame);
+        free(bios);
+        ovadrive_media_close(&media);
+        log_message(RETRO_LOG_ERROR,
+                    "Ovadrive could not allocate the cue content");
+        return false;
+    }
+    if (!content_reset(machine, bios, &media.view)) {
+        free(frame);
+        free(machine);
+        free(bios);
+        ovadrive_media_close(&media);
+        log_message(RETRO_LOG_ERROR, "Ovadrive could not reset the cue content");
+        return false;
+    }
+    activate_content(ACTIVE_CUE, NULL, machine, bios, frame, &media);
+    return true;
+}
+
+static bool load_ovb_path(const char *path)
+{
+    struct ovadrive_media media;
+    struct pcfx_machine *machine;
+    uint32_t *frame;
+    enum pcfx_disc_refusal reason = PCFX_DISC_OK;
+
+    media.view.fd = -1;
+    if (!ovadrive_media_open_ovb(path, &media, &reason)) {
+        log_refusal("disc refused", pcfx_disc_refusal_token(reason));
+        return false;
+    }
+    machine = (struct pcfx_machine *)malloc(sizeof(*machine));
+    frame = (uint32_t *)malloc((size_t)PCFX_VIDEO_FRAME_MAX_PIXELS *
+                               sizeof(*frame));
+    if (machine == NULL || frame == NULL) {
+        free(machine);
+        free(frame);
+        ovadrive_media_close(&media);
+        log_message(RETRO_LOG_ERROR,
+                    "Ovadrive could not allocate the container content");
+        return false;
+    }
+    if (!content_reset(machine, media.loader, &media.view)) {
+        free(frame);
+        free(machine);
+        ovadrive_media_close(&media);
+        log_message(RETRO_LOG_ERROR,
+                    "Ovadrive could not reset the container content");
+        return false;
+    }
+    activate_content(ACTIVE_OVB, NULL, machine, NULL, frame, &media);
+    return true;
+}
+
+/* The path route for the in-memory test fixtures: read the exact span, then
+ * reuse the same loader the direct ABI route uses. */
+static bool load_data_path(const char *path, size_t expected, bool diagnostic)
+{
+    struct retro_game_info game;
+    uint8_t *bytes = NULL;
+    const char *token = NULL;
+    bool loaded;
+
+    if (!read_file_span(path, expected, &bytes, &token)) {
+        log_refusal("content refused", token);
+        return false;
+    }
+    game.path = NULL;
+    game.data = bytes;
+    game.size = expected;
+    game.meta = NULL;
+    loaded = diagnostic ? load_diagnostic(&game) : load_seam(&game);
+    free(bytes);
+    return loaded;
+}
+
+static bool load_path(const char *path)
+{
+    if (path_has_extension(path, "cue")) {
+        return load_cue_path(path);
+    }
+    if (path_has_extension(path, "ovb")) {
+        return load_ovb_path(path);
+    }
+    if (path_has_extension(path, "ovd")) {
+        return load_data_path(path, (size_t)PCFX_DIAG_TRACK_SIZE, true);
+    }
+    if (path_has_extension(path, "ovm")) {
+        return load_data_path(path, (size_t)PCFX_ROM_SIZE, false);
+    }
+    if (path_has_extension(path, "bin")) {
+        log_refusal("content refused", "bare-bin");
+        return false;
+    }
+    log_refusal("content refused", "unsupported-extension");
+    return false;
+}
+
 bool retro_load_game(const struct retro_game_info *game)
 {
     enum retro_pixel_format pixel_format = RETRO_PIXEL_FORMAT_XRGB8888;
 
-    if (game == NULL || game->data == NULL || game->size == 0U) {
+    if (game == NULL) {
         log_message(RETRO_LOG_WARN,
-                    "Ovadrive rejected content: missing in-memory data span");
+                    "Ovadrive rejected content: missing game info");
         return false;
     }
     if (environment_callback == NULL ||
@@ -564,18 +911,33 @@ bool retro_load_game(const struct retro_game_info *game)
         return false;
     }
 
-    /* Routing is by content bytes, never the path: need_fullpath is false, so
-     * a frontend may pass a null path. */
-    if (game->size == PCFX_DIAG_TRACK_SIZE &&
-        memcmp(game->data, diagnostic_magic, sizeof(diagnostic_magic)) == 0) {
-        return load_diagnostic(game);
+    /* A non-NULL data span is the direct ABI test route and routes by content
+     * bytes. The frontend route has need_fullpath set, so it supplies a path
+     * and no data. */
+    if (game->data != NULL) {
+        if (game->size == 0U) {
+            log_message(RETRO_LOG_WARN,
+                        "Ovadrive rejected content: missing in-memory data span");
+            return false;
+        }
+        if (game->size == PCFX_DIAG_TRACK_SIZE &&
+            memcmp(game->data, diagnostic_magic, sizeof(diagnostic_magic)) ==
+                0) {
+            return load_diagnostic(game);
+        }
+        if (game->size == (size_t)PCFX_ROM_SIZE &&
+            memcmp(game->data, seam_magic, sizeof(seam_magic)) == 0) {
+            return load_seam(game);
+        }
+        reject_content();
+        return false;
     }
-    if (game->size == (size_t)PCFX_ROM_SIZE &&
-        memcmp(game->data, seam_magic, sizeof(seam_magic)) == 0) {
-        return load_seam(game);
+    if (game->path == NULL) {
+        log_message(RETRO_LOG_WARN,
+                    "Ovadrive rejected content: missing path and data span");
+        return false;
     }
-    reject_content();
-    return false;
+    return load_path(game->path);
 }
 
 bool retro_load_game_special(unsigned game_type,
@@ -590,7 +952,7 @@ bool retro_load_game_special(unsigned game_type,
 
 void retro_unload_game(void)
 {
-    activate_content(ACTIVE_NONE, NULL, NULL, NULL, NULL);
+    activate_content(ACTIVE_NONE, NULL, NULL, NULL, NULL, NULL);
 }
 
 unsigned retro_get_region(void)
