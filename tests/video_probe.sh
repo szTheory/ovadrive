@@ -19,7 +19,7 @@ cases=0
 o2_objects="$scratch/objects-o2"
 san_objects="$scratch/objects-san"
 mkdir -p "$o2_objects" "$san_objects"
-for source in pcfx_machine pcfx_adpcm pcfx_video pcfx_disc; do
+for source in pcfx_machine pcfx_adpcm pcfx_video pcfx_disc ovadrive_sha256; do
     $cc -std=c11 -O2 -Wall -Wextra -Wpedantic -Werror -Isrc \
         -c "src/$source.c" -o "$o2_objects/$source.o"
     $clang -std=c11 -O2 -Wall -Wextra -Wpedantic -Werror \
@@ -199,7 +199,7 @@ build() {
     done
     $compiler -std=c11 -O2 -Wall -Wextra -Wpedantic -Werror -Isrc \
         "$objects/pcfx_machine.o" "$objects/pcfx_adpcm.o" "$objects/pcfx_video.o" \
-        "$objects/pcfx_disc.o" \
+        "$objects/pcfx_disc.o" "$objects/ovadrive_sha256.o" \
         tools/video-probe.c -DOVADRIVE_TEST_FIRMWARE_SHA256="\"$digest_value\"" \
         "$@" -o "$binary"
 }
