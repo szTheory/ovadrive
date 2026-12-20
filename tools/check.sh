@@ -586,7 +586,7 @@ o2_flags="$o0_flags -O2"
 san_flags='-std=c11 -Wall -Wextra -Wpedantic -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -fno-omit-frame-pointer -Isrc'
 obj=$scratch/objects
 mkdir -p "$obj/o0" "$obj/o2" "$obj/san"
-for source in pcfx_machine pcfx_adpcm pcfx_video pcfx_disc ovadrive_media; do
+for source in pcfx_machine pcfx_adpcm pcfx_video pcfx_disc ovadrive_media ovadrive_sha256; do
     "$cc_command" $o0_flags -c "src/$source.c" -o "$obj/o0/$source.o"
     "$cc_command" $o2_flags -c "src/$source.c" -o "$obj/o2/$source.o"
     "$clang_command" $san_flags -c "src/$source.c" -o "$obj/san/$source.o"
@@ -606,7 +606,7 @@ link_o0() {
     "$link_compiler" $o0_flags \
         "$obj/o0/pcfx_machine.o" "$obj/o0/pcfx_adpcm.o" \
         "$obj/o0/pcfx_video.o" "$obj/o0/pcfx_disc.o" \
-        "$obj/o0/ovadrive_media.o" "$@"
+        "$obj/o0/ovadrive_media.o" "$obj/o0/ovadrive_sha256.o" "$@"
 }
 link_o2() {
     link_compiler=$1
@@ -614,7 +614,8 @@ link_o2() {
     "$link_compiler" $o2_flags \
         "$obj/o2/pcfx_machine.o" "$obj/o2/pcfx_adpcm.o" \
         "$obj/o2/pcfx_video.o" "$obj/o2/pcfx_disc.o" \
-        "$obj/o2/ovadrive_media.o" "$obj/o2/pcfx_diagnostic.o" "$@"
+        "$obj/o2/ovadrive_media.o" "$obj/o2/ovadrive_sha256.o" \
+        "$obj/o2/pcfx_diagnostic.o" "$@"
 }
 link_o2_plain() {
     link_compiler=$1
@@ -622,7 +623,7 @@ link_o2_plain() {
     "$link_compiler" $o2_flags \
         "$obj/o2/pcfx_machine.o" "$obj/o2/pcfx_adpcm.o" \
         "$obj/o2/pcfx_video.o" "$obj/o2/pcfx_disc.o" \
-        "$obj/o2/ovadrive_media.o" "$@"
+        "$obj/o2/ovadrive_media.o" "$obj/o2/ovadrive_sha256.o" "$@"
 }
 link_san() {
     link_compiler=$1
@@ -630,7 +631,8 @@ link_san() {
     "$link_compiler" $san_flags \
         "$obj/san/pcfx_machine.o" "$obj/san/pcfx_adpcm.o" \
         "$obj/san/pcfx_video.o" "$obj/san/pcfx_disc.o" \
-        "$obj/san/ovadrive_media.o" "$obj/san/pcfx_diagnostic.o" "$@"
+        "$obj/san/ovadrive_media.o" "$obj/san/ovadrive_sha256.o" \
+        "$obj/san/pcfx_diagnostic.o" "$@"
 }
 link_san_plain() {
     link_compiler=$1
@@ -638,7 +640,7 @@ link_san_plain() {
     "$link_compiler" $san_flags \
         "$obj/san/pcfx_machine.o" "$obj/san/pcfx_adpcm.o" \
         "$obj/san/pcfx_video.o" "$obj/san/pcfx_disc.o" \
-        "$obj/san/ovadrive_media.o" "$@"
+        "$obj/san/ovadrive_media.o" "$obj/san/ovadrive_sha256.o" "$@"
 }
 stage_end
 
@@ -935,7 +937,7 @@ fi
 pass analyzer-planted-control
 
 analyzed='src/pcfx_machine.c src/pcfx_adpcm.c src/pcfx_video.c src/pcfx_diagnostic.c
-    src/pcfx_disc.c src/ovadrive_media.c
+    src/pcfx_disc.c src/ovadrive_media.c src/ovadrive_sha256.c
     src/ovadrive_libretro.c tests/reset_witness.c tests/v810_witness.c
     tests/data_disc_witness.c tests/disc_witness.c tests/libretro_witness.c
     tests/video_probe_witness.c tests/video_frame_witness.c'
