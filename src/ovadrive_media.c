@@ -2,6 +2,7 @@
 
 #include "ovadrive_media.h"
 
+#include "ovadrive_portability.h"
 #include "pcfx_machine.h"
 
 #include <errno.h>
@@ -118,7 +119,7 @@ bool ovadrive_media_open_ovb(const char *path,
         *reason = PCFX_DISC_REFUSED_NULL;
         return false;
     }
-    fd = open(path, O_RDONLY | O_NONBLOCK);
+    fd = open(path, OVADRIVE_OPEN_READ);
     if (fd < 0) {
         *reason = errno == ENOENT ? PCFX_DISC_REFUSED_MISSING
                                   : PCFX_DISC_REFUSED_UNREADABLE;
