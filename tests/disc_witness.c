@@ -4,6 +4,7 @@
 #include "pcfx_disc.h"
 
 #include <dirent.h>
+#include <fcntl.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -15,6 +16,13 @@ static unsigned failures;
 static bool quiet;
 
 static const char boot_magic[] = "PC-FX:Hu_CD-ROM ";
+
+enum image_kind {
+    IMAGE_NORMAL = 0,
+    IMAGE_SHIFT,
+    IMAGE_FORM2,
+    IMAGE_MUTATE
+};
 
 static void report_test(const char *name, bool passed, const char *detail)
 {
@@ -51,6 +59,18 @@ static bool make_scratch(char path[4096])
     return false;
 }
 
+static bool begin_case(const char *root, const char *name, char dir[4096])
+{
+    int printed = snprintf(dir, 4096, "%s/%s", root, name);
+    return printed > 0 && (size_t)printed < 4096 && mkdir(dir, 0700) == 0;
+}
+
+static void case_paths(const char *dir, char cue[4096], char bin[4096])
+{
+    (void)snprintf(cue, 4096, "%s/disc.cue", dir);
+    (void)snprintf(bin, 4096, "%s/disc.bin", dir);
+}
+
 static bool write_bytes(const char *path, const void *bytes, size_t size)
 {
     FILE *file = fopen(path, "wb");
@@ -71,6 +91,26 @@ static bool write_text(const char *path, const char *text)
     return write_bytes(path, text, strlen(text));
 }
 
+static bool create_empty(const char *path)
+{
+    return write_bytes(path, "", 0U);
+}
+
+static bool create_sparse(const char *path, size_t size)
+{
+    int fd = open(path, O_WRONLY | O_CREAT | O_TRUNC, 0600);
+    bool ok;
+
+    if (fd < 0) {
+        return false;
+    }
+    ok = ftruncate(fd, (off_t)size) == 0;
+    if (close(fd) != 0) {
+        ok = false;
+    }
+    return ok;
+}
+
 static void bcd(uint8_t *out, unsigned value)
 {
     *out = (uint8_t)(((value / 10U) << 4) | (value % 10U));
@@ -80,7 +120,7 @@ static void fill_user(uint8_t user[PCFX_DISC_USER_SIZE], uint32_t logical_lba)
 {
     memset(user, 0, PCFX_DISC_USER_SIZE);
     if (logical_lba == 0U) {
-        memcpy(user, boot_magic, sizeof(boot_magic));
+        memcpy(user, boot_magic, sizeof(boot_magic) - 1U);
     }
     user[100] = (uint8_t)(0x10U + logical_lba);
 }
@@ -104,22 +144,69 @@ static void build_sector(uint8_t raw[PCFX_DISC_SECTOR_SIZE],
     memcpy(raw + user_offset, user, PCFX_DISC_USER_SIZE);
 }
 
-static bool build_image(uint8_t *image,
+static bool write_image(const char *path,
                         uint32_t sectors,
                         uint32_t index01,
-                        uint8_t mode)
+                        uint8_t mode,
+                        enum image_kind kind)
 {
+    size_t size = (size_t)sectors * PCFX_DISC_SECTOR_SIZE;
+    uint8_t *image = malloc(size);
     uint32_t index;
+    bool ok;
 
+    if (image == NULL) {
+        return false;
+    }
     for (index = 0; index < sectors; ++index) {
         uint8_t user[PCFX_DISC_USER_SIZE];
-        uint32_t logical = index >= index01 ? index - index01 : 0U;
+        size_t base = (size_t)index * PCFX_DISC_SECTOR_SIZE;
 
-        fill_user(user, logical);
-        build_sector(image + (size_t)index * PCFX_DISC_SECTOR_SIZE, index,
-                     mode, user);
+        if (index >= index01) {
+            uint32_t logical = index - index01;
+            fill_user(user, kind == IMAGE_SHIFT ? logical + 1U : logical);
+        } else {
+            memset(user, 0xAA, sizeof(user));
+        }
+        build_sector(image + base, index, mode, user);
+        if (kind == IMAGE_FORM2) {
+            image[base + 18U] |= 0x20U;
+        }
     }
-    return true;
+    if (kind == IMAGE_MUTATE) {
+        image[16U] ^= 0x01U; /* the first boot-header byte */
+    }
+    ok = write_bytes(path, image, size);
+    free(image);
+    return ok;
+}
+
+static bool write_cue_file(const char *path,
+                           const char *file_token,
+                           const char *track_mode,
+                           const char *index)
+{
+    char text[1024];
+    int printed = snprintf(text, sizeof(text),
+                           "FILE %s BINARY\nTRACK 01 %s\nINDEX 01 %s\n",
+                           file_token, track_mode, index);
+    return printed > 0 && (size_t)printed < sizeof(text) &&
+           write_text(path, text);
+}
+
+static bool expect_refusal(const char *cue_path,
+                           enum pcfx_disc_refusal expected)
+{
+    struct ovadrive_media media;
+    enum pcfx_disc_refusal reason = PCFX_DISC_OK;
+    bool opened;
+
+    media.view.fd = -1;
+    opened = ovadrive_media_open(cue_path, &media, &reason);
+    if (opened) {
+        ovadrive_media_close(&media);
+    }
+    return !opened && reason == expected;
 }
 
 static void remove_tree(const char *path)
@@ -153,47 +240,35 @@ static void remove_tree(const char *path)
     (void)rmdir(path);
 }
 
-static bool expect_read(const struct pcfx_disc_view *view,
-                        uint32_t lba,
-                        uint8_t out[PCFX_DISC_USER_SIZE])
-{
-    return pcfx_disc_read_logical_sector(view, lba, out);
-}
-
 static void test_mode1_end_to_end(const char *root)
 {
+    char dir[4096];
     char cue[4096];
     char bin[4096];
-    uint8_t image[3U * PCFX_DISC_SECTOR_SIZE];
     uint8_t out0[PCFX_DISC_USER_SIZE];
     uint8_t out1[PCFX_DISC_USER_SIZE];
     uint8_t out2[PCFX_DISC_USER_SIZE];
     uint8_t extra[PCFX_DISC_USER_SIZE];
     struct ovadrive_media media;
     enum pcfx_disc_refusal reason = PCFX_DISC_OK;
-
-    media.view.fd = -1;
     bool passed;
 
-    (void)snprintf(cue, sizeof(cue), "%s/disc.cue", root);
-    (void)snprintf(bin, sizeof(bin), "%s/disc.bin", root);
-    build_image(image, 3U, 0U, 1U);
-    passed = write_bytes(bin, image, sizeof(image)) &&
-             write_text(cue,
-                        "FILE disc.bin BINARY\n"
-                        "TRACK 01 MODE1/2352\n"
-                        "INDEX 01 00:00:00\n");
-    passed = passed && ovadrive_media_open(cue, &media, &reason) &&
+    media.view.fd = -1;
+    passed = begin_case(root, "mode1", dir);
+    case_paths(dir, cue, bin);
+    passed = passed && write_image(bin, 3U, 0U, 1U, IMAGE_NORMAL) &&
+             write_cue_file(cue, "disc.bin", "MODE1/2352", "00:00:00") &&
+             ovadrive_media_open(cue, &media, &reason) &&
              media.view.present && media.view.fd >= 0 &&
              media.view.sector_count == 3U && media.view.mode == 1U &&
              media.view.index01_file_sector == 0U &&
-             expect_read(&media.view, 0U, out0) &&
-             expect_read(&media.view, 1U, out1) &&
-             expect_read(&media.view, 2U, out2) &&
+             pcfx_disc_read_logical_sector(&media.view, 0U, out0) &&
+             pcfx_disc_read_logical_sector(&media.view, 1U, out1) &&
+             pcfx_disc_read_logical_sector(&media.view, 2U, out2) &&
              memcmp(out0, boot_magic, sizeof(boot_magic) - 1U) == 0 &&
              out0[100] == 0x10U && out1[100] == 0x11U && out2[100] == 0x12U &&
              out0[100] != out1[100] && out1[100] != out2[100] &&
-             !expect_read(&media.view, 3U, extra);
+             !pcfx_disc_read_logical_sector(&media.view, 3U, extra);
     ovadrive_media_close(&media);
     report_test("MODE1/2352 admits and LBA 0/1/2 read distinct user data",
                 passed, passed ? NULL : "cue admission or sector read failed");
@@ -201,56 +276,106 @@ static void test_mode1_end_to_end(const char *root)
 
 static void test_quoted_file(const char *root)
 {
+    char dir[4096];
     char cue[4096];
     char bin[4096];
-    uint8_t image[PCFX_DISC_SECTOR_SIZE];
     uint8_t out[PCFX_DISC_USER_SIZE];
     struct ovadrive_media media;
     enum pcfx_disc_refusal reason = PCFX_DISC_OK;
-
-    media.view.fd = -1;
     bool passed;
 
-    (void)snprintf(cue, sizeof(cue), "%s/quoted.cue", root);
-    (void)snprintf(bin, sizeof(bin), "%s/quoted.bin", root);
-    build_image(image, 1U, 0U, 1U);
-    passed = write_bytes(bin, image, sizeof(image)) &&
-             write_text(cue,
-                        "FILE \"quoted.bin\" BINARY\n"
-                        "TRACK 01 MODE1/2352\n"
-                        "INDEX 01 00:00:00\n") &&
+    media.view.fd = -1;
+    passed = begin_case(root, "quoted", dir);
+    case_paths(dir, cue, bin);
+    passed = passed && write_image(bin, 1U, 0U, 1U, IMAGE_NORMAL) &&
+             write_cue_file(cue, "\"disc.bin\"", "MODE1/2352", "00:00:00") &&
              ovadrive_media_open(cue, &media, &reason) &&
              media.view.present && media.view.sector_count == 1U &&
-             expect_read(&media.view, 0U, out) &&
+             pcfx_disc_read_logical_sector(&media.view, 0U, out) &&
              memcmp(out, boot_magic, sizeof(boot_magic) - 1U) == 0;
     ovadrive_media_close(&media);
     report_test("a quoted FILE token admits", passed,
                 passed ? NULL : "quoted FILE cue did not admit");
 }
 
-static void test_mode1_user_bit5(const char *root)
+static void test_mode2_form1(const char *root)
 {
+    char dir[4096];
     char cue[4096];
     char bin[4096];
-    uint8_t image[PCFX_DISC_SECTOR_SIZE];
+    uint8_t out0[PCFX_DISC_USER_SIZE];
+    uint8_t out1[PCFX_DISC_USER_SIZE];
+    uint8_t out2[PCFX_DISC_USER_SIZE];
+    struct ovadrive_media media;
+    enum pcfx_disc_refusal reason = PCFX_DISC_OK;
+    bool passed;
+
+    media.view.fd = -1;
+    passed = begin_case(root, "mode2", dir);
+    case_paths(dir, cue, bin);
+    passed = passed && write_image(bin, 3U, 0U, 2U, IMAGE_NORMAL) &&
+             write_cue_file(cue, "disc.bin", "MODE2/2352", "00:00:00") &&
+             ovadrive_media_open(cue, &media, &reason) &&
+             media.view.mode == 2U &&
+             pcfx_disc_read_logical_sector(&media.view, 0U, out0) &&
+             pcfx_disc_read_logical_sector(&media.view, 1U, out1) &&
+             pcfx_disc_read_logical_sector(&media.view, 2U, out2) &&
+             memcmp(out0, boot_magic, sizeof(boot_magic) - 1U) == 0 &&
+             out0[100] == 0x10U && out1[100] == 0x11U && out2[100] == 0x12U;
+    ovadrive_media_close(&media);
+    report_test("MODE2/2352 Form 1 reads user data at raw offset 24", passed,
+                passed ? NULL : "Mode 2 user data was not at raw offset 24");
+}
+
+static void test_pregap_index(const char *root)
+{
+    char dir[4096];
+    char cue[4096];
+    char bin[4096];
+    uint8_t out0[PCFX_DISC_USER_SIZE];
+    uint8_t out1[PCFX_DISC_USER_SIZE];
+    uint8_t out2[PCFX_DISC_USER_SIZE];
+    uint8_t extra[PCFX_DISC_USER_SIZE];
+    struct ovadrive_media media;
+    enum pcfx_disc_refusal reason = PCFX_DISC_OK;
+    bool passed;
+
+    media.view.fd = -1;
+    passed = begin_case(root, "pregap", dir);
+    case_paths(dir, cue, bin);
+    passed = passed && write_image(bin, 153U, 150U, 1U, IMAGE_NORMAL) &&
+             write_cue_file(cue, "disc.bin", "MODE1/2352", "00:02:00") &&
+             ovadrive_media_open(cue, &media, &reason) &&
+             media.view.sector_count == 153U &&
+             media.view.index01_file_sector == 150U &&
+             pcfx_disc_read_logical_sector(&media.view, 0U, out0) &&
+             pcfx_disc_read_logical_sector(&media.view, 1U, out1) &&
+             pcfx_disc_read_logical_sector(&media.view, 2U, out2) &&
+             memcmp(out0, boot_magic, sizeof(boot_magic) - 1U) == 0 &&
+             out0[100] == 0x10U && out1[100] == 0x11U && out2[100] == 0x12U &&
+             !pcfx_disc_read_logical_sector(&media.view, 3U, extra);
+    ovadrive_media_close(&media);
+    report_test("INDEX 01 00:02:00 applies the 150-sector pregap once", passed,
+                passed ? NULL : "pregap mapping was applied zero or twice");
+}
+
+static void test_mode1_user_bit5(const char *root)
+{
+    char dir[4096];
+    char cue[4096];
+    char bin[4096];
     uint8_t out[PCFX_DISC_USER_SIZE];
     struct ovadrive_media media;
     enum pcfx_disc_refusal reason = PCFX_DISC_OK;
-
-    media.view.fd = -1;
     bool passed;
 
-    (void)snprintf(cue, sizeof(cue), "%s/bit5.cue", root);
-    (void)snprintf(bin, sizeof(bin), "%s/bit5.bin", root);
-    build_image(image, 1U, 0U, 1U);
-    image[16U + 2U] |= 0x20U; /* user byte 2, which is raw offset 18 */
-    passed = write_bytes(bin, image, sizeof(image)) &&
-             write_text(cue,
-                        "FILE bit5.bin BINARY\n"
-                        "TRACK 01 MODE1/2352\n"
-                        "INDEX 01 00:00:00\n") &&
+    media.view.fd = -1;
+    passed = begin_case(root, "bit5", dir);
+    case_paths(dir, cue, bin);
+    passed = passed && write_image(bin, 1U, 0U, 1U, IMAGE_NORMAL) &&
+             write_cue_file(cue, "disc.bin", "MODE1/2352", "00:00:00") &&
              ovadrive_media_open(cue, &media, &reason) &&
-             expect_read(&media.view, 0U, out) &&
+             pcfx_disc_read_logical_sector(&media.view, 0U, out) &&
              (out[2] & 0x20U) != 0U &&
              memcmp(out, boot_magic, sizeof(boot_magic) - 1U) == 0;
     ovadrive_media_close(&media);
@@ -260,28 +385,414 @@ static void test_mode1_user_bit5(const char *root)
 
 static void test_mode_mismatch(const char *root)
 {
+    char dir[4096];
     char cue[4096];
     char bin[4096];
-    uint8_t image[PCFX_DISC_SECTOR_SIZE];
-    struct ovadrive_media media;
-    enum pcfx_disc_refusal reason = PCFX_DISC_OK;
-
-    media.view.fd = -1;
     bool passed;
 
-    (void)snprintf(cue, sizeof(cue), "%s/mismatch.cue", root);
-    (void)snprintf(bin, sizeof(bin), "%s/mismatch.bin", root);
-    build_image(image, 1U, 0U, 2U); /* image says mode 2, cue says mode 1 */
-    passed = write_bytes(bin, image, sizeof(image)) &&
-             write_text(cue,
-                        "FILE mismatch.bin BINARY\n"
-                        "TRACK 01 MODE1/2352\n"
-                        "INDEX 01 00:00:00\n") &&
-             !ovadrive_media_open(cue, &media, &reason) &&
-             reason == PCFX_DISC_REFUSED_MODE_MISMATCH;
-    ovadrive_media_close(&media);
+    passed = begin_case(root, "mismatch", dir);
+    case_paths(dir, cue, bin);
+    passed = passed && write_image(bin, 1U, 0U, 2U, IMAGE_NORMAL) &&
+             write_cue_file(cue, "disc.bin", "MODE1/2352", "00:00:00") &&
+             expect_refusal(cue, PCFX_DISC_REFUSED_MODE_MISMATCH);
     report_test("a cue and image mode mismatch is refused", passed,
                 passed ? NULL : "mode mismatch was not refused");
+}
+
+static void test_form2(const char *root)
+{
+    char dir[4096];
+    char cue[4096];
+    char bin[4096];
+    bool passed;
+
+    passed = begin_case(root, "form2", dir);
+    case_paths(dir, cue, bin);
+    passed = passed && write_image(bin, 1U, 0U, 2U, IMAGE_FORM2) &&
+             write_cue_file(cue, "disc.bin", "MODE2/2352", "00:00:00") &&
+             expect_refusal(cue, PCFX_DISC_REFUSED_FORM2);
+    report_test("a Mode 2 Form 2 sector is refused", passed,
+                passed ? NULL : "Form 2 was not refused");
+}
+
+static void test_mode_refusals(const char *root)
+{
+    static const struct {
+        const char *mode;
+        enum pcfx_disc_refusal expected;
+    } cases[] = {
+        { "MODE1/2048", PCFX_DISC_REFUSED_MODE_2048 },
+        { "MODE2/2048", PCFX_DISC_REFUSED_MODE_2048 },
+        { "MODE2/2336", PCFX_DISC_REFUSED_MODE_2336 },
+        { "MODE2/2324", PCFX_DISC_REFUSED_MODE_2324 },
+        { "AUDIO", PCFX_DISC_REFUSED_MODE_AUDIO }
+    };
+    bool passed = true;
+    size_t index;
+
+    for (index = 0; index < sizeof(cases) / sizeof(cases[0]); ++index) {
+        char name[32];
+        char dir[4096];
+        char cue[4096];
+        char bin[4096];
+
+        (void)snprintf(name, sizeof(name), "mode-%zu", index);
+        passed = passed && begin_case(root, name, dir);
+        case_paths(dir, cue, bin);
+        passed = passed &&
+                 write_cue_file(cue, "disc.bin", cases[index].mode,
+                                "00:00:00") &&
+                 expect_refusal(cue, cases[index].expected);
+    }
+    report_test("unsupported track modes are refused with typed tokens",
+                passed, passed ? NULL : "a refused mode was admitted");
+}
+
+static void test_multitrack(const char *root)
+{
+    char dir[4096];
+    char cue[4096];
+    char bin[4096];
+    bool passed;
+
+    passed = begin_case(root, "multitrack", dir);
+    case_paths(dir, cue, bin);
+    passed = passed &&
+             write_text(cue,
+                        "FILE disc.bin BINARY\n"
+                        "TRACK 01 MODE1/2352\n"
+                        "TRACK 02 MODE1/2352\n"
+                        "INDEX 01 00:00:00\n") &&
+             expect_refusal(cue, PCFX_DISC_REFUSED_MULTITRACK);
+    report_test("a second TRACK line is refused as multi-track", passed,
+                passed ? NULL : "a multi-track cue was admitted");
+}
+
+static void test_malformed(const char *root)
+{
+    char dir[4096];
+    char cue[4096];
+    char bin[4096];
+    bool passed;
+
+    passed = begin_case(root, "malformed", dir);
+    case_paths(dir, cue, bin);
+    passed = passed &&
+             write_text(cue,
+                        "FILE disc.bin BINARY\n"
+                        "TRACK 01 MODE1/2352\n"
+                        "INDEX 01 00:00:00\n"
+                        "GARBAGE\n") &&
+             expect_refusal(cue, PCFX_DISC_REFUSED_MALFORMED);
+    report_test("a malformed line is refused", passed,
+                passed ? NULL : "a malformed line was admitted");
+}
+
+static void test_empty_cue(const char *root)
+{
+    char dir[4096];
+    char cue[4096];
+    char bin[4096];
+    bool passed;
+
+    passed = begin_case(root, "empty-cue", dir);
+    case_paths(dir, cue, bin);
+    passed = passed && create_empty(cue) &&
+             expect_refusal(cue, PCFX_DISC_REFUSED_EMPTY);
+    report_test("an empty cue is refused", passed,
+                passed ? NULL : "an empty cue was admitted");
+}
+
+static void test_oversized_cue(const char *root)
+{
+    char dir[4096];
+    char cue[4096];
+    char bin[4096];
+    bool passed;
+
+    passed = begin_case(root, "huge-cue", dir);
+    case_paths(dir, cue, bin);
+    passed = passed && create_sparse(cue, 100U * 1024U * 1024U) &&
+             expect_refusal(cue, PCFX_DISC_REFUSED_OVERSIZED);
+    report_test("a 100 MiB cue is refused as oversized", passed,
+                passed ? NULL : "an oversized cue was admitted");
+}
+
+static void test_long_line(const char *root)
+{
+    char dir[4096];
+    char cue[4096];
+    char bin[4096];
+    char text[640];
+    bool passed;
+
+    passed = begin_case(root, "long-line", dir);
+    case_paths(dir, cue, bin);
+    memset(text, 'a', 600U);
+    text[600] = '\n';
+    text[601] = '\0';
+    passed = passed && write_text(cue, text) &&
+             expect_refusal(cue, PCFX_DISC_REFUSED_LINE);
+    report_test("an over-long line is refused", passed,
+                passed ? NULL : "an over-long line was admitted");
+}
+
+static void test_long_token(const char *root)
+{
+    char dir[4096];
+    char cue[4096];
+    char bin[4096];
+    char text[512];
+    int length;
+    bool passed;
+
+    passed = begin_case(root, "long-token", dir);
+    case_paths(dir, cue, bin);
+    length = snprintf(text, sizeof(text), "FILE ");
+    memset(text + length, 'a', 300U);
+    length += 300;
+    memcpy(text + length, ".bin BINARY\n", 12U);
+    length += 12;
+    text[length] = '\0';
+    passed = passed && write_text(cue, text) &&
+             expect_refusal(cue, PCFX_DISC_REFUSED_TOKEN);
+    report_test("an over-long FILE token is refused", passed,
+                passed ? NULL : "an over-long token was admitted");
+}
+
+static void test_path_refusals(const char *root)
+{
+    static const char *const tokens[] = {
+        "/etc/passwd",
+        "../disc.bin",
+        "sub/disc.bin",
+        "disc*.bin",
+        "disc?.bin",
+        "disc[0].bin",
+        "C:disc.bin"
+    };
+    bool passed = true;
+    size_t index;
+
+    for (index = 0; index < sizeof(tokens) / sizeof(tokens[0]); ++index) {
+        char name[32];
+        char dir[4096];
+        char cue[4096];
+        char bin[4096];
+
+        (void)snprintf(name, sizeof(name), "path-%zu", index);
+        passed = passed && begin_case(root, name, dir);
+        case_paths(dir, cue, bin);
+        passed = passed &&
+                 write_cue_file(cue, tokens[index], "MODE1/2352",
+                                "00:00:00") &&
+                 expect_refusal(cue, PCFX_DISC_REFUSED_PATH);
+    }
+    report_test("an absolute, parent, separator or wildcard .bin token is refused",
+                passed, passed ? NULL : "an unsafe .bin token was admitted");
+}
+
+static void test_symlink(const char *root)
+{
+    char dir[4096];
+    char cue[4096];
+    char bin[4096];
+    char real[4096];
+    bool passed;
+
+    passed = begin_case(root, "symlink", dir);
+    case_paths(dir, cue, bin);
+    (void)snprintf(real, sizeof(real), "%s/real.bin", dir);
+    passed = passed && write_image(real, 1U, 0U, 1U, IMAGE_NORMAL) &&
+             symlink("real.bin", bin) == 0 &&
+             write_cue_file(cue, "disc.bin", "MODE1/2352", "00:00:00") &&
+             expect_refusal(cue, PCFX_DISC_REFUSED_SYMLINK);
+    report_test("a symlink .bin is refused", passed,
+                passed ? NULL : "a symlink .bin was admitted");
+}
+
+static void test_non_regular(const char *root)
+{
+    char dir[4096];
+    char cue[4096];
+    char bin[4096];
+    bool passed;
+
+    passed = begin_case(root, "non-regular", dir);
+    case_paths(dir, cue, bin);
+    passed = passed && mkdir(bin, 0700) == 0 &&
+             write_cue_file(cue, "disc.bin", "MODE1/2352", "00:00:00") &&
+             expect_refusal(cue, PCFX_DISC_REFUSED_BIN_NOT_REGULAR);
+    report_test("a non-regular .bin is refused", passed,
+                passed ? NULL : "a non-regular .bin was admitted");
+}
+
+static void test_not_2352(const char *root)
+{
+    char dir[4096];
+    char cue[4096];
+    char bin[4096];
+    bool passed;
+
+    passed = begin_case(root, "not-2352", dir);
+    case_paths(dir, cue, bin);
+    passed = passed &&
+             create_sparse(bin, 3U * PCFX_DISC_SECTOR_SIZE + 1U) &&
+             write_cue_file(cue, "disc.bin", "MODE1/2352", "00:00:00") &&
+             expect_refusal(cue, PCFX_DISC_REFUSED_NOT_2352);
+    report_test("a non-2352-multiple image is refused", passed,
+                passed ? NULL : "a non-2352-multiple image was admitted");
+}
+
+static void test_empty_image(const char *root)
+{
+    char dir[4096];
+    char cue[4096];
+    char bin[4096];
+    bool passed;
+
+    passed = begin_case(root, "empty-image", dir);
+    case_paths(dir, cue, bin);
+    passed = passed && create_empty(bin) &&
+             write_cue_file(cue, "disc.bin", "MODE1/2352", "00:00:00") &&
+             expect_refusal(cue, PCFX_DISC_REFUSED_EMPTY);
+    report_test("an empty image is refused", passed,
+                passed ? NULL : "an empty image was admitted");
+}
+
+static void test_bare_bin(const char *root)
+{
+    char dir[4096];
+    char cue[4096];
+    char bin[4096];
+    struct ovadrive_media media;
+    enum pcfx_disc_refusal reason = PCFX_DISC_OK;
+    bool passed;
+
+    media.view.fd = -1;
+    passed = begin_case(root, "bare-bin", dir);
+    case_paths(dir, cue, bin);
+    passed = passed && write_image(bin, 1U, 0U, 1U, IMAGE_NORMAL) &&
+             !ovadrive_media_open(bin, &media, &reason) &&
+             reason == PCFX_DISC_REFUSED_NOT_CUE;
+    ovadrive_media_close(&media);
+    report_test("a bare .bin path is refused", passed,
+                passed ? NULL : "a bare .bin path was admitted");
+}
+
+static void test_one_sector_image(const char *root)
+{
+    char dir[4096];
+    char cue[4096];
+    char bin[4096];
+    uint8_t out[PCFX_DISC_USER_SIZE];
+    struct ovadrive_media media;
+    enum pcfx_disc_refusal reason = PCFX_DISC_OK;
+    bool passed;
+
+    media.view.fd = -1;
+    passed = begin_case(root, "one-sector", dir);
+    case_paths(dir, cue, bin);
+    passed = passed && write_image(bin, 1U, 0U, 1U, IMAGE_NORMAL) &&
+             write_cue_file(cue, "disc.bin", "MODE1/2352", "00:00:00") &&
+             ovadrive_media_open(cue, &media, &reason) &&
+             media.view.sector_count == 1U &&
+             pcfx_disc_read_logical_sector(&media.view, 0U, out) &&
+             !pcfx_disc_read_logical_sector(&media.view, 1U, out);
+    ovadrive_media_close(&media);
+    report_test("a one-sector image reads LBA 0 and refuses LBA 1", passed,
+                passed ? NULL : "the one-sector boundary was wrong");
+}
+
+static void test_shift_control(const char *root)
+{
+    char dir[4096];
+    char cue[4096];
+    char bin[4096];
+    uint8_t out[PCFX_DISC_USER_SIZE];
+    struct ovadrive_media media;
+    enum pcfx_disc_refusal reason = PCFX_DISC_OK;
+    bool passed;
+
+    media.view.fd = -1;
+    passed = begin_case(root, "shift", dir);
+    case_paths(dir, cue, bin);
+    passed = passed && write_image(bin, 3U, 0U, 1U, IMAGE_SHIFT) &&
+             write_cue_file(cue, "disc.bin", "MODE1/2352", "00:00:00") &&
+             ovadrive_media_open(cue, &media, &reason) &&
+             pcfx_disc_read_logical_sector(&media.view, 0U, out) &&
+             memcmp(out, boot_magic, sizeof(boot_magic) - 1U) != 0;
+    ovadrive_media_close(&media);
+    report_test("a one-sector-shift image fails the boot magic", passed,
+                passed ? NULL : "the shift control still found the magic");
+}
+
+static void test_mutation_control(const char *root)
+{
+    char dir[4096];
+    char cue[4096];
+    char bin[4096];
+    uint8_t out[PCFX_DISC_USER_SIZE];
+    struct ovadrive_media media;
+    enum pcfx_disc_refusal reason = PCFX_DISC_OK;
+    bool passed;
+
+    media.view.fd = -1;
+    passed = begin_case(root, "mutate", dir);
+    case_paths(dir, cue, bin);
+    passed = passed && write_image(bin, 3U, 0U, 1U, IMAGE_MUTATE) &&
+             write_cue_file(cue, "disc.bin", "MODE1/2352", "00:00:00") &&
+             ovadrive_media_open(cue, &media, &reason) &&
+             pcfx_disc_read_logical_sector(&media.view, 0U, out) &&
+             memcmp(out, boot_magic, sizeof(boot_magic) - 1U) != 0;
+    ovadrive_media_close(&media);
+    report_test("a single mutated boot-header byte fails the boot magic",
+                passed, passed ? NULL : "the mutation control still passed");
+}
+
+static void test_null_view(const char *root)
+{
+    char dir[4096];
+    char cue[4096];
+    char bin[4096];
+    uint8_t out[PCFX_DISC_USER_SIZE];
+    struct pcfx_disc_view view;
+    struct ovadrive_media media;
+    enum pcfx_disc_refusal reason = PCFX_DISC_OK;
+    bool passed;
+
+    media.view.fd = -1;
+    view.fd = -1;
+    passed = begin_case(root, "null", dir);
+    case_paths(dir, cue, bin);
+    passed = passed && write_image(bin, 1U, 0U, 1U, IMAGE_NORMAL) &&
+             write_cue_file(cue, "disc.bin", "MODE1/2352", "00:00:00") &&
+             !pcfx_disc_read_logical_sector(NULL, 0U, out) &&
+             !pcfx_disc_open_cue(NULL, &view, &reason) &&
+             reason == PCFX_DISC_REFUSED_NULL &&
+             !pcfx_disc_open_cue(cue, NULL, &reason) &&
+             reason == PCFX_DISC_REFUSED_NULL &&
+             !ovadrive_media_open(NULL, &media, &reason) &&
+             reason == PCFX_DISC_REFUSED_NULL;
+    report_test("a null view reads no sector", passed,
+                passed ? NULL : "a null argument was not refused");
+}
+
+static void test_tokens_path_free(void)
+{
+    bool passed = true;
+    int value;
+
+    for (value = (int)PCFX_DISC_REFUSED_MISSING;
+         value <= (int)PCFX_DISC_REFUSED_NULL; ++value) {
+        const char *token =
+            pcfx_disc_refusal_token((enum pcfx_disc_refusal)value);
+        if (token == NULL || token[0] == '\0' || strchr(token, '/') != NULL) {
+            passed = false;
+        }
+    }
+    report_test("every refusal token is typed and path-free", passed,
+                passed ? NULL : "a refusal token was empty or held a slash");
 }
 
 int main(int argc, char **argv)
@@ -292,12 +803,33 @@ int main(int argc, char **argv)
         quiet = true;
     }
     if (!make_scratch(root)) {
-        report_test("scratch directory", false, "mkdtemp failed");
+        report_test("scratch directory", false, "mkdir failed");
     } else {
         test_mode1_end_to_end(root);
         test_quoted_file(root);
+        test_mode2_form1(root);
+        test_pregap_index(root);
         test_mode1_user_bit5(root);
         test_mode_mismatch(root);
+        test_form2(root);
+        test_mode_refusals(root);
+        test_multitrack(root);
+        test_malformed(root);
+        test_empty_cue(root);
+        test_oversized_cue(root);
+        test_long_line(root);
+        test_long_token(root);
+        test_path_refusals(root);
+        test_symlink(root);
+        test_non_regular(root);
+        test_not_2352(root);
+        test_empty_image(root);
+        test_bare_bin(root);
+        test_one_sector_image(root);
+        test_shift_control(root);
+        test_mutation_control(root);
+        test_null_view(root);
+        test_tokens_path_free();
         remove_tree(root);
     }
     if (!quiet || failures != 0U) {

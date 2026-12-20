@@ -223,12 +223,15 @@ static enum pcfx_disc_refusal parse_track(char *tokens[],
 {
     const char *mode;
 
-    if (count != 3U || strcmp(tokens[1], "01") != 0) {
+    if (count != 3U) {
         return PCFX_DISC_REFUSED_MALFORMED;
     }
     ++state->track_count;
     if (state->track_count > 1U) {
         return PCFX_DISC_REFUSED_MULTITRACK;
+    }
+    if (strcmp(tokens[1], "01") != 0) {
+        return PCFX_DISC_REFUSED_MALFORMED;
     }
     mode = tokens[2];
     if (strcmp(mode, "MODE1/2352") == 0) {

@@ -586,7 +586,7 @@ o2_flags="$o0_flags -O2"
 san_flags='-std=c11 -Wall -Wextra -Wpedantic -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -fno-omit-frame-pointer -Isrc'
 obj=$scratch/objects
 mkdir -p "$obj/o0" "$obj/o2" "$obj/san"
-for source in pcfx_machine pcfx_adpcm pcfx_video; do
+for source in pcfx_machine pcfx_adpcm pcfx_video pcfx_disc ovadrive_media; do
     "$cc_command" $o0_flags -c "src/$source.c" -o "$obj/o0/$source.o"
     "$cc_command" $o2_flags -c "src/$source.c" -o "$obj/o2/$source.o"
     "$clang_command" $san_flags -c "src/$source.c" -o "$obj/san/$source.o"
@@ -605,35 +605,40 @@ link_o0() {
     shift
     "$link_compiler" $o0_flags \
         "$obj/o0/pcfx_machine.o" "$obj/o0/pcfx_adpcm.o" \
-        "$obj/o0/pcfx_video.o" "$@"
+        "$obj/o0/pcfx_video.o" "$obj/o0/pcfx_disc.o" \
+        "$obj/o0/ovadrive_media.o" "$@"
 }
 link_o2() {
     link_compiler=$1
     shift
     "$link_compiler" $o2_flags \
         "$obj/o2/pcfx_machine.o" "$obj/o2/pcfx_adpcm.o" \
-        "$obj/o2/pcfx_video.o" "$obj/o2/pcfx_diagnostic.o" "$@"
+        "$obj/o2/pcfx_video.o" "$obj/o2/pcfx_disc.o" \
+        "$obj/o2/ovadrive_media.o" "$obj/o2/pcfx_diagnostic.o" "$@"
 }
 link_o2_plain() {
     link_compiler=$1
     shift
     "$link_compiler" $o2_flags \
         "$obj/o2/pcfx_machine.o" "$obj/o2/pcfx_adpcm.o" \
-        "$obj/o2/pcfx_video.o" "$@"
+        "$obj/o2/pcfx_video.o" "$obj/o2/pcfx_disc.o" \
+        "$obj/o2/ovadrive_media.o" "$@"
 }
 link_san() {
     link_compiler=$1
     shift
     "$link_compiler" $san_flags \
         "$obj/san/pcfx_machine.o" "$obj/san/pcfx_adpcm.o" \
-        "$obj/san/pcfx_video.o" "$obj/san/pcfx_diagnostic.o" "$@"
+        "$obj/san/pcfx_video.o" "$obj/san/pcfx_disc.o" \
+        "$obj/san/ovadrive_media.o" "$obj/san/pcfx_diagnostic.o" "$@"
 }
 link_san_plain() {
     link_compiler=$1
     shift
     "$link_compiler" $san_flags \
         "$obj/san/pcfx_machine.o" "$obj/san/pcfx_adpcm.o" \
-        "$obj/san/pcfx_video.o" "$@"
+        "$obj/san/pcfx_video.o" "$obj/san/pcfx_disc.o" \
+        "$obj/san/ovadrive_media.o" "$@"
 }
 stage_end
 
@@ -663,7 +668,7 @@ fi
 # The shipped core is built with -O2, so each witness runs once that way with
 # its TAP on stdout. The sanitized pass below runs the same witnesses --quiet.
 stage_begin witnesses
-for witness in reset video_probe video_frame v810 data_disc; do
+for witness in reset video_probe video_frame v810 data_disc disc; do
     link_o2 "$cc_command" "tests/${witness}_witness.c" \
         -o "$scratch/$witness-witness"
     run_captured "$scratch/$witness.tap" "$scratch/$witness-witness"
@@ -930,9 +935,10 @@ fi
 pass analyzer-planted-control
 
 analyzed='src/pcfx_machine.c src/pcfx_adpcm.c src/pcfx_video.c src/pcfx_diagnostic.c
+    src/pcfx_disc.c src/ovadrive_media.c
     src/ovadrive_libretro.c tests/reset_witness.c tests/v810_witness.c
-    tests/data_disc_witness.c tests/libretro_witness.c tests/video_probe_witness.c
-    tests/video_frame_witness.c'
+    tests/data_disc_witness.c tests/disc_witness.c tests/libretro_witness.c
+    tests/video_probe_witness.c tests/video_frame_witness.c'
 if [ "$posix_runner" = yes ]; then
     analyzed="$analyzed tools/firmware-runner.c tools/machine-speed.c tools/video-probe.c tools/video-capture.c tools/stock-observer.c"
 fi
@@ -1000,6 +1006,16 @@ if ! ASAN_OPTIONS=detect_leaks=0:halt_on_error=1 \
     exit 1
 fi
 pass sanitized-data-disc
+link_san "$clang_command" tests/disc_witness.c \
+    -o "$scratch/disc-witness-sanitized"
+if ! ASAN_OPTIONS=detect_leaks=0:halt_on_error=1 \
+    UBSAN_OPTIONS=halt_on_error=1 \
+    "$scratch/disc-witness-sanitized" --quiet \
+    >"$scratch/disc-sanitized.tap" 2>&1; then
+    cat "$scratch/disc-sanitized.tap" >&2
+    exit 1
+fi
+pass sanitized-disc
 link_san "$clang_command" -Itests -Ithird_party/libretro "$version_define" \
     "$obj/san/ovadrive_libretro.o" tests/libretro_witness.c \
     -o "$scratch/libretro-witness-sanitized"
