@@ -119,8 +119,9 @@ boot_output=$scratch/boot.out
 # record. Return non-zero when the cue was refused.
 admit_and_boot() {
     boot_cue=$1
-    boot_status=0
-    run_admit "$boot_output" "$boot_cue" || boot_status=$?
+    # A refusal is expected here; the grep below is the decision, so the probe
+    # status is intentionally discarded to keep set -e from aborting the run.
+    run_admit "$boot_output" "$boot_cue" || :
     grep -qxF 'outcome=admitted' "$boot_output" || return 1
     printf 'boots=reached\n' >"$boot_record"
     return 0
