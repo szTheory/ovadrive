@@ -704,6 +704,34 @@ static int run_probe(struct pcfx_machine *machine, const uint8_t *bytes,
     return EXIT_BUDGET;
 }
 
+/* The retail admission rung. It admits a cue through the shipped parser and
+ * prints only a rung, an outcome, a sector count and a typed refusal token; it
+ * never prints the argument, a path, a digest, a byte or a frame. No guest
+ * runs here, so the mode needs no BIOS. */
+static int run_retail_admit(const char *path)
+{
+    struct ovadrive_media media;
+    enum pcfx_disc_refusal reason = PCFX_DISC_OK;
+    int status = EXIT_REACHED;
+
+    memset(&media, 0, sizeof(media));
+    media.view.fd = -1;
+    if (ovadrive_media_open(path, &media, &reason)) {
+        printf("probe=retail\n");
+        printf("rung=loads\n");
+        printf("outcome=admitted\n");
+        printf("sectors=%" PRIu32 "\n", media.view.sector_count);
+    } else {
+        printf("probe=retail\n");
+        printf("rung=none\n");
+        printf("outcome=rejected-admission\n");
+        printf("refusal=%s\n", pcfx_disc_refusal_token(reason));
+        status = EXIT_REFUSED;
+    }
+    ovadrive_media_close(&media);
+    return status;
+}
+
 static void watchdog(int signal_number)
 {
     (void)signal_number;
@@ -720,6 +748,7 @@ int main(int argc, char **argv)
                parse_run(argv + 3, &spec);
     bool layer_ovb = argc == 5 && strcmp(argv[1], "--layer-ovb") == 0 &&
                      parse_run(argv + 3, &spec);
+    bool retail_admit = argc == 3 && strcmp(argv[1], "--retail-admit") == 0;
     bool layer_run = false;
     const char *disc_path = NULL;
     uint8_t *bytes;
@@ -735,7 +764,7 @@ int main(int argc, char **argv)
         disc_path = argv[6];
     }
 
-    if (!qualify && !run && !layer_ovb && !layer_run) {
+    if (!qualify && !run && !layer_ovb && !layer_run && !retail_admit) {
         puts("outcome=host-error reason=usage");
         return EXIT_HOST_ERROR;
     }
@@ -748,6 +777,11 @@ int main(int argc, char **argv)
 
     if (layer_ovb) {
         status = run_layer_ovb(argv[2], &spec);
+        goto flush;
+    }
+
+    if (retail_admit) {
+        status = run_retail_admit(argv[2]);
         goto flush;
     }
 
