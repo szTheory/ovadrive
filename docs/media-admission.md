@@ -241,5 +241,43 @@ drive interrupt. The DMA and drive bits use the reference's `else if`, so when
 both are pending the read reports only `0x2000`. The drive and DMA state are
 per machine instance and reset to zero.
 
-`dma-trigger=pending-trace`. The `0x05`/`0x07` triggers are added only if the
-19-03 private trace names them; until then the `0x0B` start is the only path.
+`dma-trigger=pending-trace`, covered by the `trace-unavailable` deviation
+below. The `0x05`/`0x07` triggers are added only if a private trace names them;
+until then the `0x0B` start is the only path.
+
+## Authored OVABOOT1 boot
+
+**Status:** implemented by Phase 19 plan 19-03.
+
+`tools/make-ovaboot1.c` generates a deterministic raw 2352 image with a valid
+EDC and the boot header above, plus the `OVABOOT1` container: an 8-byte magic,
+a 32-bit LE loader size (1048576) and a 32-bit LE image size, then the 1 MiB
+loader ROM and the image. The image and the container are written into scratch
+and never committed.
+
+`ovadrive_media_open_ovb` validates the magic and every length, then sets the
+disc view to the container image: `image_offset = 16 + loader_size`,
+`sector_count = image_size / 2352`, `mode = 1` and `index01_file_sector = 0`.
+The loader runs from ROM and reaches the drive only through the KING ports:
+TEST UNIT READY, READ HEADER, then one READ(6) plus one `0x0B` DMA start per
+sector for LBA 0, 1 and 2. Each sector lands in its own KING window, clear of
+the BG0 BAT and CG bases, so the boot magic and header fields are verified
+before the shared BG0 draw sequence reaches the 512x480 first scene.
+
+The hard gate: two cold boots agree on `next_lba`, `remaining_sectors`,
+`fifo_position`, `fifo_length`, `sectors_served`, the KING bytes and the frame;
+a drive-removal run differs and keeps the `0x02`/`0x0B` sense; a `MODE1/2048`
+cue is refused with `disc-mode-2048`; the no-disc set stays green.
+
+## Private trace status
+
+`trace-unavailable`. The qualified BIOS and the pinned reference are available,
+and the bounded private run was attempted with the authored `OVABOOT1` disc
+(900 frames, non-interactive). The BIOS presents an interactive menu: the first
+non-black frame is frame 21, and the run issues only the CD-in POST burst
+(`0x00`, `0x43` alloc 4, `0x43` MSF alloc 12, `0x44` alloc 8, `0x03` alloc 18)
+followed by a `0x1E`/`0x03`/`0x00` retry loop. It never issues READ(6) or
+READ(10), so the load/entry addresses and the full READ sequence cannot be
+observed without interactive selection. Only opcode numbers, counts and
+outcomes were recorded; no firmware bytes, paths, hashes, frames or per-title
+rows. The public authored-loader proof is independent and stays green.

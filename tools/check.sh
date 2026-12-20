@@ -681,6 +681,21 @@ link_o2 "$cc_command" -Itests -Ithird_party/libretro "$version_define" \
 run_captured "$scratch/libretro.tap" "$scratch/libretro-witness"
 stage_end
 
+# The authored OVABOOT1 disc: generate the container into scratch, then boot
+# it through the drive/FIFO/DMA path to the loader's BG0 first scene. The
+# generator and the witness are POSIX-only, and the image is never committed.
+if [ "$posix_runner" = yes ]; then
+stage_begin boot
+mkdir "$scratch/boot"
+"$cc_command" $o0_flags -Itests tools/make-ovaboot1.c \
+    -o "$scratch/boot/make-ovaboot1"
+"$scratch/boot/make-ovaboot1" "$scratch/boot"
+link_o2_plain "$cc_command" tests/boot_witness.c -o "$scratch/boot-witness"
+run_captured "$scratch/boot.tap" "$scratch/boot-witness" \
+    --container "$scratch/boot/ovaboot1.ovb"
+stage_end
+fi
+
 if [ "$posix_runner" = yes ]; then
 stage_begin firmware
 # Independently computed SHA-256 of the 1 MiB image in tests/firmware_runner.sh.
@@ -941,9 +956,9 @@ analyzed='src/pcfx_machine.c src/pcfx_adpcm.c src/pcfx_video.c src/pcfx_diagnost
     src/ovadrive_libretro.c tests/reset_witness.c tests/v810_witness.c
     tests/data_disc_witness.c tests/disc_witness.c tests/libretro_witness.c
     tests/video_probe_witness.c tests/video_frame_witness.c
-    tests/scsi_witness.c'
+    tests/scsi_witness.c tests/boot_witness.c'
 if [ "$posix_runner" = yes ]; then
-    analyzed="$analyzed tools/firmware-runner.c tools/machine-speed.c tools/video-probe.c tools/video-capture.c tools/stock-observer.c"
+    analyzed="$analyzed tools/firmware-runner.c tools/machine-speed.c tools/video-probe.c tools/video-capture.c tools/stock-observer.c tools/make-ovaboot1.c"
 fi
 for source in $analyzed; do
     case $source in
@@ -1029,6 +1044,19 @@ if ! ASAN_OPTIONS=detect_leaks=0:halt_on_error=1 \
     exit 1
 fi
 pass sanitized-scsi
+if [ "$posix_runner" = yes ]; then
+link_san_plain "$clang_command" tests/boot_witness.c \
+    -o "$scratch/boot-witness-sanitized"
+if ! ASAN_OPTIONS=detect_leaks=0:halt_on_error=1 \
+    UBSAN_OPTIONS=halt_on_error=1 \
+    "$scratch/boot-witness-sanitized" \
+    --container "$scratch/boot/ovaboot1.ovb" --quiet \
+    >"$scratch/boot-sanitized.tap" 2>&1; then
+    cat "$scratch/boot-sanitized.tap" >&2
+    exit 1
+fi
+pass sanitized-boot
+fi
 link_san "$clang_command" -Itests -Ithird_party/libretro "$version_define" \
     "$obj/san/ovadrive_libretro.o" tests/libretro_witness.c \
     -o "$scratch/libretro-witness-sanitized"
