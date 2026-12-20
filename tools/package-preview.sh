@@ -169,7 +169,7 @@ fi
 
 # Core speed on an authored loop, with the host load around the run.
 "$cc_command" -std=c11 -O2 -Wall -Wextra -Wpedantic -Werror -Isrc \
-    src/pcfx_machine.c src/pcfx_adpcm.c src/pcfx_video.c tools/machine-speed.c \
+    src/pcfx_machine.c src/pcfx_adpcm.c src/pcfx_video.c src/pcfx_disc.c tools/machine-speed.c \
     -o "$work/machine-speed"
 load_before=$(awk '{ print $1 }' /proc/loadavg)
 speed=$("$work/machine-speed" 5000)

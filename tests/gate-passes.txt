@@ -58,6 +58,7 @@ IN.B zero-extends
 IN.H reads a port at opcode 0x39
 IN.H zero-extends and masks bit 0
 IN.W reads two halfwords, low first
+INDEX 01 00:02:00 applies the 150-sector pregap once
 JAL links r31 and jumps
 JMP clears target bit 0 and keeps registers and flags
 JMP takes its target from the reg1 field
@@ -83,6 +84,8 @@ LD.H of 0x8000
 LD.H sign-extends
 LD.W masks two address bits
 LD.W reads ROM
+MODE1/2352 admits and LBA 0/1/2 read distinct user data
+MODE2/2352 Form 1 reads user data at raw offset 24
 MOV copies and keeps flags
 MOV imm5 sign-extends
 MOVEA sign-extends and keeps flags
@@ -140,6 +143,7 @@ XOR
 XORI zero-extends
 a 0xF VCE priority nibble hides BG0
 a 0xF VCE priority nibble hides the mode-5 branch
+a 100 MiB cue is refused as oversized
 a 262 line mode applies at the next line
 a BG relying on the default base is sampled, not skipped
 a BG0 sub-base write leaves the observed main window intact
@@ -150,8 +154,11 @@ a KING memory byte read stops and names it
 a KING memory byte write is zero extended
 a KING memory word read takes two halfwords
 a KING memory word write stores two halfwords
+a Mode 1 user byte 2 bit 5 is accepted
+a Mode 2 Form 2 sector is refused
 a RAINBOW port write is counted
 a RAM store is not counted
+a bare .bin path is refused
 a borrowed case with one flag flipped is rejected
 a borrowed case with one register changed is rejected
 a bounded 1x1 BAT covers exactly a 16x16 output block
@@ -173,6 +180,7 @@ a cleared run bit freezes the count
 a composed frame copies out with its view and every pixel
 a control write without the start bit scans nothing
 a copy runs in order, counts either way and wraps
+a cue and image mode mismatch is refused
 a device refusal names no KING register
 a drive reset clears what the registers read
 a drive reset drops a partial command
@@ -192,21 +200,28 @@ a load sign-extends its displacement
 a long display window ends on the next frame or never
 a looping channel returns to its start and flags each end
 a magic-less 1 MiB image is refused and keeps the seam session
+a malformed line is refused
 a masked pad scan interrupt is not taken
 a masked timer interrupt is not taken
 a microprogram with no BAT fetch declines
 a mode write leaves the line and tick in place
 a negative step wraps inside 17 bits
 a new period applies at the next reload
+a non-2352-multiple image is refused
+a non-regular .bin is refused
 a null machine, pixels or view refuses and writes nothing
+a null view reads no sector
 a one-byte frame mutation is detected, so the compare is live
 a one-pixel change to the settled frame flips the predicate back
+a one-sector image reads LBA 0 and refuses LBA 1
+a one-sector-shift image fails the boot magic
 a pad scan latches after 1536 clocks and a low read acknowledges it
 a pending request does not nest while EP is set
 a port callback without a context is not called
 a port read into r0 still reads the port
 a press shows in its own call, and a late host is caught
 a priority write while unmasked is counted
+a quoted FILE token admits
 a read of each retained BG0 register returns zero and keeps it
 a refused ATN write reports ATN
 a refused KING data access names the register
@@ -217,6 +232,7 @@ a request outside the expected phase interrupts
 a request raised during HALT wakes with no clock change
 a seam disabled after composition refuses and writes nothing
 a seam left disabled never validates across a frame boundary
+a second TRACK line is refused as multi-track
 a second cold reset clears every BG0 field and both priorities
 a second cold reset clears the KING and BG observation
 a second cold reset clears the composed frame block
@@ -226,12 +242,14 @@ a second cold reset refuses capture and leaves the output untouched
 a second held write ends the transfers at once
 a select-0 write keeps all 16 bits and still derives the raster
 a select-1 write masks the palette offset to nine bits
+a single mutated boot-header byte fails the boot magic
 a single mutated pixel fails the full-frame comparison
 a skewed CG fetch order declines
 a sound port write is counted
 a sprite table transfer does not wrap its source
 a sprite table transfer lasts 1024 video clocks
 a stopped instruction advances no time
+a symlink .bin is refused
 a timer interrupt enters its handler and RETI returns
 a video memory copy takes 4 video clocks a halfword
 a video register with no storage is counted
@@ -256,6 +274,7 @@ all 16 SETF conditions
 all 16 branch conditions, taken and not taken
 all 65536 first halfwords step or stop cleanly
 all 768 diagnostic pixels are pinned at three pad states
+an absolute, parent, separator or wildcard .bin token is refused
 an already pending request wakes a halted machine
 an attached device owns a read with nothing to report
 an attached device owns the DMA status read
@@ -271,11 +290,15 @@ an attached port device owns the video status read
 an attached port device takes precedence
 an eligible BG0 state composes the converted tile colour
 an eligible mode-5 non-BAT state composes the 16M colour
+an empty cue is refused
+an empty image is refused
 an enabled bg0 with identical content never latches a frame
 an enabled copy wakes HALT and an unreachable one stops
 an endless mode-5 bitmap repeats across the whole frame
 an endless sub-base mismatch declines
 an event enable stops before the status could change
+an over-long FILE token is refused
+an over-long line is refused
 an unacknowledged request is taken again after RETI
 an unhandled port read reports its opcode
 an unkept KING register is counted
@@ -372,6 +395,7 @@ every other KING register and enabling value stops
 every other video register and enabling value stops
 every port instruction stops on a refusal
 every port instruction stops without a callback
+every refusal token is typed and path-free
 extended fetch at top of ROM stops before wraparound
 firmware-runner cases=55
 floating point is unsupported
@@ -499,6 +523,7 @@ reset returns the picture mode to zero
 reset selects encoder register zero
 restarting loads a full period
 sanitized-data-disc
+sanitized-disc
 sanitized-firmware-runner cases=55
 sanitized-libretro
 sanitized-reset
@@ -588,6 +613,7 @@ unmodeled neighbours and read-only registers stop
 unsupported command reaches stable bounded guest stop
 unsupported opcode latches first stop at budget edge
 unsupported optional ABI capabilities fail honestly
+unsupported track modes are refused with typed tokens
 vbrecomp add imm5: sign-extended
 vbrecomp add: carry out
 vbrecomp add: signed overflow
