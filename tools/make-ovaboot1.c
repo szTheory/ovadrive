@@ -459,6 +459,10 @@ static bool build_loader(uint8_t *rom)
                            UINT16_C(0x0002)) ||
         !emit_require_king(rom, &at, KING_DISC_BASE + 1024U + 17U,
                            UINT16_C(0x0000)) ||
+        !emit_require_king(rom, &at, KING_DISC_BASE + 1024U + 18U,
+                           PROGRAM_SECTORS) ||
+        !emit_require_king(rom, &at, KING_DISC_BASE + 1024U + 19U,
+                           UINT16_C(0x0000)) ||
         !emit_require_king(rom, &at, KING_DISC_BASE + 1024U + 20U,
                            UINT16_C(0x8000)) ||
         !emit_require_king(rom, &at, KING_DISC_BASE + 1024U + 21U,
