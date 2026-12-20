@@ -1095,25 +1095,13 @@ static void test_king_data(void)
         /* 40-44 50-52 58-5A 5C-5E 61 */
         UINT64_C(0x000000027707001f)
     };
-    /* Register 0B takes only values that enable and start nothing:
-     * the listed bits of the low half must be clear. */
-    static const struct {
-        unsigned select;
-        uint32_t enabling;
-    } gated[] = {
-        {0x0bU, 3U}
-    };
+    /* Register 0B is the DMA start and status register: every low-half value
+     * is accepted, and a start bit drains the current FIFO sector. */
     bool passed = true;
     bool refused = true;
 
     for (unsigned select = 0U; select < 128U; ++select) {
         bool latch = ((latch_only[select / 64U] >> (select % 64U)) & 1U) != 0U;
-        uint32_t enabling = 0U;
-        for (size_t index = 0U; index < 1U; ++index) {
-            if (gated[index].select == select) {
-                enabling = gated[index].enabling;
-            }
-        }
         if (latch) {
             begin(0U, 0U);
             passed = passed &&
@@ -1123,25 +1111,12 @@ static void test_king_data(void)
                      port_step(0xf041U, 0x604U, 0xffU) == PCFX_STEP_OK &&
                      port_step(0xfc41U, 0x604U, 0xffffffffU) == PCFX_STEP_OK &&
                      machine->king_select == select;
-        } else if (enabling != 0U) {
+        } else if (select == 0x0bU) {
             begin(0U, 0U);
             passed = passed &&
                      port_step(0xf441U, 0x600U, select) == PCFX_STEP_OK &&
-                     port_step(0xf441U, 0x604U, 0xffffU & ~enabling) ==
-                         PCFX_STEP_OK &&
-                     port_step(0xfc41U, 0x604U, 0xffff0000U) == PCFX_STEP_OK;
-            for (uint32_t bit = 1U; bit < 8U; bit <<= 1) {
-                if ((enabling & bit) != 0U) {
-                    begin(0U, 0U);
-                    refused = refused &&
-                              port_step(0xf441U, 0x600U, select) ==
-                                  PCFX_STEP_OK &&
-                              port_step(0xf441U, 0x604U, bit) ==
-                                  PCFX_STEP_STOPPED &&
-                              machine->stop.cause == PCFX_FAULT_UNMAPPED_IO &&
-                              machine->stop.address == 0x604U;
-                }
-            }
+                     port_step(0xf441U, 0x604U, 3U) == PCFX_STEP_OK &&
+                     port_step(0xf441U, 0x606U, 0xffffU) == PCFX_STEP_OK;
         } else if (select > 3U && select != 0x08U) {
             /* 00 to 03 are the drive's; 08 is gated in both halves. */
             begin(0U, 0U);
@@ -1433,8 +1408,8 @@ static void test_king_dma_reads(void)
     begin(0U, 0U);
     passed = passed &&
              port_step(0xf441U, 0x600U, 0x0bU) == PCFX_STEP_OK &&
-             port_step(0xf441U, 0x604U, 1U) == PCFX_STEP_STOPPED;
-    report_test("byte DMA reads and a transfer start stop", passed);
+             port_step(0xf441U, 0x604U, 1U) == PCFX_STEP_OK;
+    report_test("byte DMA reads stop and a transfer start is accepted", passed);
 
     begin(0U, 0U);
     attach_ports(0U);
@@ -1448,14 +1423,15 @@ static void test_king_dma_reads(void)
  * No other stop does. */
 static void test_king_register_report(void)
 {
-    /* A write of 2 to the high half of 0x0B is accepted, so the refused high
-     * half write uses the sub-channel control, which takes enables in either. */
+    /* Register 0x0B now accepts a low-half write, so the refused accesses use
+     * the sub-channel control, which takes enables in either half, and the
+     * KING memory read, which has no byte path. */
     static const struct {
         uint16_t first;
         uint32_t port;
         uint8_t select;
     } named[] = {
-        {0xf441U, 0x604U, 0x0bU}, {0xe041U, 0x604U, 0x0eU},
+        {0xe041U, 0x604U, 0x0eU},
         {0xf441U, 0x606U, 0x08U}, {0xe041U, 0x606U, 0x0eU}
     };
     static const struct {
@@ -1469,7 +1445,7 @@ static void test_king_register_report(void)
     };
     bool passed = true;
 
-    for (size_t index = 0U; index < 4U; ++index) {
+    for (size_t index = 0U; index < 3U; ++index) {
         begin(0U, 0U);
         passed = passed &&
                  port_step(0xf441U, 0x600U, named[index].select) ==
@@ -1683,14 +1659,9 @@ static void test_drive_refusal_report(void)
     report_test("a refused ATN write reports ATN", passed);
 
     begin(0U, 0U);
-    passed = drive_select() && drive_send(0x12U, 0x68U);
-    for (unsigned byte = 1U; byte < 5U; ++byte) {
-        passed = passed && drive_send(0U, 0x68U);
-    }
-    passed = passed && drive_write(0x00U, 0U) && drive_write(0x01U, 0x10U) &&
-             drive_refuses(0x01U, 0U) && machine->stop.has_drive_refusal &&
-             !machine->stop.drive_atn && machine->stop.drive_command == 0x12U;
-    report_test("an unmodeled drive command reports its command byte", passed);
+    passed = drive_command(0x01U, 6U, 0x6cU) && drive_finish(0x02U) &&
+             drive_sense(0x05U, 0x20U);
+    report_test("an unknown drive command reports 0x05/0x20", passed);
 
     begin(0U, 0U);
     passed = drive_refuses(0x04U, 0x02U) && !machine->stop.has_drive_refusal;
@@ -1703,12 +1674,17 @@ static void test_drive(void)
         uint8_t operation;
         uint8_t length;
     } medium[] = {
-        {0x00U, 6U},  {0x08U, 6U},  {0x0bU, 6U},  {0x1bU, 6U},  {0x25U, 10U},
-        {0x28U, 10U}, {0x2bU, 10U}, {0x34U, 10U}, {0x42U, 10U}, {0x43U, 10U},
-        {0x44U, 10U}, {0x45U, 10U}, {0x47U, 10U}, {0x48U, 10U}, {0x49U, 10U},
-        {0x4bU, 10U}, {0xa5U, 12U}, {0xa8U, 12U}, {0xa9U, 12U}, {0xd2U, 10U},
-        {0xd8U, 10U}, {0xd9U, 10U}, {0xdaU, 10U}, {0xdbU, 10U}, {0xdcU, 10U},
-        {0xddU, 10U}, {0xdeU, 10U}
+        {0x00U, 6U}, {0x08U, 6U}, {0x0bU, 6U}, {0x1bU, 6U},
+        {0x28U, 10U}, {0x2bU, 10U}, {0x43U, 10U}, {0x44U, 10U}
+    };
+    static const struct {
+        uint8_t operation;
+        uint8_t length;
+    } unknown[] = {
+        {0x25U, 10U}, {0x34U, 10U}, {0x42U, 10U}, {0x45U, 10U}, {0x47U, 10U},
+        {0x48U, 10U}, {0x49U, 10U}, {0x4bU, 10U}, {0xa5U, 12U}, {0xa8U, 12U},
+        {0xa9U, 12U}, {0xd2U, 10U}, {0xd8U, 10U}, {0xd9U, 10U}, {0xdaU, 10U},
+        {0xdbU, 10U}, {0xdcU, 10U}, {0xddU, 10U}, {0xdeU, 10U}
     };
     static struct pcfx_machine other;
     bool passed;
@@ -1733,6 +1709,17 @@ static void test_drive(void)
                  drive_finish(0x02U) && drive_sense(0x02U, 0x0bU);
     }
     report_test("medium commands report no disc through sense", passed);
+
+    begin(0U, 0U);
+    passed = true;
+    for (size_t index = 0U; index < sizeof(unknown) / sizeof(unknown[0]);
+         ++index) {
+        passed = passed &&
+                 drive_command(unknown[index].operation, unknown[index].length,
+                               0x6cU) &&
+                 drive_finish(0x02U) && drive_sense(0x05U, 0x20U);
+    }
+    report_test("commands outside the subset report 0x05/0x20", passed);
 
     passed = drive_sense(0U, 0U);
     report_test("request sense clears the pending sense", passed);
@@ -1788,18 +1775,14 @@ static void test_drive(void)
         static const struct {
             uint8_t operation;
             uint8_t length;
-        } unmodeled[] = {{0x12U, 6U}, {0x1aU, 6U}, {0xffU, 10U}};
+        } unmodeled[] = {{0x25U, 10U}, {0xd8U, 10U}, {0xffU, 10U}};
         begin(0U, 0U);
-        passed = passed && drive_select() &&
-                 drive_send(unmodeled[index].operation, 0x68U);
-        for (unsigned byte = 1U; byte + 1U < unmodeled[index].length; ++byte) {
-            passed = passed && drive_send(0U, 0x68U);
-        }
-        passed = passed && drive_write(0x00U, 0U) &&
-                 drive_write(0x01U, 0x10U) && drive_refuses(0x01U, 0U) &&
-                 machine->stop.king_register == 0x01U;
+        passed = passed &&
+                 drive_command(unmodeled[index].operation,
+                               unmodeled[index].length, 0x6cU) &&
+                 drive_finish(0x02U) && drive_sense(0x05U, 0x20U);
     }
-    report_test("an unmodeled drive command stops", passed);
+    report_test("an unmodeled drive command reports 0x05/0x20", passed);
 
     /* Registers 01 to 03 read back; 05 and 06 follow the bus. */
     begin(0U, 0U);
@@ -4148,8 +4131,8 @@ static void test_discarded_writes(void)
          1U, 0x20, 0, 0, 0},
         {"the kept KING BG0 X scroll register is not counted", 0xf441U, 0x604U,
          1U, 0x30, 0, 0, 0},
-        {"KING 0x0B with nothing enabled is counted", 0xf441U, 0x604U, 0U,
-         0x0b, 0, 0, 1},
+        {"KING 0x0B status write is not counted", 0xf441U, 0x604U, 0U, 0x0b, 0,
+         0, 0},
         {"a word port write counts twice", 0xfc41U, 0x200U, 1U, 0, 0, 0, 2},
         {"a byte store above RAM is counted", 0xd041U, 0x00200000U, 1U, 0, 0,
          0, 1},

@@ -670,7 +670,7 @@ fi
 # The shipped core is built with -O2, so each witness runs once that way with
 # its TAP on stdout. The sanitized pass below runs the same witnesses --quiet.
 stage_begin witnesses
-for witness in reset video_probe video_frame v810 data_disc disc; do
+for witness in reset video_probe video_frame v810 data_disc disc scsi; do
     link_o2 "$cc_command" "tests/${witness}_witness.c" \
         -o "$scratch/$witness-witness"
     run_captured "$scratch/$witness.tap" "$scratch/$witness-witness"
@@ -691,7 +691,7 @@ window_identity='-DOVADRIVE_TEST_FIRMWARE_SHA256="4ba07e288b7e0abb704b0aba43ff9c
 backup_identity='-DOVADRIVE_TEST_FIRMWARE_SHA256="bb96f36dc6f1254ccc901d6d817a0cf8e1074af623b6b84507c29aa1f53f1ea4"'
 raster_identity='-DOVADRIVE_TEST_FIRMWARE_SHA256="3bcc3e05fc104e883cf84aba913e96567fd6c6c50a1beb6cd50eb6ce0781a979"'
 select_identity='-DOVADRIVE_TEST_FIRMWARE_SHA256="f6c5e46d80b5db45193da180a454631bedf47690ecb65837789e167f2723023c"'
-king_identity='-DOVADRIVE_TEST_FIRMWARE_SHA256="1e46d67543983ab2b356e925766b70aec68c682ba0aaab9c7f85d94f26576d61"'
+king_identity='-DOVADRIVE_TEST_FIRMWARE_SHA256="2db2ff76df7179c7b5af59ecc3e43da7848466e255b17a50b348822e720a908e"'
 atn_identity='-DOVADRIVE_TEST_FIRMWARE_SHA256="9b5b29129af2e7fb2e54dacea32c27d14505e18d080c9e92a4d9828c0749f8bb"'
 other_stop_identity='-DOVADRIVE_TEST_FIRMWARE_SHA256="ffc6fb3dd2ebe956e5d847d9618451701cb7d90efefa5f4e9fe3f01d6fd5c480"'
 drive_identity='-DOVADRIVE_TEST_FIRMWARE_SHA256="5d9cbccc34b14e85e4553b41c693f09bd0540b2d65274fc82a62c834a61bdb30"'
@@ -940,7 +940,8 @@ analyzed='src/pcfx_machine.c src/pcfx_adpcm.c src/pcfx_video.c src/pcfx_diagnost
     src/pcfx_disc.c src/ovadrive_media.c src/ovadrive_sha256.c
     src/ovadrive_libretro.c tests/reset_witness.c tests/v810_witness.c
     tests/data_disc_witness.c tests/disc_witness.c tests/libretro_witness.c
-    tests/video_probe_witness.c tests/video_frame_witness.c'
+    tests/video_probe_witness.c tests/video_frame_witness.c
+    tests/scsi_witness.c'
 if [ "$posix_runner" = yes ]; then
     analyzed="$analyzed tools/firmware-runner.c tools/machine-speed.c tools/video-probe.c tools/video-capture.c tools/stock-observer.c"
 fi
@@ -1018,6 +1019,16 @@ if ! ASAN_OPTIONS=detect_leaks=0:halt_on_error=1 \
     exit 1
 fi
 pass sanitized-disc
+link_san "$clang_command" tests/scsi_witness.c \
+    -o "$scratch/scsi-witness-sanitized"
+if ! ASAN_OPTIONS=detect_leaks=0:halt_on_error=1 \
+    UBSAN_OPTIONS=halt_on_error=1 \
+    "$scratch/scsi-witness-sanitized" --quiet \
+    >"$scratch/scsi-sanitized.tap" 2>&1; then
+    cat "$scratch/scsi-sanitized.tap" >&2
+    exit 1
+fi
+pass sanitized-scsi
 link_san "$clang_command" -Itests -Ithird_party/libretro "$version_define" \
     "$obj/san/ovadrive_libretro.o" tests/libretro_witness.c \
     -o "$scratch/libretro-witness-sanitized"

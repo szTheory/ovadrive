@@ -1,6 +1,8 @@
 #ifndef PCFX_MACHINE_H
 #define PCFX_MACHINE_H
 
+#include "pcfx_disc.h"
+
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
@@ -246,8 +248,8 @@ enum pcfx_drive_phase {
     PCFX_DRIVE_MESSAGE_IN
 };
 
-/* The CD drive, tray closed and no disc, with the console's side of its bus.
- * All zero after a cold reset. */
+/* The CD drive, tray closed, with the console's side of its bus. All zero
+ * after a cold reset: no disc, no read in progress. */
 struct pcfx_drive {
     enum pcfx_drive_phase phase;
     /* Lines the console drives: SEL 0x04, ACK 0x10, RST 0x80. */
@@ -269,8 +271,25 @@ struct pcfx_drive {
     bool interrupt;
     uint8_t command[PCFX_DRIVE_COMMAND_SIZE];
     uint8_t command_length;
-    uint8_t reply[PCFX_DRIVE_SENSE_SIZE];
-    uint8_t reply_position;
+    /* The single DATA_IN source: INQUIRY, READ TOC, MODE SENSE, the copied
+     * sense reply and the current READ sector all fill response, and the
+     * console takes response[response_position] until response_length. */
+    uint8_t response[PCFX_DISC_USER_SIZE];
+    size_t response_length;
+    size_t response_position;
+    /* One sector of read data, the only source the DMA start drains. A READ
+     * fills it through pcfx_disc_read_logical_sector; fifo_position counts the
+     * bytes the DMA has taken and never passes fifo_length. */
+    uint8_t fifo[PCFX_DISC_USER_SIZE];
+    size_t fifo_position;
+    size_t fifo_length;
+    /* The logical LBA the next refill reads, the sectors left in this READ,
+     * and the sectors served since cold reset. read_active marks a READ whose
+     * FIFO still has sectors to refill. */
+    uint32_t next_lba;
+    uint32_t remaining_sectors;
+    uint32_t sectors_served;
+    bool read_active;
     /* Pending sense, returned and cleared by request sense. */
     uint8_t sense_key;
     uint8_t sense_code;
@@ -376,6 +395,10 @@ struct pcfx_machine {
     struct pcfx_pad_scan pad_scan[2];
     /* Served by the built-in KING ports. */
     struct pcfx_drive drive;
+    /* The disc the drive reads through. Borrowed from the host adapter: the
+     * machine never opens a file. All zero is no disc (present false); the
+     * host loads a view after reset with pcfx_machine_load_disc. */
+    struct pcfx_disc_view disc;
     /* KING registers the guest can read back: DMA address (18 bits) and size
      * (even, 18 bits), KRAM read and write address, page setting, background
      * mode (16 bits) and microprogram control (1 bit). KING memory accesses
@@ -385,6 +408,12 @@ struct pcfx_machine {
      * but not guest-readable. */
     uint32_t king_dma_address;
     uint32_t king_dma_size;
+    /* The DMA byte latch, the interrupt the size-0 drain raises, and the
+     * status bit 1 an accepted 0x0B start arms for the 0x600 report. */
+    bool king_dma_latch_valid;
+    uint8_t king_dma_latch;
+    bool king_dma_interrupt;
+    bool king_dma_status_bit1;
     uint32_t king_read_address;
     uint32_t king_write_address;
     uint32_t king_page_setting;
@@ -532,6 +561,11 @@ bool pcfx_diagnostic_snapshot(const struct pcfx_diagnostic *diagnostic,
 bool pcfx_machine_reset(struct pcfx_machine *machine,
                         const uint8_t *rom,
                         size_t rom_size);
+/* Copies a disc view into the machine, which must have been reset first. A
+ * NULL or absent view clears the disc. The view's descriptor stays owned by
+ * the caller and must outlive the machine. */
+bool pcfx_machine_load_disc(struct pcfx_machine *machine,
+                            const struct pcfx_disc_view *view);
 enum pcfx_step_result pcfx_machine_step(struct pcfx_machine *machine);
 /* The index is masked to five bits. A null machine reads zero. */
 uint32_t pcfx_machine_read_system_register(const struct pcfx_machine *machine,
