@@ -157,6 +157,10 @@ VDC-A enable and first non-uniform frame carry attempt and PC
 VDC-B control bits latch the vdc-b layer
 XOR
 XORI zero-extends
+a .cue path loads with a system-directory BIOS
+a .ovb path loads the authored container
+a .ovd path loads through the path route
+a .ovm path loads through the path route
 a 0xF VCE priority nibble hides BG0
 a 0xF VCE priority nibble hides the mode-5 branch
 a 100 MiB cue is refused as oversized
@@ -176,6 +180,7 @@ a Mode 2 Form 2 sector is refused
 a RAINBOW port write is counted
 a RAM store is not counted
 a bare .bin path is refused
+a bare .bin path is refused path-free
 a borrowed case with one flag flipped is rejected
 a borrowed case with one register changed is rejected
 a bounded 1x1 BAT covers exactly a 16x16 output block
@@ -204,6 +209,7 @@ a drive reset drops a partial command
 a drive reset drops the receive
 a drive reset frees the bus and ignores writes
 a drive-removal cold boot differs and keeps the no-disc sense
+a failed replacement load preserves the active cue session
 a fetch from backup memory stops
 a guest VCE palette write composes an entry-0 backdrop
 a halfword port write keeps only its halfword
@@ -248,6 +254,7 @@ a refused second half leaves the IN.W destination
 a refused write is not counted
 a request outside the expected phase interrupts
 a request raised during HALT wakes with no clock change
+a reset after a cue load reloads the disc view and frames
 a seam disabled after composition refuses and writes nothing
 a seam left disabled never validates across a frame boundary
 a second TRACK line is refused as multi-track
@@ -414,6 +421,7 @@ entry saves PC and PSW and sets ECR, EP, ID and I
 equal interrupted runs give equal state
 equal runs from reset give the same clock
 every BG0 register stores its reference mask
+every BIOS refusal is typed and path-free
 every backup memory byte is zero after reset
 every other KING register and enabling value stops
 every other video register and enabling value stops
@@ -550,6 +558,7 @@ reset returns the picture mode to zero
 reset selects encoder register zero
 restarting loads a full period
 sanitized-boot
+sanitized-core-media
 sanitized-data-disc
 sanitized-disc
 sanitized-firmware-runner cases=55
@@ -581,6 +590,7 @@ sub-channel start and interrupt bits stop
 system contract and XRGB8888 refusal
 system registers reset to their stated values
 taking a byte that is not there stops
+the BRAM is blank and deterministic and memory data is NULL
 the DMA address and size read back masked
 the DMA interrupt clears at 0x0B only
 the KING read step is signed and wraps inside 17 bits
@@ -594,6 +604,7 @@ the backdrop is entry 0, not the distinct entry 1
 the backup memory control port takes writes
 the bg3 budget of VCE bits 10-13 and a distinct window latch bg3
 the container view reads LBA 2 program bytes directly
+the core advertises cue|ovb|ovd|ovm with fullpath flags
 the counter reads in ticks rounded up, low 16 bits
 the decoder register ports take writes
 the drive bus is free after reset
@@ -606,6 +617,7 @@ the first wrap composes one black 512x480 frame
 the generated sector has a valid EDC and the documented boot header
 the host bg0 mask composes only the entry-0 backdrop
 the host bg0 mask suppresses the mode-5 branch alone
+the in-memory data route still loads both fixtures
 the interrupt mask is not counted
 the kept KING BG0 BAT base register is not counted
 the kept KING BG0 X scroll register is not counted

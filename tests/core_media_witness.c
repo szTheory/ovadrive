@@ -3,9 +3,10 @@
  * The witness compiles the core adapter directly and drives it through the
  * libretro ABI with a scratch system directory. It proves the frontend path
  * route (a .cue that resolves its .bin, with a user-supplied pcfx.rom from
- * GET_SYSTEM_DIRECTORY), the bare-.bin refusal, the retained in-memory data
- * route, and that a frontend reset after a cue load reloads the disc view and
- * still produces a frame.
+ * GET_SYSTEM_DIRECTORY), the .ovb/.ovd/.ovm paths, the bare-.bin refusal, the
+ * retained in-memory data route, every BIOS refusal, the blank BRAM, and that
+ * a failed replacement keeps the active session and a frontend reset after a
+ * cue load reloads the disc view.
  *
  * The core is built with -DOVADRIVE_TEST_FIRMWARE_SHA256 so a deterministic
  * 1 MiB zero fixture stands in for the private BIOS; no firmware byte or path
@@ -13,6 +14,7 @@
 
 #define _POSIX_C_SOURCE 200809L
 
+#include "authored_seam_fixture.h"
 #include "authored_track.h"
 #include "libretro.h"
 #include "pcfx_disc.h"
@@ -31,6 +33,7 @@
 #include <unistd.h>
 
 #define IMAGE_SECTORS 4U
+#define OVB_HEADER_SIZE 16U
 
 static unsigned test_number;
 static unsigned failures;
@@ -188,6 +191,25 @@ static bool write_cue(const char *cue_path, const char *bin_name)
            write_text(cue_path, text);
 }
 
+/* Remove whatever occupies the firmware path: a file, a directory or nothing.
+ * Each refusal case starts from a clean path so one case cannot leak into the
+ * next. */
+static void bios_clear(void)
+{
+    char path[4096];
+    struct stat info;
+
+    (void)snprintf(path, sizeof(path), "%s/pcfx.rom", system_dir);
+    if (lstat(path, &info) != 0) {
+        return;
+    }
+    if (S_ISDIR(info.st_mode)) {
+        (void)rmdir(path);
+    } else {
+        (void)unlink(path);
+    }
+}
+
 static bool write_zero_bios(void)
 {
     char path[4096];
@@ -197,8 +219,40 @@ static bool write_zero_bios(void)
     if (bytes == NULL) {
         return false;
     }
+    bios_clear();
     (void)snprintf(path, sizeof(path), "%s/pcfx.rom", system_dir);
     ok = write_bytes(path, bytes, (size_t)PCFX_ROM_SIZE);
+    free(bytes);
+    return ok;
+}
+
+/* The authored OVABOOT1 container: magic, a 32-bit LE loader size and image
+ * size, then a 1 MiB loader and the raw 2352 image. */
+static bool write_container(const char *path)
+{
+    size_t image_size = (size_t)IMAGE_SECTORS * PCFX_DISC_SECTOR_SIZE;
+    size_t total = OVB_HEADER_SIZE + (size_t)PCFX_ROM_SIZE + image_size;
+    uint8_t *bytes = (uint8_t *)calloc(total, 1U);
+    bool ok;
+
+    if (bytes == NULL) {
+        return false;
+    }
+    memcpy(bytes, "OVABOOT1", 8U);
+    bytes[8] = (uint8_t)((uint32_t)PCFX_ROM_SIZE & 0xffU);
+    bytes[9] = (uint8_t)(((uint32_t)PCFX_ROM_SIZE >> 8) & 0xffU);
+    bytes[10] = (uint8_t)(((uint32_t)PCFX_ROM_SIZE >> 16) & 0xffU);
+    bytes[11] = (uint8_t)(((uint32_t)PCFX_ROM_SIZE >> 24) & 0xffU);
+    bytes[12] = (uint8_t)((uint32_t)image_size & 0xffU);
+    bytes[13] = (uint8_t)(((uint32_t)image_size >> 8) & 0xffU);
+    bytes[14] = (uint8_t)(((uint32_t)image_size >> 16) & 0xffU);
+    bytes[15] = (uint8_t)(((uint32_t)image_size >> 24) & 0xffU);
+    for (unsigned lba = 0U; lba < IMAGE_SECTORS; ++lba) {
+        build_sector(bytes + OVB_HEADER_SIZE + (size_t)PCFX_ROM_SIZE +
+                         (size_t)lba * PCFX_DISC_SECTOR_SIZE,
+                     lba);
+    }
+    ok = write_bytes(path, bytes, total);
     free(bytes);
     return ok;
 }
@@ -303,6 +357,15 @@ static bool load_data(const uint8_t *bytes, size_t size)
     return retro_load_game(&game);
 }
 
+static bool cue_paths(char cue[4096], char bin[4096])
+{
+    int cue_printed = snprintf(cue, 4096, "%s/disc.cue", scratch_root);
+    int bin_printed = snprintf(bin, 4096, "%s/disc.bin", scratch_root);
+
+    return cue_printed > 0 && (size_t)cue_printed < 4096 &&
+           bin_printed > 0 && (size_t)bin_printed < 4096;
+}
+
 static bool test_system_contract(void)
 {
     struct retro_system_info info;
@@ -323,9 +386,7 @@ static bool test_cue_path_loads(void)
     char cue[4096];
     char bin[4096];
 
-    (void)snprintf(cue, sizeof(cue), "%s/disc.cue", scratch_root);
-    (void)snprintf(bin, sizeof(bin), "%s/disc.bin", scratch_root);
-    if (!write_zero_bios() || !write_image(bin) ||
+    if (!cue_paths(cue, bin) || !write_zero_bios() || !write_image(bin) ||
         !write_cue(cue, "disc.bin")) {
         return false;
     }
@@ -342,9 +403,12 @@ static bool test_cue_path_loads(void)
 
 static bool test_bare_bin_refuses(void)
 {
+    char cue[4096];
     char bin[4096];
 
-    (void)snprintf(bin, sizeof(bin), "%s/disc.bin", scratch_root);
+    if (!cue_paths(cue, bin)) {
+        return false;
+    }
     host.accept_xrgb8888 = true;
     clear_host();
     if (load_path(bin)) {
@@ -358,11 +422,235 @@ static bool test_bare_bin_refuses(void)
 static bool test_data_route_still_loads(void)
 {
     uint8_t track[AUTHORED_TRACK_SIZE];
+    uint8_t *rom = (uint8_t *)malloc(AUTHORED_SEAM_ROM_SIZE);
+    bool ok;
 
+    if (rom == NULL) {
+        return false;
+    }
     authored_track_build(track);
+    if (!authored_seam_fixture_build(rom, 0U)) {
+        free(rom);
+        return false;
+    }
     host.accept_xrgb8888 = true;
     clear_host();
-    return load_data(track, AUTHORED_TRACK_SIZE);
+    ok = load_data(track, AUTHORED_TRACK_SIZE);
+    clear_host();
+    ok = ok && load_data(rom, AUTHORED_SEAM_ROM_SIZE);
+    free(rom);
+    return ok;
+}
+
+static bool test_ovb_path_loads(void)
+{
+    char path[4096];
+
+    (void)snprintf(path, sizeof(path), "%s/ovaboot1.ovb", scratch_root);
+    if (!write_container(path)) {
+        return false;
+    }
+    host.accept_xrgb8888 = true;
+    clear_host();
+    if (!load_path(path)) {
+        return false;
+    }
+    retro_run();
+    return host.video_calls >= 1U;
+}
+
+static bool test_ovd_path_loads(void)
+{
+    char path[4096];
+    uint8_t track[AUTHORED_TRACK_SIZE];
+
+    authored_track_build(track);
+    (void)snprintf(path, sizeof(path), "%s/diagnostic.ovd", scratch_root);
+    if (!write_bytes(path, track, sizeof(track))) {
+        return false;
+    }
+    host.accept_xrgb8888 = true;
+    clear_host();
+    return load_path(path);
+}
+
+static bool test_ovm_path_loads(void)
+{
+    char path[4096];
+    uint8_t *rom = (uint8_t *)malloc(AUTHORED_SEAM_ROM_SIZE);
+    bool ok;
+
+    if (rom == NULL || !authored_seam_fixture_build(rom, 0U)) {
+        free(rom);
+        return false;
+    }
+    (void)snprintf(path, sizeof(path), "%s/seam.ovm", scratch_root);
+    ok = write_bytes(path, rom, AUTHORED_SEAM_ROM_SIZE);
+    free(rom);
+    if (!ok) {
+        return false;
+    }
+    host.accept_xrgb8888 = true;
+    clear_host();
+    return load_path(path);
+}
+
+/* One BIOS refusal case: write the fixture state, load the cue, and require
+ * the typed token with no path. Restores the zero BIOS afterwards. */
+static bool bios_refusal(const char *token, void (*setup)(void))
+{
+    char cue[4096];
+    char bin[4096];
+    bool refused;
+
+    if (!cue_paths(cue, bin)) {
+        return false;
+    }
+    setup();
+    host.accept_xrgb8888 = true;
+    clear_host();
+    refused = !load_path(cue) && host.log_calls != 0U &&
+              host.last_log_level == RETRO_LOG_WARN &&
+              strstr(host.last_log, token) != NULL &&
+              strchr(host.last_log, '/') == NULL &&
+              strstr(host.last_log, "30e149") == NULL;
+    (void)write_zero_bios();
+    return refused;
+}
+
+static void bios_missing(void)
+{
+    bios_clear();
+}
+
+static void bios_unreadable(void)
+{
+    char path[4096];
+
+    (void)write_zero_bios();
+    (void)snprintf(path, sizeof(path), "%s/pcfx.rom", system_dir);
+    (void)chmod(path, 0);
+}
+
+static void bios_not_regular(void)
+{
+    char path[4096];
+
+    bios_clear();
+    (void)snprintf(path, sizeof(path), "%s/pcfx.rom", system_dir);
+    (void)mkdir(path, 0700);
+}
+
+static void bios_short(void)
+{
+    char path[4096];
+    uint8_t bytes[1024];
+
+    memset(bytes, 0, sizeof(bytes));
+    bios_clear();
+    (void)snprintf(path, sizeof(path), "%s/pcfx.rom", system_dir);
+    (void)write_bytes(path, bytes, sizeof(bytes));
+}
+
+static void bios_oversized(void)
+{
+    char path[4096];
+    uint8_t *bytes = (uint8_t *)calloc((size_t)PCFX_ROM_SIZE + 1U, 1U);
+
+    if (bytes == NULL) {
+        return;
+    }
+    bios_clear();
+    (void)snprintf(path, sizeof(path), "%s/pcfx.rom", system_dir);
+    (void)write_bytes(path, bytes, (size_t)PCFX_ROM_SIZE + 1U);
+    free(bytes);
+}
+
+static void bios_wrong_identity(void)
+{
+    char path[4096];
+    uint8_t *bytes = (uint8_t *)malloc((size_t)PCFX_ROM_SIZE);
+
+    if (bytes == NULL) {
+        return;
+    }
+    memset(bytes, 0x5a, (size_t)PCFX_ROM_SIZE);
+    bios_clear();
+    (void)snprintf(path, sizeof(path), "%s/pcfx.rom", system_dir);
+    (void)write_bytes(path, bytes, (size_t)PCFX_ROM_SIZE);
+    free(bytes);
+}
+
+static bool test_bios_refusals(void)
+{
+    /* Restore a valid BIOS before the first case, because each setup starts
+     * from the previous case's leftover state. */
+    if (!write_zero_bios()) {
+        return false;
+    }
+    return bios_refusal("missing", bios_missing) &&
+           bios_refusal("unreadable", bios_unreadable) &&
+           bios_refusal("not-regular", bios_not_regular) &&
+           bios_refusal("short", bios_short) &&
+           bios_refusal("oversized", bios_oversized) &&
+           bios_refusal("wrong-identity", bios_wrong_identity);
+}
+
+static bool test_blank_bram(void)
+{
+    uint8_t *rom = (uint8_t *)calloc((size_t)PCFX_ROM_SIZE, 1U);
+    struct pcfx_machine *machine =
+        (struct pcfx_machine *)calloc(1U, sizeof(*machine));
+    bool ok;
+    size_t index;
+
+    if (rom == NULL || machine == NULL) {
+        free(machine);
+        free(rom);
+        return false;
+    }
+    ok = pcfx_machine_reset(machine, rom, PCFX_ROM_SIZE);
+    for (index = 0U; ok && index < PCFX_BACKUP_SIZE; ++index) {
+        ok = machine->backup_internal[index] == 0U &&
+             machine->backup_external[index] == 0U;
+    }
+    ok = ok && pcfx_machine_reset(machine, rom, PCFX_ROM_SIZE);
+    for (index = 0U; ok && index < PCFX_BACKUP_SIZE; ++index) {
+        ok = machine->backup_internal[index] == 0U &&
+             machine->backup_external[index] == 0U;
+    }
+    ok = ok && retro_get_memory_data(0U) == NULL &&
+         retro_get_memory_size(0U) == 0U;
+    free(machine);
+    free(rom);
+    return ok;
+}
+
+static bool test_failed_replacement_preserves_session(void)
+{
+    char cue[4096];
+    char bin[4096];
+    unsigned before;
+
+    if (!cue_paths(cue, bin) || !write_zero_bios()) {
+        return false;
+    }
+    host.accept_xrgb8888 = true;
+    clear_host();
+    if (!load_path(cue)) {
+        return false;
+    }
+    retro_run();
+    if (host.video_calls < 1U) {
+        return false;
+    }
+    before = host.video_calls;
+    clear_host();
+    if (load_path(bin)) {
+        return false;
+    }
+    retro_run();
+    return host.video_calls > 0U && before > 0U;
 }
 
 /* A frontend reset after a cue load must reset the machine, reload the disc
@@ -370,9 +658,12 @@ static bool test_data_route_still_loads(void)
 static bool test_reset_reloads_disc_view(void)
 {
     char cue[4096];
+    char bin[4096];
     unsigned before;
 
-    (void)snprintf(cue, sizeof(cue), "%s/disc.cue", scratch_root);
+    if (!cue_paths(cue, bin) || !write_zero_bios()) {
+        return false;
+    }
     host.accept_xrgb8888 = true;
     clear_host();
     if (!load_path(cue)) {
@@ -423,8 +714,26 @@ int main(int argc, char **argv)
     report_test("a bare .bin path is refused path-free", passed,
                 "bare .bin was not refused with a typed token");
     passed = passed && test_data_route_still_loads();
-    report_test("the in-memory data route still loads the diagnostic", passed,
+    report_test("the in-memory data route still loads both fixtures", passed,
                 "data route no longer loads");
+    passed = passed && test_ovb_path_loads();
+    report_test("a .ovb path loads the authored container", passed,
+                "container path did not load or produce a frame");
+    passed = passed && test_ovd_path_loads();
+    report_test("a .ovd path loads through the path route", passed,
+                "diagnostic path did not load");
+    passed = passed && test_ovm_path_loads();
+    report_test("a .ovm path loads through the path route", passed,
+                "seam path did not load");
+    passed = passed && test_bios_refusals();
+    report_test("every BIOS refusal is typed and path-free", passed,
+                "a BIOS refusal differed or leaked a path");
+    passed = passed && test_blank_bram();
+    report_test("the BRAM is blank and deterministic and memory data is NULL",
+                passed, "BRAM or memory data differs");
+    passed = passed && test_failed_replacement_preserves_session();
+    report_test("a failed replacement load preserves the active cue session",
+                passed, "a refused replacement destroyed the session");
     passed = passed && test_reset_reloads_disc_view();
     report_test("a reset after a cue load reloads the disc view and frames",
                 passed, "reset lost the disc view or produced no frame");
