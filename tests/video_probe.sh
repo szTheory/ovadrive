@@ -426,6 +426,12 @@ cases=$((cases + 1))
 cases=$((cases + 1))
 cmp -s "$layer_ovb_1" "$layer_ovb_2" ||
     fail 'The two layer-ovb records differ.'
+{
+    printf 'runs=2\nagree=1\n'
+    cat "$layer_ovb_1"
+} >"$scratch/layer-ovb-record.txt"
+require_exact_line "$scratch/layer-ovb-record.txt" 'runs=2'
+require_exact_line "$scratch/layer-ovb-record.txt" 'agree=1'
 
 require_exact_line "$layer_ovb_1" 'probe=layer'
 require_exact_line "$layer_ovb_1" 'media=authored-ovb'
@@ -483,6 +489,10 @@ cases=$((cases + 1))
 cases=$((cases + 1))
 cmp -s "$layer_disc_1" "$layer_disc_2" ||
     fail 'The two with-disc layer records differ.'
+{
+    printf 'runs=2\nagree=1\n'
+    cat "$layer_disc_1"
+} >"$scratch/layer-disc-record.txt"
 "$layer_run" --layer-run "$positive" 200000000 120000 \
     >"$layer_nodisc_1" || fail 'The first no-disc layer run failed.'
 cases=$((cases + 1))
@@ -491,6 +501,10 @@ cases=$((cases + 1))
 cases=$((cases + 1))
 cmp -s "$layer_nodisc_1" "$layer_nodisc_2" ||
     fail 'The two no-disc layer records differ.'
+{
+    printf 'runs=2\nagree=1\n'
+    cat "$layer_nodisc_1"
+} >"$scratch/layer-nodisc-record.txt"
 
 for record in "$layer_disc_1" "$layer_nodisc_1"; do
     require_exact_line "$record" 'probe=layer'
