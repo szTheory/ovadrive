@@ -1,12 +1,20 @@
-# Ovadrive v0.4 — preview package 0.1.1
+# Ovadrive v0.5 — preview package 0.5.0
 
-This is the v0.4 source milestone. The downloadable preview package reports
-version 0.1.1; the milestone and the package version are separate numbers.
+This is the v0.5 source milestone. The downloadable preview package reports
+version 0.5.0, so the milestone tag and the package version coincide for the
+first time.
 
 This package contains authored content only: the original Ovadrive diagnostic
 fixture, an authored 512 by 480 seam fixture and its wrong-palette control.
 No firmware, retail disc, save data or network access is required, and no
 firmware-derived imagery, video, palette or VRAM dump is included.
+
+## Retail disc result
+
+One authorized retail title was attempted privately in this milestone. The
+staged disc was not admitted: the cue is refused at `disc-malformed` with
+`admission=refused` and no boot run spent. The refusal is cue-level, not
+drive-level. This release claims no boot and no screen.
 
 ## Verify the download
 
@@ -31,5 +39,5 @@ for the launch and verification steps.
 ## What this release does not claim
 
 Presented video, audible sound, frontend launch and quit, Steam Deck launch
-and physical controls have not been observed. This is a source and package
-milestone, not a playable or real-hardware claim.
+and physical controls have not been observed. No boot or screen is claimed
+for the retail title: the staged disc was refused before the drive was read.

@@ -104,14 +104,11 @@ The shipped core accepts only a user-supplied qualified BIOS. The policy is:
 
 ## Version axes
 
-`VERSION` is the package version and is `0.1.1`. `RELEASE-NOTES.md` describes
-the v0.4 preview package 0.1.1. The tags `v0.1` through `v0.4` are source
-milestones. v0.5 is a source-only milestone: no new package ships, so `VERSION`
-is not bumped and the notes and tags stay as they are.
-
-The milestone tag is not the package version, and the package version is not
-the milestone tag. The v0.4 tag labels a source milestone whose downloadable
-preview package reports 0.1.1.
+`VERSION` is the package version and is `0.5.0`. `RELEASE-NOTES.md` describes
+the v0.5 preview package 0.5.0. The tags `v0.1` through `v0.4` are source
+milestones whose downloadable packages reported their own versions. v0.5 is
+the first milestone whose tag and package version coincide. For v0.1-v0.4 the
+milestone tag is not the package version.
 
 ## Limits
 
