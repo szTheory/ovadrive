@@ -87,13 +87,16 @@ static bool digest_is_valid(const char *digest)
 {
     size_t i;
 
+    if (digest == NULL || strlen(digest) != 64U) {
+        return false;
+    }
     for (i = 0; i < 64U; ++i) {
         char c = digest[i];
         if (!((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f'))) {
             return false;
         }
     }
-    return digest[64] == '\0';
+    return true;
 }
 
 /* Read at most one ROM plus one byte. Hash the owned snapshot even when the
