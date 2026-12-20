@@ -209,9 +209,13 @@ Any other opcode is `0x05`/`0x20`. The CDB length is the reference's
 `RequiredCDBLen` group length, so the drive collects exactly the bytes it will
 dispatch; a short block never dispatches.
 
-READ counts are capped by the disc's sector count, and a read past the leadout
-reports `0x05`/`0x25` and serves no bytes. The FIFO is one 2048-byte sector and
-is never allocated per command.
+READ counts are capped by the logical leadout (`sector_count -
+index01_file_sector`), and a read past the leadout reports `0x05`/`0x25` and
+serves no bytes, including a zero-count READ(10). A zero-count READ(10) exactly
+at the leadout is the reference's `0x03`/`0x16` medium error. SEEK and READ
+HEADER use the same logical leadout, so a cue with a two-second pregap is not
+mistaken for its physical file length. The FIFO is one 2048-byte sector and is
+never allocated per command.
 
 ### KING DMA and interrupts
 

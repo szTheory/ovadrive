@@ -1118,6 +1118,80 @@ static void test_read10_past_leadout(void)
     fixture_free(&fixture);
 }
 
+/* A cue whose INDEX 01 is 00:02:00 has 150 physical sectors before the logical
+ * medium. The leadout is the physical count minus that index, so TOC, SEEK and
+ * READ HEADER all agree on the three logical sectors. */
+static void test_pregap_leadout(void)
+{
+    struct fixture fixture = {.fd = -1};
+    uint8_t toc[10];
+    uint8_t header[10];
+    uint8_t seek[6];
+    uint8_t read[10];
+    const uint8_t sense[6] = {0x03U, 0U, 0U, 0U, 18U, 0U};
+    uint32_t pc = PROGRAM_PC;
+    bool passed;
+    unsigned index;
+
+    if (!fixture_init(&fixture, 153U)) {
+        fixture_free(&fixture);
+        report_test("a pregap cue reports and enforces the logical leadout",
+                    false, "fixture");
+        return;
+    }
+    fixture.view.index01_file_sector = 150U;
+    if (!pcfx_machine_load_disc(fixture.machine, &fixture.view)) {
+        fixture_free(&fixture);
+        report_test("a pregap cue reports and enforces the logical leadout",
+                    false, "load");
+        return;
+    }
+    cdb_read_toc(toc, false, 1U, 20U);
+    cdb_read_header(header, 3U, false, 8U);
+    cdb_seek6(seek, 3U);
+    cdb_read10(read, 2U, 1U);
+    if (!emit_prologue(fixture.rom, &pc) ||
+        !emit_send(fixture.rom, &pc, toc, sizeof(toc)) ||
+        !emit_read_data(fixture.rom, &pc, 20U, STORE_TOC) ||
+        !emit_read_status(fixture.rom, &pc, STORE_STATUS) ||
+        !emit_send(fixture.rom, &pc, header, sizeof(header)) ||
+        !emit_read_status(fixture.rom, &pc, STORE_STATUS + 1U) ||
+        !emit_send(fixture.rom, &pc, sense, sizeof(sense)) ||
+        !emit_read_data(fixture.rom, &pc, 18U, STORE_SENSE) ||
+        !emit_send(fixture.rom, &pc, seek, sizeof(seek)) ||
+        !emit_read_status(fixture.rom, &pc, STORE_STATUS + 2U) ||
+        !emit_send(fixture.rom, &pc, sense, sizeof(sense)) ||
+        !emit_read_data(fixture.rom, &pc, 18U, STORE_SENSE + 0x20U) ||
+        !emit_send(fixture.rom, &pc, read, sizeof(read)) ||
+        !emit_read_data(fixture.rom, &pc, PCFX_DISC_USER_SIZE, STORE_IMAGE) ||
+        !emit_read_status(fixture.rom, &pc, STORE_STATUS + 3U) ||
+        !emit_finish(fixture.rom, &pc) || !run_program(fixture.machine)) {
+        fixture_free(&fixture);
+        report_test("a pregap cue reports and enforces the logical leadout",
+                    false, "program");
+        return;
+    }
+    passed = !fixture.machine->stopped &&
+             stored_byte(&fixture, STORE_TOC + 1U) == 18U &&
+             stored_byte(&fixture, STORE_TOC + 18U) == 0U &&
+             stored_byte(&fixture, STORE_TOC + 19U) == 3U &&
+             stored_byte(&fixture, STORE_STATUS) == 0x00U &&
+             stored_byte(&fixture, STORE_STATUS + 1U) == 0x02U &&
+             stored_byte(&fixture, STORE_SENSE + 2U) == 0x05U &&
+             stored_byte(&fixture, STORE_SENSE + 12U) == 0x22U &&
+             stored_byte(&fixture, STORE_STATUS + 2U) == 0x02U &&
+             stored_byte(&fixture, STORE_SENSE + 0x20U + 2U) == 0x05U &&
+             stored_byte(&fixture, STORE_SENSE + 0x20U + 12U) == 0x25U &&
+             stored_byte(&fixture, STORE_STATUS + 3U) == 0x00U;
+    for (index = 0U; passed && index < PCFX_DISC_USER_SIZE; ++index) {
+        passed = fixture.machine->ram[STORE_IMAGE + index] ==
+                 expected_user(&fixture, 152U, index);
+    }
+    report_test("a pregap cue reports and enforces the logical leadout", passed,
+                "leadout, refusal or the last sector differs");
+    fixture_free(&fixture);
+}
+
 static void test_inquiry(void)
 {
     struct fixture fixture = {.fd = -1};
@@ -1442,6 +1516,7 @@ int main(int argc, char **argv)
     test_read6_zero_count();
     test_read10_zero_at_leadout();
     test_read10_past_leadout();
+    test_pregap_leadout();
     test_inquiry();
     test_read_toc_full();
     test_mode_sense_full();

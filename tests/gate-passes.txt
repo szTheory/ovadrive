@@ -244,6 +244,7 @@ a pad scan latches after 1536 clocks and a low read acknowledges it
 a pending request does not nest while EP is set
 a port callback without a context is not called
 a port read into r0 still reads the port
+a pregap cue reports and enforces the logical leadout
 a press shows in its own call, and a late host is caught
 a priority write while unmasked is counted
 a quoted FILE token admits
