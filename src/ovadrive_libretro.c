@@ -5,6 +5,10 @@
 #include "ovadrive_sha256.h"
 #include "pcfx_machine.h"
 
+#ifdef OVADRIVE_TEST
+#include "core_test_access.h"
+#endif
+
 #include <errno.h>
 #include <fcntl.h>
 #include <inttypes.h>

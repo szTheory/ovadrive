@@ -16,6 +16,7 @@
 
 #include "authored_seam_fixture.h"
 #include "authored_track.h"
+#include "core_test_access.h"
 #include "libretro.h"
 #include "pcfx_disc.h"
 #include "pcfx_machine.h"
@@ -34,9 +35,6 @@
 
 #define IMAGE_SECTORS 4U
 #define OVB_HEADER_SIZE 16U
-
-/* The core exposes this only in the -DOVADRIVE_TEST object this witness links. */
-const struct pcfx_machine *ovadrive_test_active_machine(void);
 
 static unsigned test_number;
 static unsigned failures;
