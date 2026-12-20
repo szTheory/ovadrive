@@ -746,7 +746,8 @@ int main(int argc, char **argv)
     (void)alarm(WATCHDOG_SECONDS);
 
     if (layer_ovb) {
-        return run_layer_ovb(argv[2], &spec);
+        status = run_layer_ovb(argv[2], &spec);
+        goto flush;
     }
 
     bytes = malloc(PCFX_ROM_SIZE);
@@ -778,6 +779,7 @@ int main(int argc, char **argv)
     }
 
     free(bytes);
+flush:
     if (fflush(stdout) == EOF) {
         return EXIT_HOST_ERROR;
     }
