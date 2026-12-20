@@ -1731,20 +1731,52 @@ static void machine_dma_byte(struct pcfx_machine *machine, uint8_t byte)
     }
 }
 
-/* An accepted 0x0B start drains at most the current FIFO sector. The latch is
- * reset so a new start begins on a byte boundary. */
+/* An accepted 0x0B start drains up to the programmed DMA size. The same bytes
+ * advance the SCSI DATA_IN response, so a sector boundary refills the next
+ * sector and the end of the response advances to STATUS exactly as the PIO
+ * path does. The latch is reset so a new start begins on a byte boundary. */
 static void machine_dma_start(struct pcfx_machine *machine)
 {
     struct pcfx_drive *drive = &machine->drive;
-    size_t available = drive->fifo_length - drive->fifo_position;
-    size_t limit = (size_t)machine->king_dma_size < available
-                       ? (size_t)machine->king_dma_size
-                       : available;
-    size_t index;
+    size_t limit = (size_t)machine->king_dma_size;
+    size_t drained = 0U;
 
     machine->king_dma_latch_valid = false;
-    for (index = 0U; index < limit; ++index) {
-        machine_dma_byte(machine, drive->fifo[drive->fifo_position++]);
+    while (drained < limit) {
+        if (drive->fifo_position >= drive->fifo_length) {
+            /* The current sector's bytes are gone: refill the next one or
+             * complete the READ. */
+            if (drive->read_active && drive->remaining_sectors > 0U) {
+                if (!drive_refill(machine)) {
+                    drive_check_condition(drive, PCFX_SENSE_ILLEGAL_REQUEST,
+                                          PCFX_NSE_END_OF_VOLUME);
+                    break;
+                }
+                drive->response_position = drive->fifo_position;
+                continue;
+            }
+            drive->read_active = false;
+            drive_report_status(drive, 0U);
+            break;
+        }
+        machine_dma_byte(machine, drive->fifo[drive->fifo_position]);
+        ++drive->fifo_position;
+        drive->response_position = drive->fifo_position;
+        ++drained;
+        if (drive->response_position >= drive->response_length) {
+            if (drive->read_active && drive->remaining_sectors > 0U) {
+                if (!drive_refill(machine)) {
+                    drive_check_condition(drive, PCFX_SENSE_ILLEGAL_REQUEST,
+                                          PCFX_NSE_END_OF_VOLUME);
+                    break;
+                }
+                drive->response_position = drive->fifo_position;
+            } else {
+                drive->read_active = false;
+                drive_report_status(drive, 0U);
+                break;
+            }
+        }
     }
 }
 

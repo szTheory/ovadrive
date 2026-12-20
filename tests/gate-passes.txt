@@ -279,6 +279,7 @@ a stopped instruction advances no time
 a symlink .bin is refused
 a timer interrupt enters its handler and RETI returns
 a truncated CDB does not dispatch
+a two-sector READ drains fully through 0x0B to GOOD
 a video memory copy takes 4 video clocks a halfword
 a video register with no storage is counted
 a word port write counts twice

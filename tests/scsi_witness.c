@@ -656,6 +656,62 @@ static void test_read6_two_sectors(void)
     fixture_free(&fixture);
 }
 
+/* A READ whose sectors are taken only by DMA: the response must advance with
+ * the FIFO, refill at the sector boundary and finish in STATUS, not stall in
+ * DATA_IN after sector 1. */
+static void test_read6_dma_two_sectors(void)
+{
+    struct fixture fixture = {.fd = -1};
+    uint8_t cdb[6];
+    uint32_t pc = PROGRAM_PC;
+    bool passed;
+    unsigned index;
+
+    if (!fixture_init(&fixture, 3U)) {
+        fixture_free(&fixture);
+        report_test("a two-sector READ drains fully through 0x0B to GOOD", false,
+                    "fixture");
+        return;
+    }
+    cdb_read6(cdb, 0U, 2U);
+    if (!emit_prologue(fixture.rom, &pc) ||
+        !emit_send(fixture.rom, &pc, cdb, sizeof(cdb)) ||
+        !emit_dma(fixture.rom, &pc, 0U, 0U,
+                  2U * PCFX_DISC_USER_SIZE, 3U) ||
+        !emit_finish(fixture.rom, &pc) || !run_program(fixture.machine)) {
+        fixture_free(&fixture);
+        report_test("a two-sector READ drains fully through 0x0B to GOOD", false,
+                    "program");
+        return;
+    }
+    passed = !fixture.machine->stopped &&
+             fixture.machine->king_dma_interrupt &&
+             fixture.machine->king_dma_size == 0U &&
+             fixture.machine->drive.sectors_served == 2U &&
+             !fixture.machine->drive.read_active &&
+             fixture.machine->drive.remaining_sectors == 0U &&
+             fixture.machine->drive.phase == PCFX_DRIVE_STATUS;
+    for (index = 0U; passed && index < PCFX_DISC_USER_SIZE / 2U; ++index) {
+        uint16_t expected =
+            (uint16_t)(expected_user(&fixture, 0U, index * 2U) |
+                       ((uint16_t)expected_user(&fixture, 0U, index * 2U + 1U)
+                        << 8));
+        passed = fixture.machine->king_memory[0][index] == expected;
+    }
+    for (index = 0U; passed && index < PCFX_DISC_USER_SIZE / 2U; ++index) {
+        uint16_t expected =
+            (uint16_t)(expected_user(&fixture, 1U, index * 2U) |
+                       ((uint16_t)expected_user(&fixture, 1U, index * 2U + 1U)
+                        << 8));
+        passed = fixture.machine->king_memory[0]
+                                           [PCFX_DISC_USER_SIZE / 2U + index] ==
+                 expected;
+    }
+    report_test("a two-sector READ drains fully through 0x0B to GOOD", passed,
+                "sectors, DMA state or KING bytes differ");
+    fixture_free(&fixture);
+}
+
 /* A bus reset during a multi-sector READ drops the in-flight state, so a
  * following REQUEST SENSE returns its 18 bytes and STATUS, with no stale
  * 2048-byte sector appended. */
@@ -1370,6 +1426,7 @@ int main(int argc, char **argv)
     test_read6_dma();
     test_read6_page_one();
     test_read6_two_sectors();
+    test_read6_dma_two_sectors();
     test_reset_clears_read();
     test_stale_interrupt();
     test_unit_ready();
