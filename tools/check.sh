@@ -602,10 +602,10 @@ done
 # object above keeps the published digest.
 core_media_identity='-DOVADRIVE_TEST_FIRMWARE_SHA256="30e14955ebf1352266dc2ff8067e68104607e750abb9d3b36582b8af909fcb58"'
 "$cc_command" $o2_flags -Itests -Ithird_party/libretro "$version_define" \
-    "$core_media_identity" -c src/ovadrive_libretro.c \
+    "$core_media_identity" -DOVADRIVE_TEST -c src/ovadrive_libretro.c \
     -o "$obj/o2/ovadrive_libretro_test.o"
 "$clang_command" $san_flags -Itests -Ithird_party/libretro "$version_define" \
-    "$core_media_identity" -c src/ovadrive_libretro.c \
+    "$core_media_identity" -DOVADRIVE_TEST -c src/ovadrive_libretro.c \
     -o "$obj/san/ovadrive_libretro_test.o"
 # Link helpers expand each object path as its own quoted word, so a scratch
 # path containing a space survives. The flavour is chosen by the helper, never

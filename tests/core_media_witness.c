@@ -35,6 +35,9 @@
 #define IMAGE_SECTORS 4U
 #define OVB_HEADER_SIZE 16U
 
+/* The core exposes this only in the -DOVADRIVE_TEST object this witness links. */
+const struct pcfx_machine *ovadrive_test_active_machine(void);
+
 static unsigned test_number;
 static unsigned failures;
 static bool quiet;
@@ -54,6 +57,9 @@ struct host_state {
 };
 
 static struct host_state host;
+/* The one libretro id the host holds down, or none. */
+static bool host_press_active;
+static unsigned host_pressed_id;
 
 static void report_test(const char *name, bool passed, const char *detail)
 {
@@ -338,10 +344,10 @@ static void RETRO_CALLCONV host_input_poll(void)
 static int16_t RETRO_CALLCONV host_input_state(unsigned port, unsigned device,
                                                unsigned index, unsigned id)
 {
-    (void)port;
-    (void)device;
-    (void)index;
-    (void)id;
+    if (host_press_active && port == 0U && device == RETRO_DEVICE_JOYPAD &&
+        index == 0U && id == host_pressed_id) {
+        return 1;
+    }
     return 0;
 }
 
@@ -679,6 +685,62 @@ static bool test_reset_reloads_disc_view(void)
     return host.video_calls > before;
 }
 
+/* The polled word crosses into the machine on the CUE/OVB routes only. */
+static bool test_pad_injection(void)
+{
+    char cue[4096];
+    char bin[4096];
+    char seam_path[4096];
+    const struct pcfx_machine *active;
+    uint8_t *rom;
+    bool passed;
+
+    if (!cue_paths(cue, bin) || !write_zero_bios() || !write_image(bin) ||
+        !write_cue(cue, "disc.bin")) {
+        return false;
+    }
+    host.accept_xrgb8888 = true;
+    clear_host();
+    if (!load_path(cue)) {
+        return false;
+    }
+    /* A pressed on the cue route reaches the machine word. */
+    host_press_active = true;
+    host_pressed_id = RETRO_DEVICE_ID_JOYPAD_A;
+    retro_run();
+    active = ovadrive_test_active_machine();
+    passed = active != NULL && active->pad_attached[0] &&
+             active->pad_buttons[0] == UINT16_C(0x0800);
+    /* Releasing clears the word while the controller stays attached. */
+    host_press_active = false;
+    retro_run();
+    active = ovadrive_test_active_machine();
+    passed = passed && active != NULL && active->pad_attached[0] &&
+             active->pad_buttons[0] == 0U;
+
+    /* The seam route has no controller, so its machine is never injected. */
+    rom = (uint8_t *)malloc(AUTHORED_SEAM_ROM_SIZE);
+    (void)snprintf(seam_path, sizeof(seam_path), "%s/pad-seam.ovm",
+                   scratch_root);
+    passed = passed && rom != NULL && authored_seam_fixture_build(rom, 0U) &&
+             write_bytes(seam_path, rom, AUTHORED_SEAM_ROM_SIZE);
+    free(rom);
+    if (passed) {
+        host_press_active = true;
+        host_pressed_id = RETRO_DEVICE_ID_JOYPAD_A;
+        clear_host();
+        passed = load_path(seam_path);
+    }
+    if (passed) {
+        retro_run();
+        active = ovadrive_test_active_machine();
+        passed = active != NULL && !active->pad_attached[0] &&
+                 active->pad_buttons[0] == 0U;
+    }
+    host_press_active = false;
+    return passed;
+}
+
 int main(int argc, char **argv)
 {
     bool passed;
@@ -737,6 +799,9 @@ int main(int argc, char **argv)
     passed = passed && test_reset_reloads_disc_view();
     report_test("a reset after a cue load reloads the disc view and frames",
                 passed, "reset lost the disc view or produced no frame");
+    passed = passed && test_pad_injection();
+    report_test("the core injects the polled pad word on the cue and ovb routes",
+                passed, "the cue/ovb pad injection or the seam gate differs");
 
     retro_deinit();
     remove_tree(scratch_root);

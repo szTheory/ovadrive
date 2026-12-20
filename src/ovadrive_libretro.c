@@ -87,17 +87,27 @@ static void log_message(enum retro_log_level level, const char *message)
     }
 }
 
-/* The port-0 buttons the core reads, with the names the frontend shows. */
+/* The port-0 buttons the core reads, with the names the frontend shows. The
+ * masks are the reference's default libretro mapping: pressed = 1, the face
+ * buttons in bits 6-11, Select and Run in bits 4-5 and the D-pad in bits 0-3.
+ * This one table feeds both the diagnostic guest and the machine. */
 static const struct {
     unsigned id;
     uint32_t mask;
     const char *description;
 } buttons[] = {
-    {RETRO_DEVICE_ID_JOYPAD_A, UINT32_C(1) << 0, "A"},
-    {RETRO_DEVICE_ID_JOYPAD_B, UINT32_C(1) << 1, "B"},
-    {RETRO_DEVICE_ID_JOYPAD_X, UINT32_C(1) << 2, "X"},
-    {RETRO_DEVICE_ID_JOYPAD_Y, UINT32_C(1) << 3, "Y"},
-    {RETRO_DEVICE_ID_JOYPAD_START, UINT32_C(1) << 4, "Start"}
+    {RETRO_DEVICE_ID_JOYPAD_A, UINT32_C(0x0800), "I"},
+    {RETRO_DEVICE_ID_JOYPAD_B, UINT32_C(0x0400), "II"},
+    {RETRO_DEVICE_ID_JOYPAD_X, UINT32_C(0x0200), "III"},
+    {RETRO_DEVICE_ID_JOYPAD_Y, UINT32_C(0x0040), "IV"},
+    {RETRO_DEVICE_ID_JOYPAD_L, UINT32_C(0x0080), "V"},
+    {RETRO_DEVICE_ID_JOYPAD_R, UINT32_C(0x0100), "VI"},
+    {RETRO_DEVICE_ID_JOYPAD_SELECT, UINT32_C(0x0010), "Select"},
+    {RETRO_DEVICE_ID_JOYPAD_START, UINT32_C(0x0020), "Run"},
+    {RETRO_DEVICE_ID_JOYPAD_UP, UINT32_C(0x0001), "Up"},
+    {RETRO_DEVICE_ID_JOYPAD_DOWN, UINT32_C(0x0002), "Down"},
+    {RETRO_DEVICE_ID_JOYPAD_LEFT, UINT32_C(0x0004), "Left"},
+    {RETRO_DEVICE_ID_JOYPAD_RIGHT, UINT32_C(0x0008), "Right"}
 };
 
 #define OVADRIVE_BUTTON_COUNT (sizeof(buttons) / sizeof(buttons[0]))
@@ -296,6 +306,12 @@ static void run_seam(void)
     }
     if (input_poll_callback != NULL) {
         input_poll_callback();
+    }
+    /* Only the machine-backed routes have a controller. The seam guest reads no
+     * pad, so its frame stays unchanged. */
+    if (active_kind == ACTIVE_CUE || active_kind == ACTIVE_OVB) {
+        pcfx_machine_set_pad(active_machine, 0U,
+                             (uint16_t)poll_pad_mask());
     }
     before = active_machine->video_frame.counter;
     while (attempts < OVADRIVE_SEAM_STEP_BUDGET &&
@@ -971,3 +987,13 @@ size_t retro_get_memory_size(unsigned id)
     (void)id;
     return 0U;
 }
+
+#ifdef OVADRIVE_TEST
+/* Test-only view of the live machine, so a witness can prove what the polled
+ * pad word did without reading guest state. The production object carries no
+ * accessor. */
+const struct pcfx_machine *ovadrive_test_active_machine(void)
+{
+    return active_machine;
+}
+#endif
