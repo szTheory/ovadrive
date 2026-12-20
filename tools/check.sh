@@ -787,6 +787,24 @@ run_captured "$scratch/retail-admit.log" sh tests/retail_admission_witness.sh
 run_captured "$scratch/retail-scan.log" sh tests/retail_private_scan.sh --control
 stage_end
 
+# The real-value privacy scan runs only where a private authority record
+# exists (the maintainer's machine); CI has none. It prints a typed skip when
+# no record is present and emits no pass name either way, so
+# tests/gate-passes.txt stays byte-identical. Where the record exists, a real
+# title, image directory or digest leaking into any tracked file (src/,
+# tests/, tools/ or elsewhere) fails the gate.
+stage_begin retail-private
+retail_private_found=0
+for retail_private_record in .planning/phases/*/*-AUTHORITY.md; do
+    [ -f "$retail_private_record" ] || continue
+    retail_private_found=1
+    sh tests/retail_private_scan.sh "$retail_private_record"
+done
+if [ "$retail_private_found" -eq 0 ]; then
+    printf '%s\n' 'retail-private-scan=skipped no-record'
+fi
+stage_end
+
 # The same admission and sentinel controls under Clang ASan/UBSan.
 stage_begin sanitized-retail
 run_captured "$scratch/retail-sanitized.log" \
