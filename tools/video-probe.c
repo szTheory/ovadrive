@@ -571,6 +571,58 @@ static int run_layer_ovb(const char *container, const struct run_spec *spec)
     return status;
 }
 
+static int run_layer_run(const uint8_t *bytes, const struct run_spec *spec,
+                         const char *disc_path)
+{
+    struct ovadrive_media media;
+    struct pcfx_machine *unmasked;
+    struct pcfx_machine *masked;
+    bool have_disc = disc_path != NULL;
+    enum pcfx_disc_refusal reason = PCFX_DISC_OK;
+    int status;
+
+    memset(&media, 0, sizeof(media));
+    media.view.fd = -1;
+    if (have_disc && !ovadrive_media_open(disc_path, &media, &reason)) {
+        printf("outcome=rejected-admission reason=%s\n",
+               pcfx_disc_refusal_token(reason));
+        return EXIT_REFUSED;
+    }
+    unmasked = malloc(sizeof(*unmasked));
+    masked = malloc(sizeof(*masked));
+    if (unmasked == NULL || masked == NULL) {
+        puts("outcome=host-error reason=allocation");
+        free(masked);
+        free(unmasked);
+        ovadrive_media_close(&media);
+        return EXIT_HOST_ERROR;
+    }
+    if (!pcfx_machine_reset(unmasked, bytes, PCFX_ROM_SIZE) ||
+        !pcfx_machine_reset(masked, bytes, PCFX_ROM_SIZE)) {
+        puts("outcome=host-error reason=setup");
+        status = EXIT_HOST_ERROR;
+    } else {
+        unmasked->video_frame.enabled = true;
+        masked->video_frame.enabled = true;
+        if (!pcfx_machine_load_disc(unmasked,
+                                    have_disc ? &media.view : NULL) ||
+            !pcfx_machine_load_disc(masked,
+                                    have_disc ? &media.view : NULL)) {
+            puts("outcome=host-error reason=disc");
+            status = EXIT_HOST_ERROR;
+        } else {
+            masked->video_frame.bg0_masked = true;
+            unmasked->video_observation.enabled = true;
+            status = run_layer_pair(unmasked, masked, spec,
+                                    have_disc ? "present" : "absent", true);
+        }
+    }
+    free(masked);
+    free(unmasked);
+    ovadrive_media_close(&media);
+    return status;
+}
+
 static int run_probe(struct pcfx_machine *machine, const uint8_t *bytes,
                      const struct run_spec *spec)
 {
@@ -657,11 +709,22 @@ int main(int argc, char **argv)
                parse_run(argv + 3, &spec);
     bool layer_ovb = argc == 5 && strcmp(argv[1], "--layer-ovb") == 0 &&
                      parse_run(argv + 3, &spec);
+    bool layer_run = false;
+    const char *disc_path = NULL;
     uint8_t *bytes;
     const char *refusal;
     int status = EXIT_REACHED;
 
-    if (!qualify && !run && !layer_ovb) {
+    if (argc == 5 && strcmp(argv[1], "--layer-run") == 0 &&
+        parse_run(argv + 3, &spec)) {
+        layer_run = true;
+    } else if (argc == 7 && strcmp(argv[1], "--layer-run") == 0 &&
+               parse_run(argv + 3, &spec) && strcmp(argv[5], "--disc") == 0) {
+        layer_run = true;
+        disc_path = argv[6];
+    }
+
+    if (!qualify && !run && !layer_ovb && !layer_run) {
         puts("outcome=host-error reason=usage");
         return EXIT_HOST_ERROR;
     }
@@ -691,6 +754,8 @@ int main(int argc, char **argv)
         status = EXIT_REFUSED;
     } else if (qualify) {
         puts("outcome=qualified size=1048576");
+    } else if (layer_run) {
+        status = run_layer_run(bytes, &spec, disc_path);
     } else {
         struct pcfx_machine *machine = malloc(sizeof(*machine));
         if (machine == NULL) {

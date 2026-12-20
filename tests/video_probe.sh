@@ -255,11 +255,16 @@ cue="$scratch/media/ovaboot1.cue"
 layer_ovb="$scratch/video-probe-layer-ovb"
 layer_ovb_sanitized="$scratch/video-probe-layer-ovb-sanitized"
 layer_ovb_mutated="$scratch/video-probe-layer-ovb-mutated"
+layer_run="$scratch/video-probe-layer-run"
+layer_run_sanitized="$scratch/video-probe-layer-run-sanitized"
 
 build "$layer_ovb" "unused" "$cc"
 build "$layer_ovb_sanitized" "unused" "$clang" \
     -fsanitize=address,undefined -fno-sanitize-recover=all -fno-omit-frame-pointer
 build "$layer_ovb_mutated" "unused" "$cc" -DOVADRIVE_TEST_MUTATE_FRAME
+build "$layer_run" "$positive_sha" "$cc"
+build "$layer_run_sanitized" "$positive_sha" "$clang" \
+    -fsanitize=address,undefined -fno-sanitize-recover=all -fno-omit-frame-pointer
 
 check() {
     cases=$((cases + 1))
@@ -464,12 +469,83 @@ for frame in 8 60 120 300; do
         "^frame=$frame nonblack=[0-9][0-9]* distinct_capped=[0-9][0-9]* differs_from_masked=1 stable=0\$"
 done
 
+# The authored firmware runs with and without the authored cue through the
+# media adapter; each pair of runs must agree byte for byte.
+layer_disc_1="$scratch/layer-disc-1.txt"
+layer_disc_2="$scratch/layer-disc-2.txt"
+layer_nodisc_1="$scratch/layer-nodisc-1.txt"
+layer_nodisc_2="$scratch/layer-nodisc-2.txt"
+"$layer_run" --layer-run "$positive" 200000000 120000 --disc "$cue" \
+    >"$layer_disc_1" || fail 'The first with-disc layer run failed.'
+cases=$((cases + 1))
+"$layer_run" --layer-run "$positive" 200000000 120000 --disc "$cue" \
+    >"$layer_disc_2" || fail 'The second with-disc layer run failed.'
+cases=$((cases + 1))
+cmp -s "$layer_disc_1" "$layer_disc_2" ||
+    fail 'The two with-disc layer records differ.'
+"$layer_run" --layer-run "$positive" 200000000 120000 \
+    >"$layer_nodisc_1" || fail 'The first no-disc layer run failed.'
+cases=$((cases + 1))
+"$layer_run" --layer-run "$positive" 200000000 120000 \
+    >"$layer_nodisc_2" || fail 'The second no-disc layer run failed.'
+cases=$((cases + 1))
+cmp -s "$layer_nodisc_1" "$layer_nodisc_2" ||
+    fail 'The two no-disc layer records differ.'
+
+for record in "$layer_disc_1" "$layer_nodisc_1"; do
+    require_exact_line "$record" 'probe=layer'
+    require_exact_line "$record" 'visible_layer=none'
+    require_exact_line "$record" 'first_visible_frame=none'
+    require_exact_line "$record" 'outcome=reached'
+    require_exact_line "$record" \
+        'bram=blank bram_written=0 bram_outcome=accepted'
+    require_pattern "$record" '^counts='
+    require_pattern "$record" '^layers='
+    require_pattern "$record" '^attempts=[0-9][0-9]*$'
+    record_is_path_free "$record"
+done
+require_exact_line "$layer_disc_1" 'media=present'
+require_exact_line "$layer_nodisc_1" 'media=absent'
+for record in "$layer_disc_1" "$layer_nodisc_1"; do
+    for frame in 8 60 120 300; do
+        require_pattern "$record" \
+            "^frame=$frame nonblack=0 distinct_capped=1 differs_from_masked=0 stable=1\$"
+    done
+done
+
+# The sanitized with-disc path must match the optimized record.
+env ASAN_OPTIONS=detect_leaks=0:halt_on_error=1 UBSAN_OPTIONS=halt_on_error=1 \
+    "$layer_run_sanitized" --layer-run "$positive" 200000000 120000 \
+    --disc "$cue" >"$scratch/layer-run-sanitized.txt" ||
+    fail 'The sanitized layer run failed.'
+cases=$((cases + 1))
+cmp -s "$layer_disc_1" "$scratch/layer-run-sanitized.txt" ||
+    fail 'The sanitized layer record differs from the optimized record.'
+printf 'pass layer probe runs with and without the authored disc and two runs agree\n'
+
 # Typed, path-free refusals; each writes no record.
 printf 'not-a-container-16' >"$scratch/bad.ovb"
+printf 'garbage\n' >"$scratch/bad.cue"
+mkfifo "$scratch/non-regular.cue"
 check 1 'outcome=rejected-admission reason=missing' "$layer_ovb" \
     --layer-ovb "$scratch/missing.ovb" 200000000 120000
 check 1 'outcome=rejected-admission reason=disc-malformed' "$layer_ovb" \
     --layer-ovb "$scratch/bad.ovb" 200000000 120000
+check 1 'outcome=rejected-admission reason=missing' "$layer_run" \
+    --layer-run "$scratch/missing image" 200000000 120000
+check 1 'outcome=rejected-admission reason=wrong-identity' "$production" \
+    --layer-run "$positive" 200000000 120000
+check 1 'outcome=rejected-admission reason=missing' "$layer_run" \
+    --layer-run "$positive" 200000000 120000 --disc "$scratch/missing.cue"
+check 1 'outcome=rejected-admission reason=disc-malformed' "$layer_run" \
+    --layer-run "$positive" 200000000 120000 --disc "$scratch/bad.cue"
+check 5 'outcome=host-error reason=usage' "$layer_run" \
+    --layer-run "$positive" 0 5000
+check 5 'outcome=host-error reason=usage' "$layer_run" \
+    --layer-run "$positive" 200000001 5000
+check 1 'outcome=rejected-admission reason=not-regular' "$layer_run" \
+    --layer-run "$positive" 200000000 120000 --disc "$scratch/non-regular.cue"
+printf 'pass layer probe refuses a missing or malformed input\n'
 
 printf 'pass video-probe cases=%s\n' "$cases"
 printf '%s\n' '# authored video probe admission and bounded observation passed'
