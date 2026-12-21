@@ -1001,13 +1001,17 @@ def _run_once(driver, media_path, mode_flag, args, frames=None, extra=None):
     return parse_evidence(output)
 
 
-def _phase_failed(row, reason):
-    """Print the typed phase=failed line: axes and first blocker, no count."""
+def _phase_failed(row, reason, detail=""):
+    """Print the typed phase=failed line: axes and first blocker, no count.
+
+    ``detail`` carries only typed booleans (the predicate and baseline results)
+    so the dated record can state them without an exact count.
+    """
     sys.stderr.write(
         "phase=failed admission=%s boot=%s frame=%s stop=%s "
-        "first-blocker=%s reason=%s\n"
+        "first-blocker=%s reason=%s%s\n"
         % (row["admission"], row["boot"], row["frame"], row["stop"],
-           row["blocker"], reason))
+           row["blocker"], reason, detail))
 
 
 def _predicate_result(evidence):
@@ -1055,15 +1059,18 @@ def _run_screen(args, media_path, mode_flag, driver, floor, existing,
                              extra=extra + ["--baseline", name])
         baselines[name] = classify_baseline(evidence)
 
+    detail = " predicate-met=%d baseline-no-disc=%d baseline-data-read-failed=%d" % (
+        results[0]["predicate_met"], baselines["no-disc"]["predicate_met"],
+        baselines["data-read-failed"]["predicate_met"])
     if any(baseline["predicate_met"] for baseline in baselines.values()):
-        _phase_failed(rows[0], "baseline-predicate-true")
+        _phase_failed(rows[0], "baseline-predicate-true", detail)
         return 1
     if any(baseline["predicate_frame"] != results[0]["predicate_frame"]
            for baseline in baselines.values()):
-        _phase_failed(rows[0], "baseline-frame-mismatch")
+        _phase_failed(rows[0], "baseline-frame-mismatch", detail)
         return 1
     if rows[0]["frame"] != "game-screen":
-        _phase_failed(rows[0], rows[0]["blocker"])
+        _phase_failed(rows[0], rows[0]["blocker"], detail)
         return 1
 
     for row in rows:

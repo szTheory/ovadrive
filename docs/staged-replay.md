@@ -157,9 +157,10 @@ The `--screen` mode runs two cold screen processes and both baselines. It
 appends two ledger rows only when the two runs agree on `admission`, `boot`,
 `frame`, `stop`, `blocker` and the predicate result, both baselines are
 `predicate_met=0` at the same frame and the runs classify as
-`frame=game-screen`. Otherwise it prints `phase=failed` with the furthest axes
-and the first blocker, appends nothing and leaves the tracked floor unchanged.
-A short run is `phase=failed`, never a pass.
+`frame=game-screen`. Otherwise it prints `phase=failed` with the furthest axes,
+the first blocker and the typed `predicate-met` and `baseline-*` booleans,
+appends nothing and leaves the tracked floor unchanged. A short run is
+`phase=failed`, never a pass.
 
 ## Deadline chain
 
@@ -270,6 +271,17 @@ blocker is `bios-menu-not-reached`. Two independent runs agreed on `admission`,
 `boot`, `frame`, `stop` and `blocker`, and the tracked floor records the same
 axes. The disc-id is the only disc identifier a tracked or planning file carries;
 the title, path and digest stay only in the private authority record.
+
+### Screen attempt
+
+The 2026-12-21 pre-registered screen attempt failed honestly. The two cold runs
+agreed on all five axes and the predicate result, both baselines (no-disc and
+cue-admitted/data-read-failed) were `predicate_met=0` at the same frame, and the
+registered predicate was not met (`predicate-met=0`). The achieved frame is a
+non-uniform BIOS frame, not a stable game-owned screen; the first blocker is
+`screen-predicate-absent`. No game-screen row was appended and the tracked floor
+is unchanged. The dated outcome is `23-SCREEN.md`; a partial close needs the
+Phase 24 release, a counts-only record and a dated descope decision.
 
 ## Tests
 
