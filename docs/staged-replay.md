@@ -162,6 +162,43 @@ the first blocker and the typed `predicate-met` and `baseline-*` booleans,
 appends nothing and leaves the tracked floor unchanged. A short run is
 `phase=failed`, never a pass.
 
+## Named input
+
+A controller response is a separate claim from the admission, boot and frame
+axes. The driver accepts `--input <button>@<frame>` where the button is one
+token from the closed set (`up`, `down`, `left`, `right`, `i`, `ii`, `iii`,
+`iv`, `v`, `vi`, `run`, `select`) and the frame is a positive count inside the
+run. It sets the port-0 pad word from that frame onward, samples the composed
+frame immediately before the input and after a fixed stability window, and
+emits `input_flip`, `input_before`, `input_after`, `input_button` and
+`input_frame`. `input_flip=1` only when the after-frame is stable for the
+window and differs from the before-frame; the before/after values are typed
+booleans and the frame count is private, never printed into a tracked row.
+
+Three controls prove the response: two runs with the named token flip, two
+no-input runs are identical and report `input_flip=0`, and a different button
+at the same frame reports `input_flip=0`. The public witness authors an
+OVABOOT1 container whose loader draws a BG0 window, polls the pad and
+recolours the window when exactly one candidate button is held; it tries the
+closed candidate set and records the one that flips. If no candidate flips the
+witness fails `input-fixture-no-response` and no input claim is made.
+
+### Input authority
+
+The v0.6 authority record excludes controller input. A private `--disc
+--input` run is refused `no-authority` unless the dated record carries a
+matching `input=<token>` scope line. The extension is a new dated block, not
+an edit to the existing scope:
+
+```text
+input=<token>
+input-scope=one-named-input-at-fixed-frame
+input-date=2026-12-21
+```
+
+The authored `--ovb` path needs no authority. A private input run names
+exactly one token; any other token is refused.
+
 ## Deadline chain
 
 The chain is driver budget <= `120000` ms < driver watchdog `130` s < harness
@@ -307,6 +344,11 @@ media and no firmware.
   missing RAM provenance cannot become a screen claim.
 - `replay-screen-runs`: the `--screen` harness appends two rows on agreement and
   prints `phase=failed` with no rows on disagreement.
+- `replay-input-flip`, `replay-input-no-input-identical`,
+  `replay-input-different-button`, `replay-input-authority`: one named input
+  flips the authored window in two runs, two no-input runs are identical, a
+  different button does not flip, and a private input run without the dated
+  scope line is refused `no-authority`.
 - `replay-ledger-advance`, `replay-ledger-hold`, `replay-ledger-regression`,
   `replay-ledger-malformed`, `replay-ledger-deleted-max`: the five synthetic
   ledger cases, each with a temporary ledger and floor under

@@ -46,6 +46,10 @@
 #define WATCHDOG_SECONDS 130U
 #define MAX_FRAMES UINT32_C(10000)
 
+/* The after-frame must be identical for this many consecutive composed frames
+ * before a named input counts as a flip. */
+#define INPUT_STABILITY_FRAMES 4U
+
 #define HEADER_START_OFFSET 32U
 #define HEADER_COUNT_OFFSET 36U
 
@@ -74,6 +78,33 @@ struct run_spec {
     struct screen_predicate predicate;
     /* NULL for a screen run; "no-disc" or "data-read-failed" for a baseline. */
     const char *baseline;
+    /* A named controller input: 0 when absent. The token points at the static
+     * pad table, so it stays valid for the run. */
+    uint32_t input_frame;
+    uint16_t input_buttons;
+    const char *input_button;
+};
+
+/* The closed pad token set, in the reference's button order. Each mask is the
+ * port-0 button bit the machine captures at the next scan latch. */
+struct pad_token {
+    const char *name;
+    uint16_t mask;
+};
+
+static const struct pad_token pad_tokens[] = {
+    {"up", UINT16_C(0x0001)},
+    {"down", UINT16_C(0x0002)},
+    {"left", UINT16_C(0x0004)},
+    {"right", UINT16_C(0x0008)},
+    {"i", UINT16_C(0x0800)},
+    {"ii", UINT16_C(0x0400)},
+    {"iii", UINT16_C(0x0200)},
+    {"iv", UINT16_C(0x0040)},
+    {"v", UINT16_C(0x0080)},
+    {"vi", UINT16_C(0x0100)},
+    {"run", UINT16_C(0x0020)},
+    {"select", UINT16_C(0x0010)}
 };
 
 struct admission {
@@ -195,6 +226,46 @@ static bool parse_u32(const char *input, uint32_t *value)
         return false;
     }
     *value = (uint32_t)parsed;
+    return true;
+}
+
+/* Parse ``<button>@<frame>``: a token from the closed pad set and a positive
+ * frame count inside the run. The stored token points at the static table. */
+static bool parse_input(const char *input, struct run_spec *spec)
+{
+    char buffer[32];
+    char *at;
+    size_t length;
+    size_t index;
+
+    if (input == NULL) {
+        return false;
+    }
+    length = strlen(input);
+    if (length == 0U || length >= sizeof(buffer)) {
+        return false;
+    }
+    memcpy(buffer, input, length + 1U);
+    at = strchr(buffer, '@');
+    if (at == NULL || at == buffer) {
+        return false;
+    }
+    *at = '\0';
+    for (index = 0U; index < sizeof(pad_tokens) / sizeof(pad_tokens[0]);
+         ++index) {
+        if (strcmp(buffer, pad_tokens[index].name) == 0) {
+            spec->input_buttons = pad_tokens[index].mask;
+            spec->input_button = pad_tokens[index].name;
+            break;
+        }
+    }
+    if (spec->input_button == NULL) {
+        return false;
+    }
+    if (!parse_u32(at + 1, &spec->input_frame) || spec->input_frame == 0U ||
+        spec->input_frame > MAX_FRAMES) {
+        return false;
+    }
     return true;
 }
 
@@ -480,6 +551,8 @@ static int run_replay(struct ovadrive_media *media, const uint8_t *bios,
     struct timespec start;
     uint32_t *pixels;
     uint32_t *previous;
+    uint32_t *input_before;
+    uint32_t *input_after;
     const uint8_t *rom;
     size_t rom_size;
     uint64_t last_counter = 0U;
@@ -488,6 +561,8 @@ static int run_replay(struct ovadrive_media *media, const uint8_t *bios,
     uint32_t stable_run = 0U;
     uint32_t ram_entered_frame = 0U;
     uint32_t ram_returned_frame = 0U;
+    uint32_t input_applied_frame = 0U;
+    uint32_t frame_bound = spec->frames;
     bool have_previous = false;
     bool last_nonuniform = false;
     bool ram_entered = false;
@@ -498,8 +573,22 @@ static int run_replay(struct ovadrive_media *media, const uint8_t *bios,
     bool predicate_stable = false;
     bool boot_before_predicate = false;
     bool game_screen = false;
+    bool input_applied = false;
+    bool input_after_valid = false;
+    bool input_before_nonuniform = false;
+    bool input_after_nonuniform = false;
+    bool input_flip = false;
     const char *outcome = "reached";
     int status = EXIT_REACHED;
+
+    /* A named input needs frames after the injection point to stabilise. */
+    if (spec->input_button != NULL) {
+        uint32_t needed = spec->input_frame + INPUT_STABILITY_FRAMES + 2U;
+
+        if (needed > frame_bound) {
+            frame_bound = needed;
+        }
+    }
 
     if (load_disc && media->loader != NULL && media->loader_size != 0U) {
         rom = media->loader;
@@ -512,7 +601,12 @@ static int run_replay(struct ovadrive_media *media, const uint8_t *bios,
     machine = malloc(sizeof(*machine));
     pixels = malloc((size_t)PCFX_VIDEO_FRAME_MAX_PIXELS * sizeof(*pixels));
     previous = malloc((size_t)PCFX_VIDEO_FRAME_MAX_PIXELS * sizeof(*previous));
-    if (machine == NULL || pixels == NULL || previous == NULL) {
+    input_before = malloc((size_t)PCFX_VIDEO_FRAME_MAX_PIXELS *
+                          sizeof(*input_before));
+    input_after = malloc((size_t)PCFX_VIDEO_FRAME_MAX_PIXELS *
+                         sizeof(*input_after));
+    if (machine == NULL || pixels == NULL || previous == NULL ||
+        input_before == NULL || input_after == NULL) {
         printf(" outcome=host-error reason=allocation");
         status = EXIT_HOST_ERROR;
         goto done;
@@ -577,8 +671,32 @@ static int run_replay(struct ovadrive_media *media, const uint8_t *bios,
             }
             have_previous = true;
             memcpy(previous, pixels, view.pixel_count * sizeof(*pixels));
+            /* Apply the named input once the before-frame is composed, then
+             * capture the after-frame once it is stable for the window. */
+            if (spec->input_button != NULL && !input_applied &&
+                frames == spec->input_frame) {
+                memcpy(input_before, pixels,
+                       view.pixel_count * sizeof(*input_before));
+                input_before_nonuniform =
+                    !frame_uniform(input_before, view.pixel_count);
+                pcfx_machine_set_pad(machine, 0U, spec->input_buttons);
+                input_applied = true;
+                input_applied_frame = frames;
+            }
+            if (input_applied && !input_after_valid &&
+                frames >= input_applied_frame + INPUT_STABILITY_FRAMES &&
+                stable_run >= INPUT_STABILITY_FRAMES) {
+                memcpy(input_after, pixels,
+                       view.pixel_count * sizeof(*input_after));
+                input_after_nonuniform =
+                    !frame_uniform(input_after, view.pixel_count);
+                input_flip =
+                    memcmp(input_before, input_after,
+                           view.pixel_count * sizeof(*input_before)) != 0;
+                input_after_valid = true;
+            }
         }
-        if (frames >= spec->frames) {
+        if (frames >= frame_bound) {
             reached = true;
             break;
         }
@@ -620,6 +738,12 @@ static int run_replay(struct ovadrive_media *media, const uint8_t *bios,
     printf(" renderer=%s ", renderer_name(&machine->video_observation,
                                           last_nonuniform));
     print_layers(&machine->video_observation);
+    printf(" input_flip=%d input_before=%d input_after=%d input_button=%s "
+           "input_frame=%" PRIu32,
+           input_flip ? 1 : 0, input_before_nonuniform ? 1 : 0,
+           input_after_nonuniform ? 1 : 0,
+           spec->input_button != NULL ? spec->input_button : "none",
+           spec->input_button != NULL ? spec->input_frame : 0U);
     if (!reached && strcmp(outcome, "guest-stop") == 0) {
         print_guest_stop(&machine->stop);
         status = EXIT_GUEST_STOP;
@@ -629,6 +753,8 @@ static int run_replay(struct ovadrive_media *media, const uint8_t *bios,
     printf(" attempts=%" PRIu32, attempts);
 
 done:
+    free(input_after);
+    free(input_before);
     free(previous);
     free(pixels);
     free(machine);
@@ -656,6 +782,9 @@ static bool parse_replay(int argc, char **argv, struct run_spec *spec,
     *bios = NULL;
     *predicate_path = NULL;
     spec->baseline = NULL;
+    spec->input_frame = 0U;
+    spec->input_buttons = 0U;
+    spec->input_button = NULL;
     if (argc < 7 || strcmp(argv[1], "--replay") != 0 ||
         !parse_u32(argv[3], &spec->attempts) || spec->attempts == 0U ||
         spec->attempts > MAX_ATTEMPTS ||
@@ -696,11 +825,21 @@ static bool parse_replay(int argc, char **argv, struct run_spec *spec,
                 strcmp(spec->baseline, "data-read-failed") != 0) {
                 return false;
             }
+        } else if (strcmp(argv[i], "--input") == 0) {
+            if (spec->input_button != NULL || i + 1 >= argc ||
+                !parse_input(argv[i + 1], spec)) {
+                return false;
+            }
+            ++i;
         } else {
             return false;
         }
     }
     if (spec->baseline != NULL && *container) {
+        return false;
+    }
+    /* A baseline and a named input are different controls; never both. */
+    if (spec->baseline != NULL && spec->input_button != NULL) {
         return false;
     }
     return have_frames && (*container || *bios != NULL);

@@ -605,6 +605,10 @@ replay-guard-mode
 replay-guard-no-authority
 replay-guard-symlink
 replay-guard-undated-record
+replay-input-authority
+replay-input-different-button
+replay-input-flip
+replay-input-no-input-identical
 replay-ledger-advance
 replay-ledger-deleted-max
 replay-ledger-hold

@@ -103,14 +103,26 @@ ALLOWED_KEYS = frozenset([
     "frame_nonuniform", "drive_sectors", "outcome", "attempts", "fault", "pc",
     "opcode", "register", "drive-command", "atn", "game_screen", "renderer",
     "layers", "baseline", "predicate_met", "predicate_stable",
-    "predicate_frame", "boot_before_predicate",
+    "predicate_frame", "boot_before_predicate", "input_flip", "input_before",
+    "input_after", "input_button", "input_frame",
 ])
 INT_KEYS = frozenset([
     "admitted", "data_read", "magic_match", "start_nonzero", "count_in_range",
     "ram_entered", "ram_returned", "frames", "frame_nonuniform", "drive_sectors",
     "attempts", "game_screen", "predicate_met", "predicate_stable",
-    "predicate_frame", "boot_before_predicate",
+    "predicate_frame", "boot_before_predicate", "input_flip", "input_before",
+    "input_after", "input_frame",
 ])
+
+# The closed pad token set and the port-0 button bit each names. The driver
+# owns the same table; a token outside it is a usage refusal.
+PAD_TOKENS = ["up", "down", "left", "right", "i", "ii", "iii", "iv", "v",
+              "vi", "run", "select"]
+PAD_MASKS = {
+    "up": 0x0001, "down": 0x0002, "left": 0x0004, "right": 0x0008,
+    "i": 0x0800, "ii": 0x0400, "iii": 0x0200, "iv": 0x0040,
+    "v": 0x0080, "vi": 0x0100, "run": 0x0020, "select": 0x0010,
+}
 
 
 class ReplayError(Exception):
@@ -680,6 +692,26 @@ def validate_authority(repo, path, disc):
         raise ReplayError("no-authority")
 
 
+def validate_input_authority(repo, path, disc, token):
+    """Require the dated record to name exactly this input token.
+
+    The record must first pass :func:`validate_authority`, then carry a dated
+    ``input=<token>`` scope line whose ``input-date`` is the milestone date. A
+    missing or different token is the path-free ``no-authority`` refusal, so a
+    private input run can never exceed the maintainer's named grant.
+    """
+    validate_authority(repo, path, disc)
+    try:
+        resolved = ensure_local(path)
+        fields = _record_fields(_read_regular(resolved))
+    except ReplayError:
+        raise ReplayError("no-authority")
+    if fields.get("input") != token:
+        raise ReplayError("no-authority")
+    if fields.get("input-date") != MILESTONE_DATE:
+        raise ReplayError("no-authority")
+
+
 def _read_regular(path):
     """Read one regular file with ``O_NOFOLLOW``; never follow a link or a FIFO."""
     try:
@@ -988,6 +1020,10 @@ def _parse_args(argv):
     parser.add_argument("--runs", type=int, default=1)
     parser.add_argument("--predicate")
     parser.add_argument("--screen", action="store_true")
+    parser.add_argument("--input")
+    parser.add_argument("--input-frame", type=int, default=0)
+    parser.add_argument("--input-cases", action="store_true")
+    parser.add_argument("--other-input")
     return parser.parse_args(argv)
 
 
@@ -1082,6 +1118,79 @@ def _run_screen(args, media_path, mode_flag, driver, floor, existing,
     return 0
 
 
+def _run_input(args, media_path, mode_flag, driver, floor, existing):
+    """One named-input run: a typed flip verdict, no ledger row.
+
+    The row is checked against the floor and the ledger maximum but is not
+    appended: the input result is a separate claim from the admission/boot/frame
+    axes. The verdict is counts-and-booleans only.
+    """
+    extra = ["--input", "%s@%d" % (args.input, args.input_frame)]
+    evidence = _run_once(driver, media_path, mode_flag, args, extra=extra)
+    row = classify(evidence)
+    check_regression(floor, existing, row)
+    flip = _flag(evidence, "input_flip")
+    button = evidence.get("input_button", "none")
+    before = _flag(evidence, "input_before")
+    after = _flag(evidence, "input_after")
+    sys.stdout.write(
+        json.dumps(row, sort_keys=True, separators=(",", ":")) + "\n")
+    sys.stderr.write("input=%s button=%s before=%d after=%d\n"
+                     % ("flip" if flip else "no-flip", button, before, after))
+    return 0
+
+
+def _run_input_cases(args, media_path, mode_flag, driver, floor, existing):
+    """The five input controls: two flip, two no-input identical, one no-flip.
+
+    Two runs with the named token must both report ``input_flip=1``; two runs
+    with no input must report ``input_flip=0`` and an identical record; a
+    different button must report ``input_flip=0``. A failure prints
+    ``input=no-flip reason=<token>`` and exits non-zero; no ledger row is
+    appended for any case.
+    """
+    token = args.input
+    other = args.other_input or ("down" if token != "down" else "up")
+    if other not in PAD_TOKENS or other == token:
+        sys.stderr.write("input=no-flip reason=usage\n")
+        return 2
+    frame = args.input_frame
+    input_extra = ["--input", "%s@%d" % (token, frame)]
+    other_extra = ["--input", "%s@%d" % (other, frame)]
+
+    for _ in range(2):
+        evidence = _run_once(driver, media_path, mode_flag, args,
+                             extra=input_extra)
+        row = classify(evidence)
+        check_regression(floor, existing, row)
+        if _flag(evidence, "input_flip") != 1:
+            sys.stderr.write("input=no-flip reason=input-no-flip\n")
+            return 1
+
+    no_input = []
+    for _ in range(2):
+        evidence = _run_once(driver, media_path, mode_flag, args)
+        row = classify(evidence)
+        check_regression(floor, existing, row)
+        if _flag(evidence, "input_flip"):
+            sys.stderr.write("input=no-flip reason=no-input-flip\n")
+            return 1
+        no_input.append(json.dumps(row, sort_keys=True, separators=(",", ":")))
+    if no_input[0] != no_input[1]:
+        sys.stderr.write("input=no-flip reason=no-input-differ\n")
+        return 1
+
+    evidence = _run_once(driver, media_path, mode_flag, args, extra=other_extra)
+    row = classify(evidence)
+    check_regression(floor, existing, row)
+    if _flag(evidence, "input_flip"):
+        sys.stderr.write("input=no-flip reason=different-button-flip\n")
+        return 1
+
+    sys.stdout.write("input=flip button=%s\n" % token)
+    return 0
+
+
 def main(argv):
     args = _parse_args(argv)
     if not hasattr(os, "O_NOFOLLOW"):
@@ -1111,6 +1220,16 @@ def main(argv):
     elif args.predicate:
         sys.stderr.write("replay=error reason=usage\n")
         return 2
+    if args.input is not None:
+        if args.input not in PAD_TOKENS or args.input_frame <= 0 \
+                or args.input_frame > 10000 or args.screen:
+            sys.stderr.write("replay=error reason=usage\n")
+            return 2
+    if args.input_cases:
+        if args.input is None or not args.disc or not args.bios \
+                or not args.private or not args.authority:
+            sys.stderr.write("replay=error reason=usage\n")
+            return 2
 
     repo = repo_root()
     # CI is present when the variable exists, regardless of its value: `CI=`
@@ -1120,7 +1239,11 @@ def main(argv):
         return 2
     if args.disc and args.private:
         try:
-            validate_authority(repo, args.authority, args.disc)
+            if args.input is not None:
+                validate_input_authority(repo, args.authority, args.disc,
+                                         args.input)
+            else:
+                validate_authority(repo, args.authority, args.disc)
         except ReplayError as error:
             sys.stderr.write("replay=error reason=%s\n" % error.reason)
             return 2
@@ -1148,6 +1271,12 @@ def main(argv):
             mode_flag = ["--bios", args.bios]
         driver = args.driver or build_driver(repo, state_dir)
 
+        if args.input_cases:
+            return _run_input_cases(args, media_path, mode_flag, driver, floor,
+                                    existing)
+        if args.input is not None:
+            return _run_input(args, media_path, mode_flag, driver, floor,
+                              existing)
         if args.screen:
             predicate_path = ensure_local(args.predicate)
             read_predicate(predicate_path)

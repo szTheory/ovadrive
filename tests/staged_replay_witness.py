@@ -116,6 +116,198 @@ else:
 '''
 
 
+# A stub driver for the input-authority case: it reports one named-input flip.
+INPUT_STUB = '''#!/usr/bin/env python3
+print("admitted=1 data_read=1 ram_entered=0 ram_returned=0 frames=1 "
+      "frame_nonuniform=0 drive_sectors=0 outcome=reached "
+      "input_flip=1 input_before=1 input_after=1 input_button=up "
+      "input_frame=8 attempts=1")
+'''
+
+
+# The authored input fixture's ROM and image geometry, copied from the machine
+# constants the driver and the authored seam fixture share.
+PCFX_ROM_BASE = 0xFFF00000
+PCFX_ROM_SIZE = 0x00100000
+PCFX_RESET_PC = 0xFFFFFFF0
+AUTHORED_INPUT_PC = 0xFFFF8000
+BOOT_MAGIC = b"PC-FX:Hu_CD-ROM "
+INPUT_FRAME_DEFAULT = 8
+
+
+def _emit_halfword(rom, address, value):
+    offset = address - PCFX_ROM_BASE
+    rom[offset] = value & 0xFF
+    rom[offset + 1] = (value >> 8) & 0xFF
+
+
+def _emit_instruction(rom, address, first, second):
+    _emit_halfword(rom, address, first)
+    _emit_halfword(rom, address + 2, second)
+
+
+def _movea(rom, at, reg, value):
+    _emit_instruction(rom, at, 0xA000 | ((reg & 31) << 5), value)
+    return at + 4
+
+
+def _out_h(rom, at, reg, port):
+    _emit_instruction(rom, at, 0xF400 | ((reg & 31) << 5), port)
+    return at + 4
+
+
+def _in_h(rom, at, reg, port):
+    _emit_instruction(rom, at, 0xE400 | ((reg & 31) << 5), port)
+    return at + 4
+
+
+def _andi(rom, at, reg1, reg2, value):
+    _emit_instruction(rom, at,
+                      (0x2D << 10) | ((reg2 & 31) << 5) | (reg1 & 31), value)
+    return at + 4
+
+
+def _write(rom, at, port, value):
+    at = _movea(rom, at, 1, value)
+    return _out_h(rom, at, 1, port)
+
+
+def _bcond(rom, at, condition, target):
+    displacement = target - at
+    if displacement & 1 or displacement < -256 or displacement > 254:
+        raise ValueError("branch out of range")
+    _emit_halfword(rom, at,
+                   0x8000 | ((condition & 15) << 9) | (displacement & 0x1FE))
+    return at + 2
+
+
+def _jr(rom, at, target):
+    displacement = (target - at) & 0x03FFFFFE
+    _emit_halfword(rom, at, 0xA800 | ((displacement >> 16) & 0x3FF))
+    _emit_halfword(rom, at + 2, displacement & 0xFFFF)
+    return at + 4
+
+
+def _draw_bg0(rom, at, palette):
+    """The authored BG0 window shared with the seam fixture's draw sequence."""
+    at = _write(rom, at, 0x0600, 0x000D)
+    at = _write(rom, at, 0x0604, 0x8000)
+    at = _write(rom, at, 0x0606, 0x0004)
+    at = _write(rom, at, 0x0600, 0x000E)
+    for index in range(64):
+        at = _write(rom, at, 0x0604, 0x0000 if index < 8 else 0x8080)
+    for port, value in (
+            (0x0600, 0x0020), (0x0604, 0x0000),
+            (0x0600, 0x0021), (0x0604, 0x0020),
+            (0x0600, 0x0022), (0x0604, 0x0000),
+            (0x0600, 0x0023), (0x0604, 0x0020),
+            (0x0600, 0x0012), (0x0604, 0x0001),
+            (0x0600, 0x0015), (0x0604, 0x0001),
+            (0x0600, 0x0016), (0x0604, 0x0001),
+            (0x0600, 0x0010), (0x0604, 0x0005),
+            (0x0600, 0x002C), (0x0604, 0x3333),
+            (0x0600, 0x0030), (0x0604, 0x0000),
+            (0x0600, 0x0031), (0x0604, 0x0000),
+            (0x0600, 0x0013), (0x0604, 0x0000)):
+        at = _write(rom, at, port, value)
+    at = _write(rom, at, 0x0600, 0x0014)
+    for index in range(8):
+        at = _write(rom, at, 0x0604, index)
+    for _ in range(8):
+        at = _write(rom, at, 0x0604, 0x0100)
+    for port, value in (
+            (0x0300, 0x0001), (0x0304, 0x0000),
+            (0x0300, 0x0002), (0x0304, palette),
+            (0x0300, 0x0005), (0x0304, 0x0000),
+            (0x0300, 0x0008), (0x0304, 0x0000),
+            (0x0300, 0x0009), (0x0304, 0x0000),
+            (0x0300, 0x0000), (0x0304, 0x0500)):
+        at = _write(rom, at, port, value)
+    return at
+
+
+def _build_input_loader(mask):
+    """A loader that draws BG0, polls the pad and recolours on one button."""
+    rom = bytearray(PCFX_ROM_SIZE)
+    _emit_instruction(rom, PCFX_RESET_PC, 0xABFF, 0x8010)
+    at = _draw_bg0(rom, AUTHORED_INPUT_PC, 0x4088)
+    loop = at
+    at = _write(rom, at, 0x0000, 0x0001)
+    wait = at
+    at = _in_h(rom, at, 2, 0x0000)
+    at = _andi(rom, at, 2, 2, 0x0008)
+    at = _bcond(rom, at, 2, wait)
+    at = _in_h(rom, at, 2, 0x0040)
+    at = _andi(rom, at, 2, 2, mask)
+    at = _bcond(rom, at, 2, loop)
+    at = _write(rom, at, 0x0300, 0x0001)
+    at = _write(rom, at, 0x0304, 0x0000)
+    at = _write(rom, at, 0x0300, 0x0002)
+    at = _write(rom, at, 0x0304, 0xC088)
+    _jr(rom, at, at)
+    return bytes(rom)
+
+
+def _bcd(value):
+    return ((value // 10) << 4) | (value % 10)
+
+
+def _edc_compute(data):
+    edc = 0
+    for byte in data:
+        edc ^= byte << 24
+        for _ in range(8):
+            if edc & 0x80000000:
+                edc = ((edc << 1) ^ 0x8001801B) & 0xFFFFFFFF
+            else:
+                edc = (edc << 1) & 0xFFFFFFFF
+    return edc
+
+
+def _put_le32(buffer, offset, value):
+    buffer[offset] = value & 0xFF
+    buffer[offset + 1] = (value >> 8) & 0xFF
+    buffer[offset + 2] = (value >> 16) & 0xFF
+    buffer[offset + 3] = (value >> 24) & 0xFF
+
+
+def _build_sector(lba):
+    raw = bytearray(2352)
+    for index in range(1, 11):
+        raw[index] = 0xFF
+    aba = lba + 150
+    minute = aba // (75 * 60)
+    second = (aba - minute * 75 * 60) // 75
+    frame = aba - minute * 75 * 60 - second * 75
+    raw[12] = _bcd(minute)
+    raw[13] = _bcd(second)
+    raw[14] = _bcd(frame)
+    raw[15] = 0x01
+    user = bytearray(2048)
+    for index in range(2048):
+        user[index] = (lba * 37 + index * 7 + 3) & 0xFF
+    if lba == 0:
+        user[:len(BOOT_MAGIC)] = BOOT_MAGIC
+    elif lba == 1:
+        _put_le32(user, 32, 2)
+        _put_le32(user, 36, 2)
+        _put_le32(user, 40, 0x8000)
+        _put_le32(user, 44, 0x8000)
+    raw[16:16 + 2048] = user
+    _put_le32(raw, 2064, _edc_compute(raw[:2064]))
+    return bytes(raw)
+
+
+def _build_input_container(mask):
+    image = b"".join(_build_sector(lba) for lba in range(4))
+    loader = _build_input_loader(mask)
+    header = bytearray(16)
+    header[:8] = b"OVABOOT1"
+    _put_le32(header, 8, len(loader))
+    _put_le32(header, 12, len(image))
+    return bytes(header) + loader + image
+
+
 def repo_root():
     return os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
@@ -347,6 +539,161 @@ def check_screen_runs(harness, args, base, scratch):
     return 0
 
 
+def run_input_driver(harness, driver, container, frame, token=None):
+    """Run the driver on the authored input container and parse its evidence."""
+    argv = [driver, "--replay", container, "200000000", "120000",
+            "--frames", "1", "--ovb"]
+    if token is not None:
+        argv += ["--input", "%s@%d" % (token, frame)]
+    proc = subprocess.run(argv, capture_output=True, text=True, timeout=120)
+    if proc.returncode != 0:
+        return None
+    return harness.parse_evidence(proc.stdout.encode())
+
+
+def check_input_flip(harness, args, container, frame):
+    """One candidate button flips the authored window in two runs."""
+    token = None
+    for candidate in harness.PAD_TOKENS:
+        first = run_input_driver(harness, args.driver, container, frame,
+                                 candidate)
+        second = run_input_driver(harness, args.driver, container, frame,
+                                  candidate)
+        if first is None or second is None:
+            continue
+        if first.get("input_flip") == 1 and second.get("input_flip") == 1:
+            token = candidate
+            break
+    if token is None:
+        return fail("replay-input-flip: input-fixture-no-response")
+    with open(os.path.join(repo_root(), ".local", "replay", "input-frame"),
+              "w", encoding="utf-8") as handle:
+        handle.write("input-frame=%d\ninput-button=%s\n" % (frame, token))
+    print("pass replay-input-flip")
+    return 0
+
+
+def check_input_no_input(harness, args, container, frame):
+    """Two no-input runs are identical and report no flip."""
+    first = run_input_driver(harness, args.driver, container, frame)
+    second = run_input_driver(harness, args.driver, container, frame)
+    if first is None or second is None:
+        return fail("replay-input-no-input-identical: the driver exited non-zero")
+    if first.get("input_flip") != 0 or second.get("input_flip") != 0:
+        return fail("replay-input-no-input-identical: a no-input run flipped")
+    if first != second:
+        return fail("replay-input-no-input-identical: the records differ")
+    print("pass replay-input-no-input-identical")
+    return 0
+
+
+def check_input_different(harness, args, container, frame):
+    """A different button does not flip the authored window."""
+    evidence = run_input_driver(harness, args.driver, container, frame, "down")
+    if evidence is None:
+        return fail("replay-input-different-button: the driver exited non-zero")
+    if evidence.get("input_flip") != 0:
+        return fail("replay-input-different-button: a different button flipped")
+    print("pass replay-input-different-button")
+    return 0
+
+
+def check_input_authority(harness, args, frame):
+    """A private input run is refused without a matching dated scope line."""
+    scratch = tempfile.mkdtemp(prefix="ovadrive-replay-input-")
+    base = os.path.join(repo_root(), ".local", "replay",
+                        "test-%d" % os.getpid())
+    try:
+        stub = os.path.join(scratch, "input-driver.py")
+        with open(stub, "w", encoding="utf-8") as handle:
+            handle.write(INPUT_STUB)
+        os.chmod(stub, 0o755)
+        disc_dir = os.path.join(scratch, "disc")
+        os.makedirs(disc_dir)
+        with open(os.path.join(disc_dir, "disc.bin"), "wb") as handle:
+            handle.write(b"\0" * (2352 * 2))
+        cue = os.path.join(disc_dir, "disc.cue")
+        with open(cue, "w", encoding="utf-8") as handle:
+            handle.write('FILE "disc.bin" BINARY\n  TRACK 01 MODE1/2352\n'
+                         '    INDEX 01 00:00:00\n')
+        bios = os.path.join(scratch, "bios.bin")
+        with open(bios, "wb") as handle:
+            handle.write(b"\0" * (1024 * 1024))
+        os.makedirs(base, mode=0o700, exist_ok=True)
+        floor = write_floor(base, "input-floor.json", "refused",
+                            "not-attempted", "none", "admission-refused")
+        authority_dir = os.path.join(repo_root(), ".local", "authority")
+        os.makedirs(authority_dir, mode=0o700, exist_ok=True)
+        authority = os.path.join(
+            authority_dir,
+            "v0.6-replay-%s-%d.md" % (harness.MILESTONE_DATE, os.getpid()))
+        with open(cue, "rb") as handle:
+            cue_sha = hashlib.sha256(handle.read()).hexdigest()
+        with open(authority, "w", encoding="utf-8") as handle:
+            handle.write("date=%s\ncue=%s\ncue-sha256=%s\n"
+                         % (harness.MILESTONE_DATE, cue, cue_sha))
+        os.chmod(authority, 0o600)
+        try:
+            proc = run_harness([
+                "--driver", stub, "--disc", cue, "--bios", bios, "--private",
+                "--authority", authority, "--input", "up",
+                "--input-frame", str(frame), "--ledger",
+                os.path.join(base, "input-ledger.jsonl"), "--floor", floor,
+                "--state-dir", os.path.join(base, "input-state"),
+            ])
+            if proc.returncode == 0 or "reason=no-authority" not in proc.stderr:
+                return fail("replay-input-authority: accepted an unscoped input")
+            with open(authority, "a", encoding="utf-8") as handle:
+                handle.write("input=up\n"
+                             "input-scope=one-named-input-at-fixed-frame\n"
+                             "input-date=%s\n" % harness.MILESTONE_DATE)
+            proc = run_harness([
+                "--driver", stub, "--disc", cue, "--bios", bios, "--private",
+                "--authority", authority, "--input", "up",
+                "--input-frame", str(frame), "--ledger",
+                os.path.join(base, "input-ledger.jsonl"), "--floor", floor,
+                "--state-dir", os.path.join(base, "input-state2"),
+            ])
+            if proc.returncode != 0:
+                sys.stderr.write(proc.stderr)
+                return fail("replay-input-authority: the scoped input was refused")
+            if "input=flip" not in proc.stderr:
+                return fail("replay-input-authority: no typed input verdict")
+        finally:
+            try:
+                os.remove(authority)
+            except OSError:
+                pass
+        print("pass replay-input-authority")
+        return 0
+    finally:
+        shutil.rmtree(scratch, ignore_errors=True)
+        shutil.rmtree(base, ignore_errors=True)
+
+
+def run_input(args, harness):
+    """The authored input fixture and its three controls plus the gate."""
+    if not args.driver:
+        return fail("replay-input-flip: --driver required")
+    base = os.path.join(repo_root(), ".local", "replay",
+                        "test-%d" % os.getpid())
+    try:
+        os.makedirs(base, mode=0o700, exist_ok=True)
+        container = os.path.join(base, "input-fixture.ovb")
+        with open(container, "wb") as handle:
+            handle.write(_build_input_container(harness.PAD_MASKS["up"]))
+        os.chmod(container, 0o600)
+        frame = args.input_frame or INPUT_FRAME_DEFAULT
+        status = 0
+        status |= check_input_flip(harness, args, container, frame)
+        status |= check_input_no_input(harness, args, container, frame)
+        status |= check_input_different(harness, args, container, frame)
+        status |= check_input_authority(harness, args, frame)
+        return status
+    finally:
+        shutil.rmtree(base, ignore_errors=True)
+
+
 def run_screen(args, harness):
     """The predicate, provenance and two-run screen cases."""
     if not args.driver or not args.ovb:
@@ -376,6 +723,8 @@ def main(argv):
     parser.add_argument("--ledger", action="store_true")
     parser.add_argument("--runs", action="store_true")
     parser.add_argument("--screen", action="store_true")
+    parser.add_argument("--input", action="store_true")
+    parser.add_argument("--input-frame", type=int, default=0)
     parser.add_argument("--driver")
     parser.add_argument("--ovb")
     parser.add_argument("--json-out")
@@ -386,7 +735,8 @@ def main(argv):
     # The default witness (no mode flag) is the tracer.
     default_tracer = (args.ovb and args.driver and not args.bounds
                       and not args.schema and not args.classifier
-                      and not args.ledger and not args.runs and not args.screen)
+                      and not args.ledger and not args.runs and not args.screen
+                      and not args.input)
     if args.tracer or default_tracer:
         if not args.driver or not args.ovb:
             return fail("replay-tracer-authored: --driver and --ovb required")
@@ -403,6 +753,8 @@ def main(argv):
         status |= run_runs(args, harness)
     if args.screen:
         status |= run_screen(args, harness)
+    if args.input:
+        status |= run_input(args, harness)
     return status
 
 
