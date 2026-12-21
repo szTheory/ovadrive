@@ -734,10 +734,10 @@ run_captured "$scratch/boot.tap" "$scratch/boot-witness" \
 stage_end
 fi
 
-# The authored mixed-mode matrix: generate the ten positive shapes and the four
-# in-bounds negative controls into scratch, then admit and read every case. The
-# generator writes into $scratch/disc-matrix, never beside its binary, and no
-# image is committed.
+# The authored mixed-mode matrix: generate the eleven positive shapes and the
+# four in-bounds negative controls into scratch, then admit and read every case.
+# The generator writes into $scratch/disc-matrix, never beside its binary, and
+# no image is committed.
 if [ "$posix_runner" = yes ]; then
 stage_begin disc-matrix
 "$cc_command" $o0_flags -Itests tools/make-disc-matrix.c \

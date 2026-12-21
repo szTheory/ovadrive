@@ -14,8 +14,8 @@
 #include <unistd.h>
 
 /* Bounded cue parsing: the whole cue is at most 64 KiB, a line at most 512
- * bytes and a token at most 256 bytes. A cue names at most eight files and at
- * most thirty-two tracks, each track numbered from one without a gap. */
+ * bytes and a token at most 256 bytes. A cue names at most thirty-two files
+ * and at most thirty-two tracks, each track numbered from one without a gap. */
 #define CUE_MAX_SIZE 65536U
 #define CUE_MAX_LINE 512U
 #define CUE_MAX_TOKEN 256U
