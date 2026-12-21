@@ -14,9 +14,31 @@ import os
 import shutil
 import subprocess
 import sys
+import tempfile
+import time
 
 # Importing the harness must not write __pycache__ into the tracked tree.
 sys.dont_write_bytecode = True
+
+# A stub that forks a grandchild, records both PIDs and sleeps past any bound.
+HANG_STUB = """
+import os, sys, time
+pid = os.getpid()
+child = os.fork()
+if child == 0:
+    time.sleep(60)
+    os._exit(0)
+with open(sys.argv[1], "w") as handle:
+    handle.write("%d %d\\n" % (pid, child))
+time.sleep(60)
+"""
+
+# A stub that floods stdout with 1 MiB.
+FLOOD_STUB = """
+import sys
+sys.stdout.buffer.write(b"x" * (1024 * 1024))
+sys.stdout.buffer.flush()
+"""
 
 
 def repo_root():
@@ -116,9 +138,116 @@ def main(argv):
     return status
 
 
-# Placeholders completed by the deadline/overflow and schema cases.
-def run_bounds(args, harness):  # pragma: no cover - replaced below
-    return fail("replay-bounds: not implemented")
+def wait_gone(pids, timeout):
+    """Poll until every pid is gone (ProcessLookupError), or the timeout ends."""
+    deadline = time.monotonic() + timeout
+    remaining = list(pids)
+    while remaining and time.monotonic() < deadline:
+        alive = []
+        for pid in remaining:
+            try:
+                os.kill(pid, 0)
+                alive.append(pid)
+            except ProcessLookupError:
+                pass
+            except PermissionError:
+                alive.append(pid)
+        remaining = alive
+        if remaining:
+            time.sleep(0.05)
+    return not remaining
+
+
+def check_deadline_kill(harness, scratch):
+    """A hanging child and its grandchild are killed on the deadline."""
+    pidfile = os.path.join(scratch, "pids")
+    stub = os.path.join(scratch, "hang.py")
+    with open(stub, "w", encoding="utf-8") as handle:
+        handle.write(HANG_STUB)
+    try:
+        harness.run_bounded_child([sys.executable, stub, pidfile], 1500, 65536)
+    except harness.ReplayError as error:
+        if error.reason != "deadline":
+            return fail("replay-deadline-kill: reason %r" % error.reason)
+    else:
+        return fail("replay-deadline-kill: no deadline raised")
+    try:
+        with open(pidfile, encoding="utf-8") as handle:
+            pids = [int(field) for field in handle.read().split()]
+    except OSError:
+        return fail("replay-deadline-kill: no pid file")
+    if len(pids) != 2:
+        return fail("replay-deadline-kill: %d pids" % len(pids))
+    if not wait_gone(pids, 5.0):
+        return fail("replay-deadline-kill: a PID survived")
+    print("pass replay-deadline-kill")
+    return 0
+
+
+def check_stdout_overflow(harness, scratch):
+    """A 1 MiB stdout flood is refused and the process group is killed."""
+    stub = os.path.join(scratch, "flood.py")
+    with open(stub, "w", encoding="utf-8") as handle:
+        handle.write(FLOOD_STUB)
+    try:
+        harness.run_bounded_child([sys.executable, stub], 5000, 65536)
+    except harness.ReplayError as error:
+        if error.reason != "stdout-overflow":
+            return fail("replay-stdout-overflow: reason %r" % error.reason)
+    else:
+        return fail("replay-stdout-overflow: no overflow raised")
+    print("pass replay-stdout-overflow")
+    return 0
+
+
+def check_deadline_chain(harness, args):
+    """The pinned constants match and the driver/harness refuse a bad chain."""
+    source = os.path.join(repo_root(), "tools", "replay-driver.c")
+    with open(source, encoding="utf-8") as handle:
+        text = handle.read()
+    if "MAX_RUN_MS UINT32_C(120000)" not in text:
+        return fail("replay-deadline-chain: MAX_RUN_MS")
+    if "WATCHDOG_SECONDS 130U" not in text:
+        return fail("replay-deadline-chain: WATCHDOG_SECONDS")
+    if harness.DEFAULT_DEADLINE_MS != 150000:
+        return fail("replay-deadline-chain: DEFAULT_DEADLINE_MS")
+    if harness.STDOUT_LIMIT != 65536:
+        return fail("replay-deadline-chain: STDOUT_LIMIT")
+    # The harness refuses a production deadline at or below 130000 ms.
+    cli = [
+        sys.executable, os.path.join(repo_root(), "tools", "staged_replay.py"),
+        "--ovb", os.path.join(os.sep, "nonexistent"),
+        "--deadline-ms", "120000",
+    ]
+    proc = subprocess.run(cli, capture_output=True, text=True)
+    if proc.returncode == 0 or "replay=error reason=deadline-chain" not in proc.stderr:
+        return fail("replay-deadline-chain: harness accepted a short deadline")
+    # The driver refuses an over-budget --ms, attempts or frame limit.
+    if args.driver:
+        dummy = os.path.join(os.sep, "nonexistent")
+        for tail in (["10", "120001", "--frames", "1", "--ovb"],
+                     ["200000001", "1000", "--frames", "1", "--ovb"],
+                     ["10", "1000", "--frames", "10001", "--ovb"]):
+            proc = subprocess.run(
+                [args.driver, "--replay", dummy] + tail,
+                capture_output=True, text=True,
+            )
+            if proc.returncode == 0 or "reason=usage" not in proc.stdout:
+                return fail("replay-deadline-chain: driver accepted %r" % tail)
+    print("pass replay-deadline-chain")
+    return 0
+
+
+def run_bounds(args, harness):
+    scratch = tempfile.mkdtemp(prefix="ovadrive-replay-bounds-")
+    try:
+        status = 0
+        status |= check_deadline_kill(harness, scratch)
+        status |= check_stdout_overflow(harness, scratch)
+        status |= check_deadline_chain(harness, args)
+        return status
+    finally:
+        shutil.rmtree(scratch, ignore_errors=True)
 
 
 def run_schema(args, harness):  # pragma: no cover - replaced below
