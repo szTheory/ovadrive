@@ -561,5 +561,132 @@ check 1 'outcome=rejected-admission reason=not-regular' "$layer_run" \
     --layer-run "$positive" 200000000 120000 --disc "$scratch/non-regular.cue"
 printf 'pass layer probe refuses a missing or malformed input\n'
 
+# ---- Authored capability pre-flight -----------------------------------
+# The Phase 23 pre-flight composes each authored layer fixture on two cold
+# runs and records which layer the guest enables and whether the composed
+# frame differs from the entry-0 backdrop. The OVABOOT1 container is the
+# authored first screen and its composition decides the renderer; the raw
+# fixtures are enablement controls and never override that decision. No
+# retail media, no firmware and no new dependency.
+cap_bg0="$scratch/video-probe-capability-bg0"
+cap_vdc="$scratch/video-probe-capability-vdc"
+cap_vdcb="$scratch/video-probe-capability-vdcb"
+cap_rainbow="$scratch/video-probe-capability-rainbow"
+build "$cap_bg0" "$bg0_sha" "$cc"
+build "$cap_vdc" "$positive_sha" "$cc"
+build "$cap_vdcb" "$vdcb_sha" "$cc"
+build "$cap_rainbow" "$rainbow_sha" "$cc"
+
+capability_pair() {
+    capability_name=$1
+    capability_binary=$2
+    capability_media=$3
+    capability_first=$scratch/capability-$capability_name-1.txt
+    capability_second=$scratch/capability-$capability_name-2.txt
+    "$capability_binary" --layer-run "$capability_media" 200000000 120000 \
+        >"$capability_first" ||
+        fail "The first capability run ($capability_name) failed."
+    cases=$((cases + 1))
+    "$capability_binary" --layer-run "$capability_media" 200000000 120000 \
+        >"$capability_second" ||
+        fail "The second capability run ($capability_name) failed."
+    cases=$((cases + 1))
+    cmp -s "$capability_first" "$capability_second" ||
+        fail "The two capability records ($capability_name) differ."
+    record_is_path_free "$capability_first"
+}
+
+# The OVABOOT1 case reuses the already agreed --layer-ovb pair above.
+capability_pair bg0 "$cap_bg0" "$bg0"
+capability_pair vdc "$cap_vdc" "$positive"
+capability_pair vdcb "$cap_vdcb" "$vdcb"
+capability_pair rainbow "$cap_rainbow" "$rainbow"
+
+capability_field() {
+    sed -n "s/^$2=//p" "$1" | sed -n '1p'
+}
+
+# The frame-8 composed comparison is the composition signal: 1 means the
+# unmasked frame differs from the BG0-masked entry-0 backdrop.
+capability_composed() {
+    sed -n 's/^frame=8 .*differs_from_masked=\([01]\).*$/\1/p' "$1"
+}
+
+capability_layer() {
+    capability_layers=$(sed -n 's/^layers=//p' "$1")
+    for capability_token in $capability_layers; do
+        case $capability_token in
+            "$2="*)
+                printf '%s\n' "${capability_token#*=}"
+                return 0
+                ;;
+        esac
+    done
+    printf 'missing\n'
+}
+
+[ "$(capability_field "$layer_ovb_1" visible_layer)" = king-bg0 ] ||
+    fail 'The authored first screen is not the KING BG0 layer.'
+[ "$(capability_composed "$layer_ovb_1")" = 1 ] ||
+    fail 'The authored first screen does not compose.'
+[ "$(capability_layer "$layer_ovb_1" bg0)" = 1 ] ||
+    fail 'The authored first screen does not enable the BG0 layer.'
+[ "$(capability_layer "$scratch/capability-bg0-1.txt" bg0)" = 1 ] ||
+    fail 'The raw BG0 fixture does not enable the BG0 layer.'
+
+for capability_name in vdc vdcb rainbow; do
+    capability_record=$scratch/capability-$capability_name-1.txt
+    [ "$(capability_field "$capability_record" visible_layer)" = none ] ||
+        fail "The $capability_name fixture composes a visible layer."
+    for frame in 8 60 120 300; do
+        require_pattern "$capability_record" \
+            "^frame=$frame nonblack=[0-9][0-9]* distinct_capped=[0-9][0-9]* differs_from_masked=0 stable=[01]\$"
+    done
+done
+
+first_screen=$(capability_field "$layer_ovb_1" visible_layer)
+first_screen_composed=$(capability_composed "$layer_ovb_1")
+bg0_composed=$first_screen_composed
+vdc_composed=0
+if [ "$(capability_composed "$scratch/capability-vdc-1.txt")" = 1 ] ||
+    [ "$(capability_composed "$scratch/capability-vdcb-1.txt")" = 1 ]; then
+    vdc_composed=1
+fi
+rainbow_composed=$(capability_composed "$scratch/capability-rainbow-1.txt")
+
+# The renderer is the first composed layer in the fixed order bg0, vdc,
+# rainbow; the gate passes only when the first-screen layer is composed.
+renderer=none
+if [ "$bg0_composed" = 1 ]; then
+    renderer=king-bg0
+elif [ "$vdc_composed" = 1 ]; then
+    renderer=vdc
+elif [ "$rainbow_composed" = 1 ]; then
+    renderer=rainbow
+fi
+gate=stop
+if [ "$first_screen" = king-bg0 ] && [ "$first_screen_composed" = 1 ]; then
+    gate=pass
+fi
+
+{
+    printf 'preflight=capability\n'
+    printf 'first-screen=%s\n' "$first_screen"
+    printf 'first-screen-composed=%s\n' "$first_screen_composed"
+    printf 'capability=bg0=%s vdc=%s rainbow=%s\n' \
+        "$bg0_composed" "$vdc_composed" "$rainbow_composed"
+    printf 'renderer=%s\n' "$renderer"
+    printf 'gate=%s\n' "$gate"
+} >"$scratch/capability.txt"
+
+require_exact_line "$scratch/capability.txt" 'preflight=capability'
+require_exact_line "$scratch/capability.txt" 'first-screen=king-bg0'
+require_exact_line "$scratch/capability.txt" 'first-screen-composed=1'
+require_exact_line "$scratch/capability.txt" 'capability=bg0=1 vdc=0 rainbow=0'
+require_exact_line "$scratch/capability.txt" 'renderer=king-bg0'
+require_exact_line "$scratch/capability.txt" 'gate=pass'
+record_is_path_free "$scratch/capability.txt"
+printf 'pass screen-preflight capability matrix\n'
+
 printf 'pass video-probe cases=%s\n' "$cases"
 printf '%s\n' '# authored video probe admission and bounded observation passed'

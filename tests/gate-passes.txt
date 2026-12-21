@@ -658,6 +658,7 @@ sanitized-v810
 sanitized-video-frame
 sanitized-video-probe
 sanitizers
+screen-preflight capability matrix
 select 0x0a is still discarded while select 0x01 is kept
 select-2 writes land at consecutive entries from offset 0
 serialize stays unimplemented until a real state predicate
@@ -854,7 +855,7 @@ video status at clock 358995 mode 2
 video status at clock 717990 mode 2
 video status neighbours still stop
 video-capture cases=58
-video-probe cases=44
+video-probe cases=52
 with display bits set a copy waits for a sprite table transfer
 with its enable clear a copy raises nothing
 with its enable clear a transfer raises nothing
