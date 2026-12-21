@@ -120,8 +120,7 @@ else:
 INPUT_STUB = '''#!/usr/bin/env python3
 print("admitted=1 data_read=1 ram_entered=0 ram_returned=0 frames=1 "
       "frame_nonuniform=0 drive_sectors=0 outcome=reached "
-      "input_flip=1 input_before=1 input_after=1 input_button=up "
-      "input_frame=8 attempts=1")
+      "input_flip=1 input_before=1 input_after=1 input_button=up attempts=1")
 '''
 
 
