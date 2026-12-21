@@ -1,1 +1,1 @@
-{"schema":"ovadrive-rung-floor/1","admission":"data-read","boot":"returned","frame":"backdrop","blocker":"bios-menu-not-reached"}
+{"schema":"ovadrive-rung-floor/1","admission":"data-read","boot":"returned","frame":"bios-menu","blocker":"screen-predicate-absent"}
