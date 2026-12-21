@@ -281,9 +281,10 @@ generator must compute a valid EDC.
 
 ## Limits
 
-- Up to eight `FILE` entries and thirty-two tracks. The first data track by
-  number is selected; an audio-only cue is refused and later tracks are not
-  reported or played.
+- Up to thirty-two `FILE` entries and thirty-two tracks; a `FILE` can never
+  outnumber the tracks that reference it, so a cue with one `FILE` per track is
+  admitted. The first data track by number is selected; an audio-only cue is
+  refused and later tracks are not reported or played.
 - The `.cue` is bounded to 64 KiB, a line to 512 bytes and a token to 256 bytes.
 - Every referenced image must be a regular file whose size is a positive
   multiple of 2352.

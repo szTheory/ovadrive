@@ -509,6 +509,7 @@ matrix catalog-before-file reads the magic at its absolute start
 matrix explicit-pregap reads the magic at its absolute start
 matrix higher-indexes reads the magic at its absolute start
 matrix magic-at-zero is in-bounds and fails only the magic
+matrix many-files reads the magic at its absolute start
 matrix mode1 reads the magic at its absolute start
 matrix mode2-form1 reads the magic at its absolute start
 matrix postgap reads the magic at its absolute start

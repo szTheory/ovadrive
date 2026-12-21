@@ -20,8 +20,11 @@
 #define CUE_MAX_LINE 512U
 #define CUE_MAX_TOKEN 256U
 #define CUE_MAX_TOKENS 8U
-#define CUE_MAX_FILES 8U
 #define CUE_MAX_TRACKS 32U
+/* A FILE is admitted only when a track references it, and every track names
+ * exactly one FILE, so the number of FILEs can never exceed the track bound.
+ * A real multi-track cue may carry one FILE per track. */
+#define CUE_MAX_FILES CUE_MAX_TRACKS
 #define CUE_PATH_SIZE 4096U
 
 /* One FILE entry: the path component and the sector count the host resolved

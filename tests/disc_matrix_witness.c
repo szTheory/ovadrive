@@ -60,7 +60,8 @@ static const struct positive_case positive_cases[] = {
     { "higher-indexes", 0U, 4U, 1U },
     { "second-data-track", 0U, 4U, 1U },
     { "mode1", 0U, 4U, 1U },
-    { "mode2-form1", 0U, 4U, 2U }
+    { "mode2-form1", 0U, 4U, 2U },
+    { "many-files", 90U, 4U, 1U }
 };
 
 static const struct negative_case negative_cases[] = {

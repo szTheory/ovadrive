@@ -302,6 +302,23 @@ static const struct file_spec mode2_files[] = {
     { "data.bin", 4U, 2U, 0U, 1U, 2U, 1U }
 };
 
+/* A cue with one FILE per track and more than eight FILE entries. The old
+ * eight-file bound refused this valid multi-FILE cue as malformed; the parser
+ * now bounds FILEs by the track bound. Nine ten-sector audio tracks place the
+ * data track at LBA 90. */
+static const struct file_spec many_files_files[] = {
+    { "a1.bin", 10U, 0U, NO_SECTOR, NO_SECTOR, 0U, 0U },
+    { "a2.bin", 10U, 0U, NO_SECTOR, NO_SECTOR, 0U, 0U },
+    { "a3.bin", 10U, 0U, NO_SECTOR, NO_SECTOR, 0U, 0U },
+    { "a4.bin", 10U, 0U, NO_SECTOR, NO_SECTOR, 0U, 0U },
+    { "a5.bin", 10U, 0U, NO_SECTOR, NO_SECTOR, 0U, 0U },
+    { "a6.bin", 10U, 0U, NO_SECTOR, NO_SECTOR, 0U, 0U },
+    { "a7.bin", 10U, 0U, NO_SECTOR, NO_SECTOR, 0U, 0U },
+    { "a8.bin", 10U, 0U, NO_SECTOR, NO_SECTOR, 0U, 0U },
+    { "a9.bin", 10U, 0U, NO_SECTOR, NO_SECTOR, 0U, 0U },
+    { "data.bin", 4U, 1U, 0U, 1U, 2U, 1U }
+};
+
 /* Negative controls. Each pins its INDEX 01 and magic file sector so the
  * witness's pinned LBA maps to a valid in-bounds sector without the magic. */
 static const struct file_spec shift_files[] = {
@@ -409,6 +426,38 @@ static const struct case_spec cases[] = {
          "TRACK 01 MODE2/2352\n"
          "INDEX 01 00:00:00\n",
          mode2_files),
+    CASE("many-files",
+         "FILE a1.bin BINARY\n"
+         "TRACK 01 AUDIO\n"
+         "INDEX 01 00:00:00\n"
+         "FILE a2.bin BINARY\n"
+         "TRACK 02 AUDIO\n"
+         "INDEX 01 00:00:00\n"
+         "FILE a3.bin BINARY\n"
+         "TRACK 03 AUDIO\n"
+         "INDEX 01 00:00:00\n"
+         "FILE a4.bin BINARY\n"
+         "TRACK 04 AUDIO\n"
+         "INDEX 01 00:00:00\n"
+         "FILE a5.bin BINARY\n"
+         "TRACK 05 AUDIO\n"
+         "INDEX 01 00:00:00\n"
+         "FILE a6.bin BINARY\n"
+         "TRACK 06 AUDIO\n"
+         "INDEX 01 00:00:00\n"
+         "FILE a7.bin BINARY\n"
+         "TRACK 07 AUDIO\n"
+         "INDEX 01 00:00:00\n"
+         "FILE a8.bin BINARY\n"
+         "TRACK 08 AUDIO\n"
+         "INDEX 01 00:00:00\n"
+         "FILE a9.bin BINARY\n"
+         "TRACK 09 AUDIO\n"
+         "INDEX 01 00:00:00\n"
+         "FILE data.bin BINARY\n"
+         "TRACK 10 MODE1/2352\n"
+         "INDEX 01 00:00:00\n",
+         many_files_files),
     CASE("shift",
          "FILE audio.bin BINARY\n"
          "TRACK 01 AUDIO\n"
