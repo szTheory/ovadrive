@@ -80,5 +80,42 @@ tokens; a renderer blocker without a data read is refused as a protocol error.
 
 ## Result
 
-The dated capability result is recorded below once the two-run record agrees.
-The result section carries counts, layer names and typed tokens only.
+**Date: 2026-12-21.** Two independent runs of the authored capability block
+produced byte-identical capability records. The result carries counts, layer
+names and typed tokens only.
+
+The authored first screen (`OVABOOT1`) is `first-screen=king-bg0` with
+`first-screen-composed=1`.
+
+Enablement (`layers=`):
+
+| Fixture | Enabled layer |
+|---------|---------------|
+| `OVABOOT1` first screen | `bg0=1`; every other layer 0 |
+| raw `bg0` | `bg0=1` |
+| VDC-A | `vdc-a=1` |
+| VDC-B | `vdc-b=1` |
+| RAINBOW | `rainbow=1` |
+
+Composition (`composed=` at frame 8):
+
+| Layer | Composed | Evidence |
+|-------|----------|----------|
+| bg0 | 1 | the first screen differs from the BG0-masked backdrop |
+| vdc | 0 | the VDC-A and VDC-B frames equal the backdrop |
+| rainbow | 0 | the RAINBOW frame equals the backdrop |
+
+The typed record:
+
+```text
+preflight=capability
+first-screen=king-bg0
+first-screen-composed=1
+capability=bg0=1 vdc=0 rainbow=0
+renderer=king-bg0
+gate=pass
+```
+
+`gate=pass` and `renderer=king-bg0`: the renderer composes the authored first
+screen, so the screen attempt proceeds to 23-02. Zero retail runs were spent
+and no authority record was extended.
