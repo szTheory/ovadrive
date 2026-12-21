@@ -1,0 +1,217 @@
+# Staged replay
+
+`tools/staged_replay.py` is the private-only replay harness. It takes a disc
+path at run time, stages regular files under `<repo>/.local/replay/staged/`,
+runs the shipped core through a qualified BIOS and the disc (or an authored
+`OVABOOT1` container), and prints exactly one JSON line from a fixed schema. A
+private append-only ledger records one validated row per run, and a tracked
+`tests/rung-floor.json` holds the durable public claim. This document is the
+replay contract: schema, enums, classifier, deadline chain, guard, ledger,
+floor, CLI, tests and the private-run procedure.
+
+## Private-run boundary
+
+The harness writes only under the resolved `<repo>/.local/` and reads the disc
+and BIOS at run time. The tracked tree carries no title, cue filename, path,
+serial, digest, volume label, raw PC, address or exact count; the JSON line and
+the ledger carry only closed enum values and bucket strings. The disc, BIOS,
+authority record, ledger and any raw logs stay in ignored local storage. A
+planted sentinel plus a tracked-tree scan prove no retail value leaks.
+
+## Driver evidence
+
+`tools/replay-driver.c` is a bounded C driver linked against the shipped core.
+It emits one path-free `key=value` evidence line; it never emits an axis or a
+rung. Its fields are the admission result (`admitted`, `data_read`,
+`magic_match`, `start_nonzero`, `count_in_range`, `sectors_bucket`,
+`refusal`), the run result (`ram_entered`, `ram_returned`, `frames`,
+`frame_nonuniform`, `drive_sectors`, `outcome`, `attempts`) and, on a guest
+stop, the typed `fault`, `pc`, `opcode` and the two approved extra values (a
+refused KING `register`, and a refused `drive-command` with `atn`). The harness
+stages the input under `.local/replay/staged/<run-id>/`, runs the driver in its
+own process group and parses the one evidence line into a dict.
+
+## One-line JSON schema
+
+The line has exactly these seven keys and is printed sorted:
+
+```json
+{"admission":"data-read","blocker":"boot-not-entered","boot":"attempted","counts":{"frames":"1-99","sectors":"1-99"},"frame":"bios-menu","schema":"ovadrive-replay/1","stop":"screen-not-reached"}
+```
+
+| Key | Values |
+|-----|--------|
+| `schema` | `ovadrive-replay/1` |
+| `admission` | `refused`, `cue-admitted`, `data-read` |
+| `boot` | `not-attempted`, `attempted`, `entered`, `returned` |
+| `frame` | `none`, `backdrop`, `bios-menu`, `game-screen` |
+| `stop` | `none`, `deadline`, `guest-fault`, `drive-refused`, `kestrel-unimplemented`, `vdc-unimplemented`, `rainbow-unimplemented`, `screen-not-reached` |
+| `blocker` | `none`, `admission-refused`, `data-read-failed`, `boot-not-entered`, `frame-not-composed`, `bios-menu-not-reached`, `deadline`, `guest-fault`, `drive-refused`, `kestrel-unimplemented`, `vdc-unimplemented`, `rainbow-unimplemented`, `screen-predicate-absent` |
+| `counts` | `frames` and `sectors`, each a bucket |
+
+The rank order is `refused < cue-admitted < data-read`,
+`not-attempted < attempted < entered < returned` and
+`none < backdrop < bios-menu < game-screen`. `tests/replay-schema.txt` pins
+every key, enum, bucket and rank order, and the schema witness compares it to
+the harness constants line by line.
+
+## Bucket boundaries
+
+| Bucket | Count |
+|--------|-------|
+| `0` | zero |
+| `1-99` | 1 to 99 |
+| `100-999` | 100 to 999 |
+| `1000-9999` | 1,000 to 9,999 |
+| `10000+` | 10,000 or more |
+
+The bucket is the only count information in the record; an exact count is never
+printed.
+
+## Classifier rules
+
+The harness derives every axis from evidence; it never trusts a self-reported
+rung. An unknown evidence key, including `rung`, is a `driver-protocol` error.
+
+| Evidence | Result |
+|----------|--------|
+| `admitted=0` | `admission=refused`, `blocker=admission-refused` |
+| `admitted=1 data_read=0` | `admission=cue-admitted`, `blocker=data-read-failed` |
+| a boot or frame claim without a data read | refused as `inconsistent-boot-without-data-read` |
+| a game-screen claim without a data read | refused as `inconsistent-frame-without-data-read` |
+| a return without an entry | refused as `inconsistent-return-without-entry` |
+| an unknown outcome | refused as `inconsistent-outcome` |
+| `game_screen=1` with a data read | refused as `game-screen-predicate-absent` |
+| `outcome=budget-exhausted` | `stop=deadline` |
+| a drive refusal on an unmapped I/O port | `stop=drive-refused` |
+| a refused KING data access | `stop=kestrel-unimplemented` |
+| any other guest stop | `stop=guest-fault` |
+| a reached run | `stop=screen-not-reached` |
+
+The blocker precedence is pinned: a stop maps to its own blocker first, then
+`boot-not-entered`, `frame-not-composed`, `bios-menu-not-reached` and
+`screen-predicate-absent`. `frame=game-screen` is unreachable in this phase
+because the Phase 23 predicate does not exist, and a game-screen claim is
+refused.
+
+## Deadline chain
+
+The chain is driver budget <= `120000` ms < driver watchdog `130` s < harness
+deadline `150000` ms. The harness refuses a production `--deadline-ms` at or
+below `130000` ms (`deadline-chain`), runs the child in its own process group,
+reads stdout with a 64 KiB bound and kills the whole group on a deadline or an
+overflow. The driver's own `alarm` watchdog exits at `130` s even if an output
+descriptor is blocked.
+
+## Guard
+
+Every write is confined to the resolved `<repo>/.local/` (real path, no symlink
+component). Files are opened with `O_NOFOLLOW`, directories are mode `0700` and
+staged files and the ledger are mode `0600`. A state directory outside
+`.local/`, a symlink, a non-regular file, an unsafe cue `FILE` token and a
+platform without `O_NOFOLLOW` are refused with typed, path-free reasons. In CI
+a real-disc (`--disc`) run is refused without `--private` (`ci-without-private`)
+and refused without a dated regular `0600` record under `.local/authority/`
+(`no-authority`). The authored `--ovb` synthetic path is public and needs no
+private flag.
+
+## CLI
+
+```
+staged_replay.py --ovb CONTAINER [--runs N] [--ledger PATH] [--floor PATH]
+staged_replay.py --disc CUE --bios BIOS --private --authority RECORD
+                 [--runs N] [--ledger PATH] [--floor PATH]
+```
+
+| Option | Meaning |
+|--------|---------|
+| `--ovb CONTAINER` | the public authored synthetic path |
+| `--disc CUE` | stage the cue and its referenced files under `.local/` |
+| `--bios BIOS` | pass the qualified BIOS to the driver; accepted only with `--disc` |
+| `--driver PATH` | use a prebuilt driver instead of building the source |
+| `--state-dir PATH` | the state directory, which must stay under `.local/` |
+| `--private` | the explicit private flag a CI real-disc run requires |
+| `--authority PATH` | the dated authority record a CI private run requires |
+| `--deadline-ms MS` | the harness deadline; a production value must exceed `130000` |
+| `--frames N` | the completed-frame bound (default 1) |
+| `--attempts N` | the attempt bound (default 200000000) |
+| `--ms MS` | the driver runtime bound (default `120000`) |
+| `--runs N` | `1` or `2`; any other value is a usage refusal |
+| `--ledger PATH` | the ledger path (default `<state-dir>/ledger.jsonl`) |
+| `--floor PATH` | the tracked floor (default `tests/rung-floor.json`) |
+
+The harness passes `--bios` and the staged `--disc` path through to the
+driver's `--replay` mode and never echoes either path.
+
+## Ledger and floor
+
+The private ledger is JSONL: one validated row per run, appended with
+`O_NOFOLLOW` and mode `0600` under `.local/replay/`. Every row is validated on
+read against the exact keys, the closed enums and the bucket strings; a
+malformed row fails the whole ledger as `ledger-malformed` and is never skipped
+or repaired. The ledger maximum is computed component-wise over `admission`,
+`boot` and `frame` using the pinned rank order.
+
+The tracked `tests/rung-floor.json` is the durable public claim:
+
+```json
+{"schema":"ovadrive-rung-floor/1","admission":"data-read","boot":"not-attempted","frame":"none","blocker":"boot-not-entered"}
+```
+
+It has exactly the keys `schema`, `admission`, `boot`, `frame` and `blocker`;
+its `schema` is `ovadrive-rung-floor/1`; every value is in its closed enum and
+it carries no count. A malformed floor is `floor-malformed`. The harness reads
+the floor with `O_NOFOLLOW` and never writes it.
+
+The claim is the component-wise maximum of the floor and every ledger row; the
+blocker comes from the furthest entry (the floor when the floor is the
+maximum). A run below the floor or below the ledger maximum on any ranked axis
+fails `rung-regressed`. Because the floor is tracked separately, deleting the
+highest ledger row cannot lower the claim: a run below the floor still fails.
+
+## Tests
+
+The public synthetic witness (`tests/staged_replay_witness.py`) needs no retail
+media and no firmware.
+
+- `replay-tracer-authored`: the authored `OVABOOT1` container runs end to end
+  and prints one schema-valid line.
+- `replay-deadline-kill`, `replay-stdout-overflow`, `replay-deadline-chain`:
+  the process-group kill, the stdout bound and the pinned chain constants.
+- `replay-schema`: `tests/replay-schema.txt` matches the harness constants.
+- `replay-classifier-closed-axes`, `replay-classifier-inconsistent-boot`,
+  `replay-classifier-no-game-screen`, `replay-classifier-blocker-precedence`:
+  the classifier table.
+- `replay-ledger-advance`, `replay-ledger-hold`, `replay-ledger-regression`,
+  `replay-ledger-malformed`, `replay-ledger-deleted-max`: the five synthetic
+  ledger cases, each with a temporary ledger and floor under
+  `.local/replay/test-<pid>/`.
+- `replay-runs-agree`, `replay-runs-disagree`, `replay-cli-real-path`: the
+  two-run agreement appends two rows, a disagreement appends none, and the
+  `--disc --bios` path passes the staged cue and the BIOS to the driver.
+
+The guard witness (`tests/replay_guard_witness.sh`) covers containment, the
+symlink refusal, the CI flag and the dated record. The privacy scan
+(`tests/replay_private_scan.sh`) covers the five sentinel classes and a
+fail-closed control. The `replay` stage of `tools/check.sh` runs the tracer,
+the bounds, the schema, the classifier, the ledger, the two-run and CLI cases
+and the guard; the sanitizers stage builds the driver with Clang ASan/UBSan and
+runs the tracer as `sanitized-replay`.
+
+## Private-run procedure
+
+1. The maintainer's dated authority record under `.local/authority/` scopes the
+   run. It holds the title, path and digest; the planning record carries only a
+   random `disc-id`.
+2. `OVADRIVE_QUALIFIED_BIOS` names the qualified BIOS.
+3. Run twice: `--disc CUE --bios "$OVADRIVE_QUALIFIED_BIOS" --private
+   --authority RECORD --runs 2`. The harness runs two independent processes and
+   requires `admission`, `boot`, `frame`, `stop` and `blocker` to agree; on
+   agreement it appends two rows, and on disagreement it prints
+   `two-run-disagreement`, appends no row and exits 2.
+4. The real-run executor updates `tests/rung-floor.json` only from the achieved
+   axes; the harness never writes it.
+
+When the authority record, disc or BIOS is unavailable, the real run is skipped
+and the phase checkpoints. No run may be fabricated, and the public authored
+synthetic cases remain the proof.

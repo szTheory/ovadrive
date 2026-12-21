@@ -591,6 +591,7 @@ replay-classifier-blocker-precedence
 replay-classifier-closed-axes
 replay-classifier-inconsistent-boot
 replay-classifier-no-game-screen
+replay-cli-real-path
 replay-deadline-chain
 replay-deadline-kill
 replay-guard-ci-without-private
@@ -598,6 +599,11 @@ replay-guard-local-containment
 replay-guard-mode
 replay-guard-no-authority
 replay-guard-symlink
+replay-ledger-advance
+replay-ledger-deleted-max
+replay-ledger-hold
+replay-ledger-malformed
+replay-ledger-regression
 replay-private-scan-clean
 replay-private-scan-fail-closed
 replay-private-scan-planted-cue
@@ -605,6 +611,8 @@ replay-private-scan-planted-digest
 replay-private-scan-planted-path
 replay-private-scan-planted-title
 replay-private-scan-planted-volume
+replay-runs-agree
+replay-runs-disagree
 replay-schema
 replay-stdout-overflow
 replay-tracer-authored
@@ -640,6 +648,7 @@ sanitized-disc-matrix
 sanitized-disc-record
 sanitized-firmware-runner cases=55
 sanitized-libretro
+sanitized-replay
 sanitized-reset
 sanitized-retail
 sanitized-scsi

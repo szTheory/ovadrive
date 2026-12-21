@@ -791,6 +791,11 @@ run_captured "$scratch/replay-schema.tap" \
     python3 tests/staged_replay_witness.py --schema
 run_captured "$scratch/replay-classifier.tap" \
     python3 tests/staged_replay_witness.py --classifier
+run_captured "$scratch/replay-ledger.tap" \
+    python3 tests/staged_replay_witness.py --ledger
+run_captured "$scratch/replay-runs.tap" \
+    python3 tests/staged_replay_witness.py --runs \
+    --driver "$scratch/replay-driver" --ovb "$scratch/boot/ovaboot1.ovb"
 run_captured "$scratch/replay-guard.tap" \
     sh tests/replay_guard_witness.sh "$scratch/replay-driver" \
     "$scratch/boot/ovaboot1.ovb"
@@ -1236,6 +1241,26 @@ if ! ASAN_OPTIONS=detect_leaks=0:halt_on_error=1 \
     exit 1
 fi
 pass sanitized-disc-record
+# The bounded evidence driver under ASan/UBSan: the harness runs the sanitized
+# driver on the authored container with the private ledger under a unique state
+# directory that is removed afterward.
+replay_sanitized_state=$PWD/.local/replay/sanitized-$$
+rm -rf "$replay_sanitized_state"
+link_san_plain "$clang_command" tools/replay-driver.c \
+    -o "$scratch/replay-driver-sanitized"
+if ! ASAN_OPTIONS=detect_leaks=0:halt_on_error=1 \
+    UBSAN_OPTIONS=halt_on_error=1 \
+    python3 tools/staged_replay.py \
+    --driver "$scratch/replay-driver-sanitized" \
+    --ovb "$scratch/boot/ovaboot1.ovb" --frames 1 \
+    --state-dir "$replay_sanitized_state" \
+    >"$scratch/replay-sanitized.tap" 2>&1; then
+    cat "$scratch/replay-sanitized.tap" >&2
+    rm -rf "$replay_sanitized_state"
+    exit 1
+fi
+rm -rf "$replay_sanitized_state"
+pass sanitized-replay
 link_san "$clang_command" -Itests -Ithird_party/libretro "$version_define" \
     "$obj/san/ovadrive_libretro.o" tests/libretro_witness.c \
     -o "$scratch/libretro-witness-sanitized"
