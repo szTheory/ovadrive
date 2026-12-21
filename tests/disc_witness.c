@@ -348,6 +348,8 @@ static void test_pregap_index(const char *root)
              ovadrive_media_open(cue, &media, &reason) &&
              media.view.sector_count == 153U &&
              media.view.index01_file_sector == 150U &&
+             media.view.track_start_lba == 0U &&
+             media.view.track_user_sectors == 3U &&
              pcfx_disc_read_logical_sector(&media.view, 0U, out0) &&
              pcfx_disc_read_logical_sector(&media.view, 1U, out1) &&
              pcfx_disc_read_logical_sector(&media.view, 2U, out2) &&
@@ -400,6 +402,308 @@ static void test_mixed_mode(const char *root)
     report_test("an audio-then-data two-FILE cue reads its data track at LBA 50",
                 passed,
                 passed ? NULL : "mixed-mode start or read was wrong");
+}
+
+static void test_quoted_spaced_file(const char *root)
+{
+    char dir[4096];
+    char cue[4096];
+    char bin[4096];
+    uint8_t out[PCFX_DISC_USER_SIZE];
+    struct ovadrive_media media;
+    enum pcfx_disc_refusal reason = PCFX_DISC_OK;
+    bool passed;
+
+    media.view.fd = -1;
+    passed = begin_case(root, "quoted-spaced", dir);
+    (void)snprintf(cue, sizeof(cue), "%s/disc.cue", dir);
+    (void)snprintf(bin, sizeof(bin), "%s/data disc.bin", dir);
+    passed = passed && write_image(bin, 1U, 0U, 1U, IMAGE_NORMAL) &&
+             write_text(cue,
+                        "FILE \"data disc.bin\" BINARY\n"
+                        "TRACK 01 MODE1/2352\n"
+                        "INDEX 01 00:00:00\n") &&
+             ovadrive_media_open(cue, &media, &reason) &&
+             media.view.present &&
+             pcfx_disc_read_logical_sector(&media.view, 0U, out) &&
+             memcmp(out, boot_magic, sizeof(boot_magic) - 1U) == 0;
+    ovadrive_media_close(&media);
+    report_test("a quoted FILE name with a space admits", passed,
+                passed ? NULL : "the spaced quoted FILE was not admitted");
+}
+
+static void test_metadata(const char *root)
+{
+    char dir[4096];
+    char cue[4096];
+    char bin[4096];
+    uint8_t out[PCFX_DISC_USER_SIZE];
+    struct ovadrive_media media;
+    enum pcfx_disc_refusal reason = PCFX_DISC_OK;
+    bool passed;
+
+    media.view.fd = -1;
+    passed = begin_case(root, "metadata", dir);
+    case_paths(dir, cue, bin);
+    passed = passed && write_image(bin, 1U, 0U, 1U, IMAGE_NORMAL) &&
+             write_text(cue,
+                        "CATALOG 1234567890123\n"
+                        "REM a comment with spaces\n"
+                        "TITLE \"Some Title\"\n"
+                        "PERFORMER \"An Artist\"\n"
+                        "SONGWRITER \"A Writer\"\n"
+                        "ISRC ABCDE1234567\n"
+                        "CDTEXTFILE \"disc.cdt\"\n"
+                        "FLAGS DCP\n"
+                        "FILE \"disc.bin\" BINARY\n"
+                        "TRACK 01 MODE1/2352\n"
+                        "TITLE \"Track Title\"\n"
+                        "INDEX 01 00:00:00\n") &&
+             ovadrive_media_open(cue, &media, &reason) &&
+             media.view.present &&
+             pcfx_disc_read_logical_sector(&media.view, 0U, out) &&
+             memcmp(out, boot_magic, sizeof(boot_magic) - 1U) == 0;
+    ovadrive_media_close(&media);
+    report_test("the metadata allowlist is ignored before FILE and inside a track",
+                passed, passed ? NULL : "a metadata line blocked admission");
+}
+
+static void test_explicit_pregap(const char *root)
+{
+    char dir[4096];
+    char cue[4096];
+    char bin[4096];
+    uint8_t out[PCFX_DISC_USER_SIZE];
+    struct ovadrive_media media;
+    enum pcfx_disc_refusal reason = PCFX_DISC_OK;
+    bool passed;
+
+    media.view.fd = -1;
+    passed = begin_case(root, "explicit-pregap", dir);
+    case_paths(dir, cue, bin);
+    passed = passed && write_image(bin, 3U, 0U, 1U, IMAGE_NORMAL) &&
+             write_text(cue,
+                        "FILE disc.bin BINARY\n"
+                        "TRACK 01 MODE1/2352\n"
+                        "PREGAP 00:02:00\n"
+                        "INDEX 01 00:00:00\n") &&
+             ovadrive_media_open(cue, &media, &reason) &&
+             media.view.present &&
+             media.view.track_start_lba == 0U &&
+             media.view.track_user_sectors == 3U &&
+             pcfx_disc_read_logical_sector(&media.view, 0U, out) &&
+             memcmp(out, boot_magic, sizeof(boot_magic) - 1U) == 0;
+    ovadrive_media_close(&media);
+    report_test("an explicit PREGAP with INDEX 01 00:00:00 admits at LBA 0",
+                passed, passed ? NULL : "the explicit pregap case failed");
+}
+
+static void test_postgap(const char *root)
+{
+    char dir[4096];
+    char cue[4096];
+    char audio[4096];
+    char data[4096];
+    uint8_t out[PCFX_DISC_USER_SIZE];
+    struct ovadrive_media media;
+    enum pcfx_disc_refusal reason = PCFX_DISC_OK;
+    bool passed;
+
+    media.view.fd = -1;
+    passed = begin_case(root, "postgap", dir);
+    (void)snprintf(cue, sizeof(cue), "%s/disc.cue", dir);
+    (void)snprintf(audio, sizeof(audio), "%s/audio.bin", dir);
+    (void)snprintf(data, sizeof(data), "%s/data.bin", dir);
+    passed = passed && write_image(audio, 50U, 0U, 0U, IMAGE_NORMAL) &&
+             write_image(data, 3U, 0U, 1U, IMAGE_NORMAL) &&
+             write_text(cue,
+                        "FILE audio.bin BINARY\n"
+                        "TRACK 01 AUDIO\n"
+                        "INDEX 01 00:00:00\n"
+                        "POSTGAP 00:02:00\n"
+                        "FILE data.bin BINARY\n"
+                        "TRACK 02 MODE1/2352\n"
+                        "INDEX 01 00:00:00\n") &&
+             ovadrive_media_open(cue, &media, &reason) &&
+             media.view.present &&
+             media.view.track_start_lba == 200U &&
+             media.view.track_user_sectors == 3U &&
+             pcfx_disc_read_logical_sector(&media.view, 200U, out) &&
+             memcmp(out, boot_magic, sizeof(boot_magic) - 1U) == 0;
+    ovadrive_media_close(&media);
+    report_test("a POSTGAP advances the next data track's absolute start",
+                passed, passed ? NULL : "the postgap start was wrong");
+}
+
+static void test_shared_file(const char *root)
+{
+    char dir[4096];
+    char cue[4096];
+    char bin[4096];
+    uint8_t out[PCFX_DISC_USER_SIZE];
+    uint8_t past[PCFX_DISC_USER_SIZE];
+    struct ovadrive_media media;
+    enum pcfx_disc_refusal reason = PCFX_DISC_OK;
+    bool passed;
+
+    media.view.fd = -1;
+    passed = begin_case(root, "shared-file", dir);
+    case_paths(dir, cue, bin);
+    passed = passed && write_image(bin, 53U, 50U, 1U, IMAGE_NORMAL) &&
+             write_text(cue,
+                        "FILE disc.bin BINARY\n"
+                        "TRACK 01 AUDIO\n"
+                        "INDEX 01 00:00:00\n"
+                        "TRACK 02 MODE1/2352\n"
+                        "INDEX 01 00:00:50\n") &&
+             ovadrive_media_open(cue, &media, &reason) &&
+             media.view.present &&
+             media.view.track_start_lba == 50U &&
+             media.view.track_user_sectors == 3U &&
+             pcfx_disc_read_logical_sector(&media.view, 50U, out) &&
+             memcmp(out, boot_magic, sizeof(boot_magic) - 1U) == 0 &&
+             !pcfx_disc_read_logical_sector(&media.view, 53U, past);
+    ovadrive_media_close(&media);
+    report_test("a shared FILE maps the data track past the audio sectors",
+                passed, passed ? NULL : "the shared-FILE mapping was wrong");
+}
+
+static void test_higher_indexes(const char *root)
+{
+    char dir[4096];
+    char cue[4096];
+    char bin[4096];
+    uint8_t out[PCFX_DISC_USER_SIZE];
+    struct ovadrive_media media;
+    enum pcfx_disc_refusal reason = PCFX_DISC_OK;
+    bool passed;
+
+    media.view.fd = -1;
+    passed = begin_case(root, "higher-indexes", dir);
+    case_paths(dir, cue, bin);
+    passed = passed && write_image(bin, 3U, 0U, 1U, IMAGE_NORMAL) &&
+             write_text(cue,
+                        "FILE disc.bin BINARY\n"
+                        "TRACK 01 MODE1/2352\n"
+                        "INDEX 01 00:00:00\n"
+                        "INDEX 02 00:00:01\n"
+                        "INDEX 03 00:00:02\n") &&
+             ovadrive_media_open(cue, &media, &reason) &&
+             media.view.present &&
+             pcfx_disc_read_logical_sector(&media.view, 0U, out) &&
+             memcmp(out, boot_magic, sizeof(boot_magic) - 1U) == 0;
+    ovadrive_media_close(&media);
+    report_test("INDEX 02 and INDEX 03 are accepted and ignored", passed,
+                passed ? NULL : "a higher index blocked admission");
+}
+
+static void test_two_data(const char *root)
+{
+    char dir[4096];
+    char cue[4096];
+    char first[4096];
+    char second[4096];
+    uint8_t out[PCFX_DISC_USER_SIZE];
+    uint8_t past[PCFX_DISC_USER_SIZE];
+    struct ovadrive_media media;
+    enum pcfx_disc_refusal reason = PCFX_DISC_OK;
+    bool passed;
+
+    media.view.fd = -1;
+    passed = begin_case(root, "two-data", dir);
+    (void)snprintf(cue, sizeof(cue), "%s/disc.cue", dir);
+    (void)snprintf(first, sizeof(first), "%s/a.bin", dir);
+    (void)snprintf(second, sizeof(second), "%s/b.bin", dir);
+    passed = passed && write_image(first, 3U, 0U, 1U, IMAGE_NORMAL) &&
+             write_image(second, 3U, 0U, 1U, IMAGE_NORMAL) &&
+             write_text(cue,
+                        "FILE a.bin BINARY\n"
+                        "TRACK 01 MODE1/2352\n"
+                        "INDEX 01 00:00:00\n"
+                        "FILE b.bin BINARY\n"
+                        "TRACK 02 MODE1/2352\n"
+                        "INDEX 01 00:00:00\n") &&
+             ovadrive_media_open(cue, &media, &reason) &&
+             media.view.present &&
+             media.view.track_start_lba == 0U &&
+             media.view.track_user_sectors == 3U &&
+             pcfx_disc_read_logical_sector(&media.view, 0U, out) &&
+             memcmp(out, boot_magic, sizeof(boot_magic) - 1U) == 0 &&
+             !pcfx_disc_read_logical_sector(&media.view, 3U, past);
+    ovadrive_media_close(&media);
+    report_test("a two-data-track cue selects the first and refuses the second",
+                passed, passed ? NULL : "the second data track was served");
+}
+
+static void test_zero_data(const char *root)
+{
+    char dir[4096];
+    char cue[4096];
+    char bin[4096];
+    bool passed;
+
+    passed = begin_case(root, "zero-data", dir);
+    case_paths(dir, cue, bin);
+    passed = passed && write_image(bin, 1U, 0U, 0U, IMAGE_NORMAL) &&
+             write_cue_file(cue, "disc.bin", "AUDIO", "00:00:00") &&
+             expect_refusal(cue, PCFX_DISC_REFUSED_MODE_AUDIO);
+    report_test("an audio-only cue is refused with disc-mode-audio", passed,
+                passed ? NULL : "the audio-only cue was not refused");
+}
+
+static void test_stat_only_audio(const char *root)
+{
+    char dir[4096];
+    char cue[4096];
+    char audio[4096];
+    char data[4096];
+    uint8_t out[PCFX_DISC_USER_SIZE];
+    struct ovadrive_media media;
+    enum pcfx_disc_refusal reason = PCFX_DISC_OK;
+    bool passed;
+
+    media.view.fd = -1;
+    passed = begin_case(root, "stat-only-audio", dir);
+    (void)snprintf(cue, sizeof(cue), "%s/disc.cue", dir);
+    (void)snprintf(audio, sizeof(audio), "%s/audio.bin", dir);
+    (void)snprintf(data, sizeof(data), "%s/data.bin", dir);
+    passed = passed && write_image(audio, 1U, 0U, 0U, IMAGE_NORMAL) &&
+             write_image(data, 3U, 0U, 1U, IMAGE_NORMAL) &&
+             chmod(audio, 0) == 0 &&
+             write_text(cue,
+                        "FILE audio.bin BINARY\n"
+                        "TRACK 01 AUDIO\n"
+                        "INDEX 01 00:00:00\n"
+                        "FILE data.bin BINARY\n"
+                        "TRACK 02 MODE1/2352\n"
+                        "INDEX 01 00:00:00\n") &&
+             ovadrive_media_open(cue, &media, &reason) &&
+             media.view.present &&
+             media.view.track_start_lba == 1U &&
+             pcfx_disc_read_logical_sector(&media.view, 1U, out) &&
+             memcmp(out, boot_magic, sizeof(boot_magic) - 1U) == 0;
+    (void)chmod(audio, 0600);
+    ovadrive_media_close(&media);
+    report_test("an unreadable stat-only audio file still admits", passed,
+                passed ? NULL : "the stat-only audio file blocked admission");
+}
+
+static void test_malformed_shape(const char *root)
+{
+    char dir[4096];
+    char cue[4096];
+    char bin[4096];
+    bool passed;
+
+    passed = begin_case(root, "malformed-shape", dir);
+    case_paths(dir, cue, bin);
+    passed = passed &&
+             write_text(cue,
+                        "TRACK 01 MODE1/2352\n"
+                        "INDEX 01 00:00:00\n") &&
+             expect_refusal(cue, PCFX_DISC_REFUSED_MALFORMED);
+    report_test("a TRACK before any FILE is malformed", passed,
+                passed ? NULL : "a TRACK before FILE was admitted");
 }
 
 static void test_mode1_user_bit5(const char *root)
@@ -491,26 +795,6 @@ static void test_mode_refusals(const char *root)
                 passed, passed ? NULL : "a refused mode was admitted");
 }
 
-static void test_multitrack(const char *root)
-{
-    char dir[4096];
-    char cue[4096];
-    char bin[4096];
-    bool passed;
-
-    passed = begin_case(root, "multitrack", dir);
-    case_paths(dir, cue, bin);
-    passed = passed &&
-             write_text(cue,
-                        "FILE disc.bin BINARY\n"
-                        "TRACK 01 MODE1/2352\n"
-                        "TRACK 02 MODE1/2352\n"
-                        "INDEX 01 00:00:00\n") &&
-             expect_refusal(cue, PCFX_DISC_REFUSED_NO_INDEX);
-    report_test("a two-track cue is no longer refused as multi-track", passed,
-                passed ? NULL : "the cue did not report its missing index");
-}
-
 static void test_malformed(const char *root)
 {
     char dir[4096];
@@ -526,9 +810,9 @@ static void test_malformed(const char *root)
                         "TRACK 01 MODE1/2352\n"
                         "INDEX 01 00:00:00\n"
                         "GARBAGE\n") &&
-             expect_refusal(cue, PCFX_DISC_REFUSED_MALFORMED);
-    report_test("a malformed line is refused", passed,
-                passed ? NULL : "a malformed line was admitted");
+             expect_refusal(cue, PCFX_DISC_REFUSED_UNKNOWN_DIRECTIVE);
+    report_test("an unknown directive is refused with disc-unknown-directive",
+                passed, passed ? NULL : "an unknown directive was admitted");
 }
 
 static void test_empty_cue(const char *root)
@@ -740,6 +1024,8 @@ static void test_one_sector_image(const char *root)
              write_cue_file(cue, "disc.bin", "MODE1/2352", "00:00:00") &&
              ovadrive_media_open(cue, &media, &reason) &&
              media.view.sector_count == 1U &&
+             media.view.track_start_lba == 0U &&
+             media.view.track_user_sectors == 1U &&
              pcfx_disc_read_logical_sector(&media.view, 0U, out) &&
              !pcfx_disc_read_logical_sector(&media.view, 1U, out);
     ovadrive_media_close(&media);
@@ -853,11 +1139,20 @@ int main(int argc, char **argv)
         test_mode2_form1(root);
         test_pregap_index(root);
         test_mixed_mode(root);
+        test_quoted_spaced_file(root);
+        test_metadata(root);
+        test_explicit_pregap(root);
+        test_postgap(root);
+        test_shared_file(root);
+        test_higher_indexes(root);
+        test_two_data(root);
+        test_zero_data(root);
+        test_stat_only_audio(root);
+        test_malformed_shape(root);
         test_mode1_user_bit5(root);
         test_mode_mismatch(root);
         test_form2(root);
         test_mode_refusals(root);
-        test_multitrack(root);
         test_malformed(root);
         test_empty_cue(root);
         test_oversized_cue(root);

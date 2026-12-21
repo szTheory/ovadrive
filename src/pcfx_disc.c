@@ -90,6 +90,7 @@ const char *pcfx_disc_refusal_token(enum pcfx_disc_refusal reason)
     case PCFX_DISC_REFUSED_BIN_NOT_REGULAR: return "disc-bin-not-regular";
     case PCFX_DISC_REFUSED_NOT_2352: return "disc-not-2352-multiple";
     case PCFX_DISC_REFUSED_NOT_CUE: return "disc-not-cue";
+    case PCFX_DISC_REFUSED_UNKNOWN_DIRECTIVE: return "disc-unknown-directive";
     case PCFX_DISC_REFUSED_NULL: return "disc-null";
     }
     return "disc-malformed";
@@ -162,6 +163,68 @@ static enum pcfx_disc_refusal read_cue(const char *cue_path,
     return PCFX_DISC_OK;
 }
 
+/* A case-insensitive ASCII prefix comparison, so a metadata keyword matches
+ * without the POSIX strncasecmp and stays portable to the Windows build. */
+static bool prefix_equals_ci(const char *text, const char *word, size_t length)
+{
+    size_t index;
+
+    for (index = 0; index < length; ++index) {
+        char left = text[index];
+        char right = word[index];
+        if (left >= 'A' && left <= 'Z') {
+            left = (char)(left - 'A' + 'a');
+        }
+        if (right >= 'A' && right <= 'Z') {
+            right = (char)(right - 'A' + 'a');
+        }
+        if (left != right) {
+            return false;
+        }
+    }
+    return true;
+}
+
+static size_t first_word_length(const char *line)
+{
+    size_t length = 0;
+
+    while (line[length] != '\0' && line[length] != ' ' &&
+           line[length] != '\t') {
+        ++length;
+    }
+    return length;
+}
+
+/* The metadata allowlist, matched on the first word by prefix and
+ * case-insensitively. The rest of a metadata line is ignored without being
+ * tokenized. */
+static bool is_metadata_line(const char *line)
+{
+    static const char *const directives[] = {
+        "CATALOG", "REM", "TITLE", "PERFORMER",
+        "SONGWRITER", "ISRC", "CDTEXTFILE", "FLAGS"
+    };
+    size_t length = first_word_length(line);
+    size_t index;
+
+    if (length == 0U) {
+        return false;
+    }
+    for (index = 0; index < sizeof(directives) / sizeof(directives[0]);
+         ++index) {
+        size_t directive_length = strlen(directives[index]);
+        if (length >= directive_length &&
+            prefix_equals_ci(line, directives[index], directive_length)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+/* A quote-aware scanner: a double-quoted token is one token and may contain
+ * spaces. An unterminated quote, or text directly after a closing quote, is
+ * malformed. The 256-byte token bound still applies. */
 static enum pcfx_disc_refusal tokenize(char *line,
                                        char *tokens[CUE_MAX_TOKENS],
                                        size_t *count)
@@ -179,18 +242,38 @@ static enum pcfx_disc_refusal tokenize(char *line,
         if (found >= CUE_MAX_TOKENS) {
             return PCFX_DISC_REFUSED_MALFORMED;
         }
-        tokens[found] = at;
-        while (*at != '\0' && *at != ' ' && *at != '\t') {
+        if (*at == '"') {
+            char *start = at + 1;
+            at = start;
+            while (*at != '\0' && *at != '"') {
+                ++at;
+            }
+            if (*at != '"') {
+                return PCFX_DISC_REFUSED_MALFORMED;
+            }
+            *at = '\0';
+            tokens[found] = start;
             ++at;
-        }
-        if ((size_t)(at - tokens[found]) > CUE_MAX_TOKEN) {
-            return PCFX_DISC_REFUSED_TOKEN;
+            if (*at != '\0' && *at != ' ' && *at != '\t') {
+                return PCFX_DISC_REFUSED_MALFORMED;
+            }
+            if ((size_t)(at - 1 - start) > CUE_MAX_TOKEN) {
+                return PCFX_DISC_REFUSED_TOKEN;
+            }
+        } else {
+            tokens[found] = at;
+            while (*at != '\0' && *at != ' ' && *at != '\t') {
+                ++at;
+            }
+            if ((size_t)(at - tokens[found]) > CUE_MAX_TOKEN) {
+                return PCFX_DISC_REFUSED_TOKEN;
+            }
+            if (*at != '\0') {
+                *at = '\0';
+                ++at;
+            }
         }
         ++found;
-        if (*at != '\0') {
-            *at = '\0';
-            ++at;
-        }
     }
     *count = found;
     return PCFX_DISC_OK;
@@ -232,13 +315,6 @@ static enum pcfx_disc_refusal parse_file(char *tokens[],
     }
     name = tokens[1];
     length = strlen(name);
-    if (length >= 2U && name[0] == '"' && name[length - 1U] == '"') {
-        ++name;
-        length -= 2U;
-    } else if (length > 0U &&
-               (name[0] == '"' || name[length - 1U] == '"')) {
-        return PCFX_DISC_REFUSED_MALFORMED;
-    }
     if (length > CUE_MAX_TOKEN) {
         return PCFX_DISC_REFUSED_TOKEN;
     }
@@ -373,12 +449,52 @@ static enum pcfx_disc_refusal parse_index(char *tokens[],
     return PCFX_DISC_OK;
 }
 
+/* PREGAP and POSTGAP take one mm:ss:ff field and belong to the most recent
+ * track. A duplicate of either, or a PREGAP on a track that also carries an
+ * in-file INDEX 00, is malformed. */
+static enum pcfx_disc_refusal parse_gap(char *tokens[],
+                                        size_t count,
+                                        struct cue_state *state,
+                                        bool post)
+{
+    uint32_t sectors;
+    struct cue_track *track;
+    enum pcfx_disc_refusal reason;
+
+    if (count != 2U || state->track_count == 0U) {
+        return PCFX_DISC_REFUSED_MALFORMED;
+    }
+    reason = parse_msf(tokens[1], &sectors);
+    if (reason != PCFX_DISC_OK) {
+        return reason;
+    }
+    track = &state->tracks[state->track_count - 1U];
+    if (post) {
+        if (track->have_postgap) {
+            return PCFX_DISC_REFUSED_MALFORMED;
+        }
+        track->postgap_sectors = sectors;
+        track->have_postgap = true;
+    } else {
+        if (track->have_pregap) {
+            return PCFX_DISC_REFUSED_MALFORMED;
+        }
+        track->pregap_sectors = sectors;
+        track->have_pregap = true;
+    }
+    return PCFX_DISC_OK;
+}
+
 static enum pcfx_disc_refusal parse_line(char *line, struct cue_state *state)
 {
     char *tokens[CUE_MAX_TOKENS];
     size_t count = 0;
-    enum pcfx_disc_refusal reason = tokenize(line, tokens, &count);
+    enum pcfx_disc_refusal reason;
 
+    if (is_metadata_line(line)) {
+        return PCFX_DISC_OK;
+    }
+    reason = tokenize(line, tokens, &count);
     if (reason != PCFX_DISC_OK) {
         return reason;
     }
@@ -394,7 +510,13 @@ static enum pcfx_disc_refusal parse_line(char *line, struct cue_state *state)
     if (strcmp(tokens[0], "INDEX") == 0) {
         return parse_index(tokens, count, state);
     }
-    return PCFX_DISC_REFUSED_MALFORMED;
+    if (strcmp(tokens[0], "PREGAP") == 0) {
+        return parse_gap(tokens, count, state, false);
+    }
+    if (strcmp(tokens[0], "POSTGAP") == 0) {
+        return parse_gap(tokens, count, state, true);
+    }
+    return PCFX_DISC_REFUSED_UNKNOWN_DIRECTIVE;
 }
 
 static enum pcfx_disc_refusal parse_cue(char *text,
