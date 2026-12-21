@@ -92,6 +92,7 @@ const char *pcfx_disc_refusal_token(enum pcfx_disc_refusal reason)
     case PCFX_DISC_REFUSED_UNKNOWN_DIRECTIVE: return "disc-unknown-directive";
     case PCFX_DISC_REFUSED_READ_BELOW_TRACK: return "disc-read-below-track";
     case PCFX_DISC_REFUSED_READ_PAST_TRACK: return "disc-read-past-track";
+    case PCFX_DISC_REFUSED_SYNC_MISMATCH: return "disc-sync-mismatch";
     case PCFX_DISC_REFUSED_NULL: return "disc-null";
     }
     return "disc-malformed";
@@ -742,10 +743,23 @@ static enum pcfx_disc_refusal map_tracks(struct cue_state *state)
     return PCFX_DISC_OK;
 }
 
+/* The 12-byte raw sync pattern every Mode 1 and Mode 2 Form 1 sector carries
+ * at raw offset 0. Admission and every read compare it before serving user
+ * bytes, so a shifted or corrupted sector is refused rather than mapped. */
+static const uint8_t disc_sync[12] = {
+    0x00U, 0xffU, 0xffU, 0xffU, 0xffU, 0xffU,
+    0xffU, 0xffU, 0xffU, 0xffU, 0xffU, 0x00U
+};
+
+static bool disc_sync_matches(const uint8_t raw[PCFX_DISC_SECTOR_SIZE])
+{
+    return memcmp(raw, disc_sync, sizeof(disc_sync)) == 0;
+}
+
 /* Verify the first two logical sectors the way the reference does at admission:
- * the raw mode byte at offset 15 matches the track mode, and a Mode 2 sector is
- * Form 1 (raw offset 18 bit 5 clear). A Mode 1 user byte 2 bit 5 is user data
- * and is never consulted. */
+ * the raw sync pattern, the raw mode byte at offset 15 matching the track mode,
+ * and a Mode 2 sector is Form 1 (raw offset 18 bit 5 clear). A Mode 1 user byte
+ * 2 bit 5 is user data and is never consulted. */
 static enum pcfx_disc_refusal admit_sectors(struct pcfx_disc_view *view)
 {
     uint64_t check = view->track_user_sectors < 2U
@@ -762,6 +776,9 @@ static enum pcfx_disc_refusal admit_sectors(struct pcfx_disc_view *view)
 
         if (!pread_exact(view->fd, raw, sizeof(raw), offset)) {
             return PCFX_DISC_REFUSED_BIN_UNREADABLE;
+        }
+        if (!disc_sync_matches(raw)) {
+            return PCFX_DISC_REFUSED_SYNC_MISMATCH;
         }
         if (raw[15] != view->mode) {
             return PCFX_DISC_REFUSED_MODE_MISMATCH;
@@ -933,61 +950,87 @@ bool pcfx_disc_open_cue(const char *cue_path,
     return true;
 }
 
-bool pcfx_disc_read_logical_sector(const struct pcfx_disc_view *view,
-                                   uint32_t lba,
-                                   uint8_t out[PCFX_DISC_USER_SIZE])
+bool pcfx_disc_read_logical_sector_checked(const struct pcfx_disc_view *view,
+                                           uint32_t lba,
+                                           uint8_t out[PCFX_DISC_USER_SIZE],
+                                           enum pcfx_disc_refusal *reason)
 {
+    enum pcfx_disc_refusal local_reason = PCFX_DISC_OK;
     uint8_t raw[PCFX_DISC_SECTOR_SIZE];
     uint64_t file_sector;
     uint64_t offset;
     uint64_t image_end;
+    uint32_t within;
     size_t user_offset = 16U;
 
-    if (view == NULL || out == NULL || !view->present || view->fd < 0) {
+    if (reason == NULL) {
+        reason = &local_reason;
+    }
+    *reason = PCFX_DISC_OK;
+    if (view == NULL || out == NULL) {
+        *reason = PCFX_DISC_REFUSED_NULL;
         return false;
     }
-    if (view->image_size < PCFX_DISC_SECTOR_SIZE ||
-        view->image_offset > UINT64_MAX - view->image_size) {
+    if (!view->present || view->fd < 0) {
+        *reason = PCFX_DISC_REFUSED_MISSING;
         return false;
     }
+    /* The absolute data-track coordinate: a read below the track's start or at
+     * or past its user-sector count serves no bytes, so no pregap, postgap,
+     * neighbouring audio or later data track is ever reachable. */
+    if (lba < view->track_start_lba) {
+        *reason = PCFX_DISC_REFUSED_READ_BELOW_TRACK;
+        return false;
+    }
+    within = lba - view->track_start_lba;
+    if (within >= view->track_user_sectors) {
+        *reason = PCFX_DISC_REFUSED_READ_PAST_TRACK;
+        return false;
+    }
+    file_sector = (uint64_t)view->index01_file_sector + (uint64_t)within;
     /* The image may sit at a non-zero offset (the OVABOOT1 container puts it
-     * after the header and the loader ROM), so the end bound includes it. */
-    image_end = view->image_offset + view->image_size;
-    if (view->track_user_sectors == 0U) {
-        /* A view built without the absolute coordinate keeps the legacy
-         * index01 + lba mapping; every admitted cue sets a positive count. */
-        file_sector = (uint64_t)view->index01_file_sector + (uint64_t)lba;
-    } else {
-        uint32_t within;
-        if (lba < view->track_start_lba) {
-            return false;
-        }
-        within = lba - view->track_start_lba;
-        if (within >= view->track_user_sectors) {
-            return false;
-        }
-        file_sector = (uint64_t)view->index01_file_sector + (uint64_t)within;
-    }
-    if (file_sector >
-        (view->image_size - PCFX_DISC_SECTOR_SIZE) / PCFX_DISC_SECTOR_SIZE) {
+     * after the header and the loader ROM), so the end bound includes it. A
+     * file sector past the image is the same past-track refusal. */
+    if (view->image_size < PCFX_DISC_SECTOR_SIZE ||
+        view->image_offset > UINT64_MAX - view->image_size ||
+        file_sector >
+            (view->image_size - PCFX_DISC_SECTOR_SIZE) /
+                PCFX_DISC_SECTOR_SIZE) {
+        *reason = PCFX_DISC_REFUSED_READ_PAST_TRACK;
         return false;
     }
+    image_end = view->image_offset + view->image_size;
     offset = view->image_offset + file_sector * PCFX_DISC_SECTOR_SIZE;
     if (offset > image_end - PCFX_DISC_SECTOR_SIZE) {
+        *reason = PCFX_DISC_REFUSED_READ_PAST_TRACK;
         return false;
     }
     if (!pread_exact(view->fd, raw, sizeof(raw), offset)) {
+        *reason = PCFX_DISC_REFUSED_BIN_UNREADABLE;
+        return false;
+    }
+    if (!disc_sync_matches(raw)) {
+        *reason = PCFX_DISC_REFUSED_SYNC_MISMATCH;
         return false;
     }
     if (raw[15] != view->mode) {
+        *reason = PCFX_DISC_REFUSED_MODE_MISMATCH;
         return false;
     }
     if (view->mode == 2U) {
         if ((raw[18] & 0x20U) != 0U) {
+            *reason = PCFX_DISC_REFUSED_FORM2;
             return false;
         }
         user_offset = 24U;
     }
     memcpy(out, raw + user_offset, PCFX_DISC_USER_SIZE);
     return true;
+}
+
+bool pcfx_disc_read_logical_sector(const struct pcfx_disc_view *view,
+                                   uint32_t lba,
+                                   uint8_t out[PCFX_DISC_USER_SIZE])
+{
+    return pcfx_disc_read_logical_sector_checked(view, lba, out, NULL);
 }

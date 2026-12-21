@@ -349,6 +349,11 @@ static void fill_image(uint8_t *image, unsigned sectors)
         uint8_t *raw = image + (size_t)sector * IMAGE_SECTOR_BYTES;
         unsigned index;
         memset(raw, 0, IMAGE_SECTOR_BYTES);
+        raw[0] = 0x00U;
+        for (index = 1U; index < 11U; ++index) {
+            raw[index] = 0xffU;
+        }
+        raw[11] = 0x00U;
         raw[15] = 1U; /* Mode 1 */
         for (index = 0U; index < PCFX_DISC_USER_SIZE; ++index) {
             raw[USER_OFFSET + index] =
@@ -395,9 +400,19 @@ static bool fixture_init(struct fixture *fixture, unsigned sectors)
     fixture->view.image_offset = 0U;
     fixture->view.sector_count = sectors;
     fixture->view.index01_file_sector = 0U;
+    fixture->view.track_start_lba = 0U;
+    fixture->view.track_user_sectors = sectors;
     fixture->view.mode = 1U;
     fixture->view.present = true;
     return pcfx_machine_load_disc(fixture->machine, &fixture->view);
+}
+
+/* Reloads the machine from the fixture's view, so each scripted command starts
+ * from the reset program entry. */
+static bool fixture_reload(struct fixture *fixture)
+{
+    return pcfx_machine_reset(fixture->machine, fixture->rom, PCFX_ROM_SIZE) &&
+           pcfx_machine_load_disc(fixture->machine, &fixture->view);
 }
 
 static void fixture_free(struct fixture *fixture)
@@ -1209,6 +1224,8 @@ static void test_pregap_leadout(void)
         return;
     }
     fixture.view.index01_file_sector = 150U;
+    fixture.view.track_start_lba = 0U;
+    fixture.view.track_user_sectors = 3U;
     if (!pcfx_machine_load_disc(fixture.machine, &fixture.view)) {
         fixture_free(&fixture);
         report_test("a pregap cue reports and enforces the logical leadout",
@@ -1258,6 +1275,57 @@ static void test_pregap_leadout(void)
     }
     report_test("a pregap cue reports and enforces the logical leadout", passed,
                 "leadout, refusal or the last sector differs");
+    fixture_free(&fixture);
+}
+
+/* A nonzero-start cue: the drive reads file sector 150 at absolute LBA 50 and
+ * refuses LBA 49, so the boundary read and the SCSI path agree. */
+static void test_nonzero_start_read(void)
+{
+    struct fixture fixture = {.fd = -1};
+    uint8_t cdb[10];
+    uint8_t boundary[PCFX_DISC_USER_SIZE];
+    enum pcfx_disc_refusal reason = PCFX_DISC_REFUSED_NULL;
+    bool passed;
+    unsigned index;
+
+    if (!fixture_init(&fixture, 203U)) {
+        fixture_free(&fixture);
+        report_test("a nonzero-start cue serves LBA 50 and refuses LBA 49",
+                    false, "fixture");
+        return;
+    }
+    fixture.view.index01_file_sector = 150U;
+    fixture.view.track_start_lba = 50U;
+    fixture.view.track_user_sectors = 3U;
+    if (!pcfx_machine_load_disc(fixture.machine, &fixture.view)) {
+        fixture_free(&fixture);
+        report_test("a nonzero-start cue serves LBA 50 and refuses LBA 49",
+                    false, "load");
+        return;
+    }
+    passed = pcfx_disc_read_logical_sector_checked(&fixture.machine->disc, 50U,
+                                                    boundary, &reason) &&
+             reason == PCFX_DISC_OK;
+    cdb_read10(cdb, 50U, 1U);
+    passed = passed && run_command(&fixture, cdb, sizeof(cdb),
+                                   PCFX_DISC_USER_SIZE, false) &&
+             stored_byte(&fixture, STORE_STATUS) == 0U;
+    for (index = 0U; passed && index < PCFX_DISC_USER_SIZE; ++index) {
+        passed = fixture.machine->ram[STORE_IMAGE + index] ==
+                     expected_user(&fixture, 150U, index) &&
+                 boundary[index] == expected_user(&fixture, 150U, index);
+    }
+    if (passed) {
+        cdb_read10(cdb, 49U, 1U);
+        passed = fixture_reload(&fixture) &&
+                 run_command(&fixture, cdb, sizeof(cdb), 0U, true) &&
+                 stored_byte(&fixture, STORE_STATUS) == 0x02U &&
+                 stored_byte(&fixture, STORE_SENSE + 2U) == 0x05U &&
+                 stored_byte(&fixture, STORE_SENSE + 12U) == 0x25U;
+    }
+    report_test("a nonzero-start cue serves LBA 50 and refuses LBA 49", passed,
+                "the boundary and SCSI read disagree or LBA 49 was served");
     fixture_free(&fixture);
 }
 
@@ -1588,6 +1656,7 @@ int main(int argc, char **argv)
     test_read10_zero_at_leadout();
     test_read10_past_leadout();
     test_pregap_leadout();
+    test_nonzero_start_read();
     test_inquiry();
     test_read_toc_full();
     test_mode_sense_full();

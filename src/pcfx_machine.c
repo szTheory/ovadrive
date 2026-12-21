@@ -493,11 +493,13 @@ static void drive_begin_data_in(struct pcfx_drive *drive)
     drive_request(drive);
 }
 
-/* Loads one logical sector into the FIFO, the only sector the DMA drains. */
+/* Loads one logical sector into the FIFO, the only sector the DMA drains. The
+ * checked read types the refusal; the drive keeps its existing sense mapping. */
 static bool drive_read_sector(struct pcfx_machine *machine, uint32_t lba)
 {
     struct pcfx_drive *drive = &machine->drive;
-    if (!pcfx_disc_read_logical_sector(&machine->disc, lba, drive->fifo)) {
+    if (!pcfx_disc_read_logical_sector_checked(&machine->disc, lba,
+                                               drive->fifo, NULL)) {
         return false;
     }
     drive->fifo_position = 0U;
@@ -564,6 +566,11 @@ static bool drive_start_read(struct pcfx_machine *machine,
     uint32_t leadout;
     if (!drive_has_disc(machine)) {
         drive_check_condition(drive, PCFX_SENSE_NOT_READY, PCFX_NSE_NO_DISC);
+        return true;
+    }
+    if (lba < machine->disc.track_start_lba) {
+        drive_check_condition(drive, PCFX_SENSE_ILLEGAL_REQUEST,
+                              PCFX_NSE_END_OF_VOLUME);
         return true;
     }
     leadout = drive_leadout(machine);

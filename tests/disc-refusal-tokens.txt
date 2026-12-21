@@ -25,4 +25,5 @@ disc-not-cue
 disc-unknown-directive
 disc-read-below-track
 disc-read-past-track
+disc-sync-mismatch
 disc-null

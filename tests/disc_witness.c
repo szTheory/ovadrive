@@ -21,7 +21,9 @@ enum image_kind {
     IMAGE_NORMAL = 0,
     IMAGE_SHIFT,
     IMAGE_FORM2,
-    IMAGE_MUTATE
+    IMAGE_MUTATE,
+    IMAGE_SYNC_FIRST,
+    IMAGE_SYNC_LATE
 };
 
 static void report_test(const char *name, bool passed, const char *detail)
@@ -176,6 +178,11 @@ static bool write_image(const char *path,
     if (kind == IMAGE_MUTATE) {
         image[16U] ^= 0x01U; /* the first boot-header byte */
     }
+    if (kind == IMAGE_SYNC_FIRST) {
+        image[1U] = 0x00U; /* the first sector's second sync byte */
+    } else if (kind == IMAGE_SYNC_LATE && sectors > 2U) {
+        image[(size_t)2U * PCFX_DISC_SECTOR_SIZE + 1U] = 0x00U;
+    }
     ok = write_bytes(path, image, size);
     free(image);
     return ok;
@@ -207,6 +214,19 @@ static bool expect_refusal(const char *cue_path,
         ovadrive_media_close(&media);
     }
     return !opened && reason == expected;
+}
+
+/* A checked read whose typed reason must equal expected: PCFX_DISC_OK for a
+ * served sector, a refusal token for a byte-free refusal. */
+static bool read_expect(const struct pcfx_disc_view *view,
+                        uint32_t lba,
+                        uint8_t out[PCFX_DISC_USER_SIZE],
+                        enum pcfx_disc_refusal expected)
+{
+    enum pcfx_disc_refusal reason = PCFX_DISC_REFUSED_NULL;
+    bool read = pcfx_disc_read_logical_sector_checked(view, lba, out, &reason);
+
+    return reason == expected && read == (expected == PCFX_DISC_OK);
 }
 
 static void remove_tree(const char *path)
@@ -368,13 +388,18 @@ static void test_mixed_mode(const char *root)
     char audio[4096];
     char data[4096];
     uint8_t out[PCFX_DISC_USER_SIZE];
+    uint8_t last[PCFX_DISC_USER_SIZE];
     uint8_t below[PCFX_DISC_USER_SIZE];
     uint8_t past[PCFX_DISC_USER_SIZE];
+    uint8_t sentinel[PCFX_DISC_USER_SIZE];
     struct ovadrive_media media;
     enum pcfx_disc_refusal reason = PCFX_DISC_OK;
     bool passed;
 
     media.view.fd = -1;
+    memset(below, 0xa5, sizeof(below));
+    memset(past, 0xa5, sizeof(past));
+    memset(sentinel, 0xa5, sizeof(sentinel));
     passed = begin_case(root, "mixed", dir);
     (void)snprintf(cue, sizeof(cue), "%s/disc.cue", dir);
     (void)snprintf(audio, sizeof(audio), "%s/audio.bin", dir);
@@ -394,14 +419,21 @@ static void test_mixed_mode(const char *root)
              media.view.track_start_lba == 50U &&
              media.view.track_user_sectors == 3U &&
              media.view.mode == 1U &&
-             pcfx_disc_read_logical_sector(&media.view, 50U, out) &&
+             read_expect(&media.view, 50U, out, PCFX_DISC_OK) &&
              memcmp(out, boot_magic, sizeof(boot_magic) - 1U) == 0 &&
-             !pcfx_disc_read_logical_sector(&media.view, 49U, below) &&
-             !pcfx_disc_read_logical_sector(&media.view, 53U, past);
+             read_expect(&media.view, 52U, last, PCFX_DISC_OK) &&
+             last[100] == 0x12U &&
+             read_expect(&media.view, 49U, below,
+                         PCFX_DISC_REFUSED_READ_BELOW_TRACK) &&
+             memcmp(below, sentinel, sizeof(below)) == 0 &&
+             read_expect(&media.view, 53U, past,
+                         PCFX_DISC_REFUSED_READ_PAST_TRACK) &&
+             memcmp(past, sentinel, sizeof(past)) == 0;
     ovadrive_media_close(&media);
     report_test("an audio-then-data two-FILE cue reads its data track at LBA 50",
                 passed,
-                passed ? NULL : "mixed-mode start or read was wrong");
+                passed ? NULL : "mixed-mode start, read or typed refusal was "
+                                "wrong");
 }
 
 static void test_quoted_spaced_file(const char *root)
@@ -541,12 +573,17 @@ static void test_shared_file(const char *root)
     char cue[4096];
     char bin[4096];
     uint8_t out[PCFX_DISC_USER_SIZE];
+    uint8_t below[PCFX_DISC_USER_SIZE];
     uint8_t past[PCFX_DISC_USER_SIZE];
+    uint8_t sentinel[PCFX_DISC_USER_SIZE];
     struct ovadrive_media media;
     enum pcfx_disc_refusal reason = PCFX_DISC_OK;
     bool passed;
 
     media.view.fd = -1;
+    memset(below, 0xa5, sizeof(below));
+    memset(past, 0xa5, sizeof(past));
+    memset(sentinel, 0xa5, sizeof(sentinel));
     passed = begin_case(root, "shared-file", dir);
     case_paths(dir, cue, bin);
     passed = passed && write_image(bin, 53U, 50U, 1U, IMAGE_NORMAL) &&
@@ -560,12 +597,57 @@ static void test_shared_file(const char *root)
              media.view.present &&
              media.view.track_start_lba == 50U &&
              media.view.track_user_sectors == 3U &&
-             pcfx_disc_read_logical_sector(&media.view, 50U, out) &&
+             read_expect(&media.view, 50U, out, PCFX_DISC_OK) &&
              memcmp(out, boot_magic, sizeof(boot_magic) - 1U) == 0 &&
-             !pcfx_disc_read_logical_sector(&media.view, 53U, past);
+             read_expect(&media.view, 49U, below,
+                         PCFX_DISC_REFUSED_READ_BELOW_TRACK) &&
+             memcmp(below, sentinel, sizeof(below)) == 0 &&
+             read_expect(&media.view, 53U, past,
+                         PCFX_DISC_REFUSED_READ_PAST_TRACK) &&
+             memcmp(past, sentinel, sizeof(past)) == 0;
     ovadrive_media_close(&media);
     report_test("a shared FILE maps the data track past the audio sectors",
                 passed, passed ? NULL : "the shared-FILE mapping was wrong");
+}
+
+/* The mirror image: a data track followed by audio in the same FILE. The next
+ * audio sector is inside the file, so only the user-sector bound can refuse it. */
+static void test_data_then_audio(const char *root)
+{
+    char dir[4096];
+    char cue[4096];
+    char bin[4096];
+    uint8_t out[PCFX_DISC_USER_SIZE];
+    uint8_t past[PCFX_DISC_USER_SIZE];
+    uint8_t sentinel[PCFX_DISC_USER_SIZE];
+    struct ovadrive_media media;
+    enum pcfx_disc_refusal reason = PCFX_DISC_OK;
+    bool passed;
+
+    media.view.fd = -1;
+    memset(past, 0xa5, sizeof(past));
+    memset(sentinel, 0xa5, sizeof(sentinel));
+    passed = begin_case(root, "data-then-audio", dir);
+    case_paths(dir, cue, bin);
+    passed = passed && write_image(bin, 6U, 0U, 1U, IMAGE_NORMAL) &&
+             write_text(cue,
+                        "FILE disc.bin BINARY\n"
+                        "TRACK 01 MODE1/2352\n"
+                        "INDEX 01 00:00:00\n"
+                        "TRACK 02 AUDIO\n"
+                        "INDEX 01 00:00:03\n") &&
+             ovadrive_media_open(cue, &media, &reason) &&
+             media.view.present &&
+             media.view.track_start_lba == 0U &&
+             media.view.track_user_sectors == 3U &&
+             read_expect(&media.view, 2U, out, PCFX_DISC_OK) &&
+             out[100] == 0x12U &&
+             read_expect(&media.view, 3U, past,
+                         PCFX_DISC_REFUSED_READ_PAST_TRACK) &&
+             memcmp(past, sentinel, sizeof(past)) == 0;
+    ovadrive_media_close(&media);
+    report_test("a data-then-audio shared FILE never serves the audio sector",
+                passed, passed ? NULL : "a neighbouring audio sector was served");
 }
 
 static void test_higher_indexes(const char *root)
@@ -605,11 +687,14 @@ static void test_two_data(const char *root)
     char second[4096];
     uint8_t out[PCFX_DISC_USER_SIZE];
     uint8_t past[PCFX_DISC_USER_SIZE];
+    uint8_t sentinel[PCFX_DISC_USER_SIZE];
     struct ovadrive_media media;
     enum pcfx_disc_refusal reason = PCFX_DISC_OK;
     bool passed;
 
     media.view.fd = -1;
+    memset(past, 0xa5, sizeof(past));
+    memset(sentinel, 0xa5, sizeof(sentinel));
     passed = begin_case(root, "two-data", dir);
     (void)snprintf(cue, sizeof(cue), "%s/disc.cue", dir);
     (void)snprintf(first, sizeof(first), "%s/a.bin", dir);
@@ -627,12 +712,103 @@ static void test_two_data(const char *root)
              media.view.present &&
              media.view.track_start_lba == 0U &&
              media.view.track_user_sectors == 3U &&
-             pcfx_disc_read_logical_sector(&media.view, 0U, out) &&
+             read_expect(&media.view, 0U, out, PCFX_DISC_OK) &&
              memcmp(out, boot_magic, sizeof(boot_magic) - 1U) == 0 &&
-             !pcfx_disc_read_logical_sector(&media.view, 3U, past);
+             read_expect(&media.view, 3U, past,
+                         PCFX_DISC_REFUSED_READ_PAST_TRACK) &&
+             memcmp(past, sentinel, sizeof(past)) == 0;
     ovadrive_media_close(&media);
     report_test("a two-data-track cue selects the first and refuses the second",
                 passed, passed ? NULL : "the second data track was served");
+}
+
+/* The first two sectors admit, so a corrupted sync in sector 2 reaches the
+ * read path: the checked read refuses it and leaves the output untouched. */
+static void test_read_sync_mismatch(const char *root)
+{
+    char dir[4096];
+    char cue[4096];
+    char bin[4096];
+    uint8_t out[PCFX_DISC_USER_SIZE];
+    uint8_t refused[PCFX_DISC_USER_SIZE];
+    uint8_t sentinel[PCFX_DISC_USER_SIZE];
+    struct ovadrive_media media;
+    enum pcfx_disc_refusal reason = PCFX_DISC_OK;
+    bool passed;
+
+    media.view.fd = -1;
+    memset(refused, 0xa5, sizeof(refused));
+    memcpy(sentinel, refused, sizeof(sentinel));
+    passed = begin_case(root, "read-sync", dir);
+    case_paths(dir, cue, bin);
+    passed = passed && write_image(bin, 3U, 0U, 1U, IMAGE_SYNC_LATE) &&
+             write_cue_file(cue, "disc.bin", "MODE1/2352", "00:00:00") &&
+             ovadrive_media_open(cue, &media, &reason) &&
+             media.view.present &&
+             read_expect(&media.view, 0U, out, PCFX_DISC_OK) &&
+             read_expect(&media.view, 2U, refused,
+                         PCFX_DISC_REFUSED_SYNC_MISMATCH) &&
+             memcmp(refused, sentinel, sizeof(refused)) == 0;
+    ovadrive_media_close(&media);
+    report_test("a read sync mismatch is refused and leaves the output unchanged",
+                passed, passed ? NULL : "the corrupted sync was served or mapped");
+}
+
+/* The same corruption in the first sector must fail admission, so no cue with
+ * a bad sync ever reaches a read. */
+static void test_admission_sync_mismatch(const char *root)
+{
+    char dir[4096];
+    char cue[4096];
+    char bin[4096];
+    bool passed;
+
+    passed = begin_case(root, "admission-sync", dir);
+    case_paths(dir, cue, bin);
+    passed = passed && write_image(bin, 1U, 0U, 1U, IMAGE_SYNC_FIRST) &&
+             write_cue_file(cue, "disc.bin", "MODE1/2352", "00:00:00") &&
+             expect_refusal(cue, PCFX_DISC_REFUSED_SYNC_MISMATCH);
+    report_test("an admission sync mismatch is refused with disc-sync-mismatch",
+                passed, passed ? NULL : "the corrupted sync was admitted");
+}
+
+/* A view built without an absolute coordinate (zero user sectors) is refused
+ * rather than silently mapped by a file-relative fallback. */
+static void test_zero_user_sectors(const char *root)
+{
+    char dir[4096];
+    char bin[4096];
+    uint8_t out[PCFX_DISC_USER_SIZE];
+    uint8_t sentinel[PCFX_DISC_USER_SIZE];
+    struct pcfx_disc_view view;
+    int fd;
+    bool passed;
+
+    memset(out, 0xa5, sizeof(out));
+    memcpy(sentinel, out, sizeof(sentinel));
+    passed = begin_case(root, "zero-user", dir);
+    (void)snprintf(bin, sizeof(bin), "%s/disc.bin", dir);
+    passed = passed && write_image(bin, 1U, 0U, 1U, IMAGE_NORMAL);
+    fd = passed ? open(bin, O_RDONLY) : -1;
+    memset(&view, 0, sizeof(view));
+    view.fd = fd;
+    view.image_size = (uint64_t)PCFX_DISC_SECTOR_SIZE;
+    view.image_offset = 0U;
+    view.sector_count = 1U;
+    view.index01_file_sector = 0U;
+    view.track_start_lba = 0U;
+    view.track_user_sectors = 0U;
+    view.mode = 1U;
+    view.present = true;
+    passed = passed && fd >= 0 &&
+             read_expect(&view, 0U, out,
+                         PCFX_DISC_REFUSED_READ_PAST_TRACK) &&
+             memcmp(out, sentinel, sizeof(out)) == 0;
+    if (fd >= 0) {
+        (void)close(fd);
+    }
+    report_test("a zero user-sector view refuses the read instead of mapping",
+                passed, passed ? NULL : "a zero-count view served a sector");
 }
 
 static void test_zero_data(const char *root)
@@ -1191,8 +1367,12 @@ int main(int argc, char **argv)
         test_explicit_pregap(root);
         test_postgap(root);
         test_shared_file(root);
+        test_data_then_audio(root);
         test_higher_indexes(root);
         test_two_data(root);
+        test_read_sync_mismatch(root);
+        test_admission_sync_mismatch(root);
+        test_zero_user_sectors(root);
         test_zero_data(root);
         test_stat_only_audio(root);
         test_malformed_shape(root);

@@ -57,6 +57,7 @@ enum pcfx_disc_refusal {
     PCFX_DISC_REFUSED_UNKNOWN_DIRECTIVE,
     PCFX_DISC_REFUSED_READ_BELOW_TRACK,
     PCFX_DISC_REFUSED_READ_PAST_TRACK,
+    PCFX_DISC_REFUSED_SYNC_MISMATCH,
     PCFX_DISC_REFUSED_NULL
 };
 
@@ -74,13 +75,26 @@ bool pcfx_disc_open_cue(const char *cue_path,
 
 /* Map an absolute LBA to its 2048 user bytes. A read below track_start_lba or
  * at/past track_start_lba + track_user_sectors is refused without touching out.
- * Applies the cue's INDEX 01 file offset once, checks the raw mode byte at
- * offset 15 against the view mode, refuses a Mode 2 Form 2 sector at raw offset
- * 18 bit 5, and copies from raw offset 16 (mode 1) or 24 (mode 2). Returns false
- * without touching out for a null view, a missing disc, or an LBA outside the
- * selected data track. */
+ * Applies the cue's INDEX 01 file offset once, checks the 12-byte raw sync
+ * pattern, checks the raw mode byte at offset 15 against the view mode, refuses
+ * a Mode 2 Form 2 sector at raw offset 18 bit 5, and copies from raw offset 16
+ * (mode 1) or 24 (mode 2). Returns false without touching out for a null view,
+ * a missing disc, or an LBA outside the selected data track. */
 bool pcfx_disc_read_logical_sector(const struct pcfx_disc_view *view,
                                    uint32_t lba,
                                    uint8_t out[PCFX_DISC_USER_SIZE]);
+
+/* The same read with a typed refusal. Sets reason to PCFX_DISC_OK on success,
+ * or to the first refusal: disc-null for a null view or out, missing for an
+ * absent disc, disc-read-below-track below the absolute start,
+ * disc-read-past-track at or past the user-sector count (or a file sector past
+ * the image), disc-bin-unreadable for a failed pread, disc-sync-mismatch for a
+ * raw sync-pattern mismatch, disc-mode-mismatch for a raw mode byte mismatch,
+ * and disc-form2 for a Mode 2 Form 2 sector. On failure out is not touched.
+ * reason may be NULL. */
+bool pcfx_disc_read_logical_sector_checked(const struct pcfx_disc_view *view,
+                                           uint32_t lba,
+                                           uint8_t out[PCFX_DISC_USER_SIZE],
+                                           enum pcfx_disc_refusal *reason);
 
 #endif
