@@ -1248,11 +1248,16 @@ replay_sanitized_state=$PWD/.local/replay/sanitized-$$
 rm -rf "$replay_sanitized_state"
 link_san_plain "$clang_command" tools/replay-driver.c \
     -o "$scratch/replay-driver-sanitized"
+# The authored container is not the authorized disc, so it runs against its own
+# conservative floor rather than the tracked real-disc claim.
+printf '{"schema":"ovadrive-rung-floor/1","admission":"data-read","boot":"not-attempted","frame":"none","blocker":"boot-not-entered"}\n' \
+    >"$scratch/replay-authored-floor.json"
 if ! ASAN_OPTIONS=detect_leaks=0:halt_on_error=1 \
     UBSAN_OPTIONS=halt_on_error=1 \
     python3 tools/staged_replay.py \
     --driver "$scratch/replay-driver-sanitized" \
     --ovb "$scratch/boot/ovaboot1.ovb" --frames 1 \
+    --floor "$scratch/replay-authored-floor.json" \
     --state-dir "$replay_sanitized_state" \
     >"$scratch/replay-sanitized.tap" 2>&1; then
     cat "$scratch/replay-sanitized.tap" >&2

@@ -89,6 +89,11 @@ def run_tracer(args, harness):
     repo = repo_root()
     state_dir = os.path.join(repo, ".local", "replay", "tracer-%d" % os.getpid())
     try:
+        os.makedirs(state_dir, mode=0o700, exist_ok=True)
+        # The authored container is not the authorized disc, so it runs against
+        # its own conservative floor rather than the tracked real-disc claim.
+        floor = write_floor(state_dir, "floor.json", "data-read",
+                            "not-attempted", "none", "boot-not-entered")
         argv = [
             sys.executable,
             os.path.join(repo, "tools", "staged_replay.py"),
@@ -96,6 +101,8 @@ def run_tracer(args, harness):
             "--ovb", args.ovb,
             "--frames", "1",
             "--state-dir", state_dir,
+            "--ledger", os.path.join(state_dir, "ledger.jsonl"),
+            "--floor", floor,
         ]
         proc = subprocess.run(argv, capture_output=True, text=True, timeout=120)
         if proc.returncode != 0:

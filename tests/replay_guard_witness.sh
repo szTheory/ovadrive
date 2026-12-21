@@ -32,9 +32,10 @@ state_ci=$local_replay/guard-ci-$$
 state_auth=$local_replay/guard-auth-$$
 state_mode=$local_replay/guard-mode-$$
 floor_refused=$local_replay/guard-floor-$$
+floor_authored=$local_replay/guard-floor-authored-$$
 cleanup() {
     rm -rf "$scratch" "$link_name" "$auth_name" "$floor_refused" \
-        "$state_ci" "$state_auth" "$state_mode"
+        "$floor_authored" "$state_ci" "$state_auth" "$state_mode"
 }
 trap cleanup EXIT HUP INT TERM
 
@@ -130,10 +131,14 @@ expect_refusal parent-token cue-token \
 printf 'pass replay-guard-symlink\n'
 
 # In CI an authored --ovb run is public: no --private is needed and it prints
-# one JSON line. The created state directory and its staged parent are 0700.
+# one JSON line. The authored container is not the authorized disc, so it runs
+# against its own conservative floor rather than the tracked real-disc claim.
+# The created state directory and its staged parent are 0700.
+printf '{"schema":"ovadrive-rung-floor/1","admission":"data-read","boot":"not-attempted","frame":"none","blocker":"boot-not-entered"}\n' \
+    >"$floor_authored"
 expect_one_line ci-ovb \
     env CI=1 "$python" "$harness" --driver "$driver" --ovb "$ovb" \
-    --state-dir "$state_ci"
+    --floor "$floor_authored" --state-dir "$state_ci"
 [ "$(mode_of "$state_ci")" = 700 ] || {
     printf '%s\n' 'guard case ci-ovb: state directory is not 0700' >&2
     exit 1
