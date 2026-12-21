@@ -257,19 +257,161 @@ static const struct file_spec audio_first_files[] = {
     { "data.bin", 4U, 1U, 0U, 1U }
 };
 
+static const struct file_spec explicit_pregap_files[] = {
+    { "data.bin", 4U, 1U, 0U, 1U }
+};
+
+static const struct file_spec postgap_files[] = {
+    { "audio.bin", 50U, 0U, NO_SECTOR, NO_SECTOR },
+    { "data.bin", 4U, 1U, 0U, 1U }
+};
+
+static const struct file_spec shared_file_files[] = {
+    { "disc.bin", 54U, 1U, 50U, 51U }
+};
+
+static const struct file_spec spaced_quoted_files[] = {
+    { "data disc.bin", 4U, 1U, 0U, 1U }
+};
+
+static const struct file_spec catalog_files[] = {
+    { "data.bin", 4U, 1U, 0U, 1U }
+};
+
+static const struct file_spec higher_indexes_files[] = {
+    { "data.bin", 4U, 1U, 0U, 1U }
+};
+
+static const struct file_spec second_data_files[] = {
+    { "first.bin", 4U, 1U, 0U, 1U },
+    { "second.bin", 4U, 2U, NO_SECTOR, NO_SECTOR }
+};
+
+static const struct file_spec mode1_files[] = {
+    { "data.bin", 4U, 1U, 0U, 1U }
+};
+
+static const struct file_spec mode2_files[] = {
+    { "data.bin", 4U, 2U, 0U, 1U }
+};
+
+/* Negative controls. Each pins its INDEX 01 and magic file sector so the
+ * witness's pinned LBA maps to a valid in-bounds sector without the magic. */
+static const struct file_spec shift_files[] = {
+    { "audio.bin", 50U, 0U, NO_SECTOR, NO_SECTOR },
+    { "data.bin", 4U, 1U, 1U, NO_SECTOR }
+};
+
+static const struct file_spec audio_omitted_files[] = {
+    { "data.bin", 128U, 1U, 50U, NO_SECTOR }
+};
+
+static const struct file_spec audio_doubled_files[] = {
+    { "audio.bin", 100U, 0U, NO_SECTOR, NO_SECTOR },
+    { "data.bin", 160U, 1U, 50U, NO_SECTOR }
+};
+
+static const struct file_spec magic_at_zero_files[] = {
+    { "data.bin", 4U, 1U, 0U, NO_SECTOR }
+};
+
+#define CASE(name_, cue_, files_) \
+    { name_, cue_, files_, sizeof(files_) / sizeof(files_[0]) }
+
 static const struct case_spec cases[] = {
-    {
-        "audio-first-infile-pregap",
-        "FILE audio.bin BINARY\n"
-        "TRACK 01 AUDIO\n"
-        "INDEX 00 00:00:00\n"
-        "INDEX 01 00:02:00\n"
-        "FILE data.bin BINARY\n"
-        "TRACK 02 MODE1/2352\n"
-        "INDEX 01 00:00:00\n",
-        audio_first_files,
-        sizeof(audio_first_files) / sizeof(audio_first_files[0])
-    }
+    CASE("audio-first-infile-pregap",
+         "FILE audio.bin BINARY\n"
+         "TRACK 01 AUDIO\n"
+         "INDEX 00 00:00:00\n"
+         "INDEX 01 00:02:00\n"
+         "FILE data.bin BINARY\n"
+         "TRACK 02 MODE1/2352\n"
+         "INDEX 01 00:00:00\n",
+         audio_first_files),
+    CASE("explicit-pregap",
+         "FILE data.bin BINARY\n"
+         "TRACK 01 MODE1/2352\n"
+         "PREGAP 00:02:00\n"
+         "INDEX 01 00:00:00\n",
+         explicit_pregap_files),
+    CASE("postgap",
+         "FILE audio.bin BINARY\n"
+         "TRACK 01 AUDIO\n"
+         "INDEX 01 00:00:00\n"
+         "POSTGAP 00:02:00\n"
+         "FILE data.bin BINARY\n"
+         "TRACK 02 MODE1/2352\n"
+         "INDEX 01 00:00:00\n",
+         postgap_files),
+    CASE("shared-file",
+         "FILE disc.bin BINARY\n"
+         "TRACK 01 AUDIO\n"
+         "INDEX 01 00:00:00\n"
+         "TRACK 02 MODE1/2352\n"
+         "INDEX 01 00:00:50\n",
+         shared_file_files),
+    CASE("spaced-quoted-file",
+         "FILE \"data disc.bin\" BINARY\n"
+         "TRACK 01 MODE1/2352\n"
+         "INDEX 01 00:00:00\n",
+         spaced_quoted_files),
+    CASE("catalog-before-file",
+         "CATALOG 0000000000000\n"
+         "FILE data.bin BINARY\n"
+         "TRACK 01 MODE1/2352\n"
+         "INDEX 01 00:00:00\n",
+         catalog_files),
+    CASE("higher-indexes",
+         "FILE data.bin BINARY\n"
+         "TRACK 01 MODE1/2352\n"
+         "INDEX 01 00:00:00\n"
+         "INDEX 02 00:00:01\n"
+         "INDEX 03 00:00:02\n",
+         higher_indexes_files),
+    CASE("second-data-track",
+         "FILE first.bin BINARY\n"
+         "TRACK 01 MODE1/2352\n"
+         "INDEX 01 00:00:00\n"
+         "FILE second.bin BINARY\n"
+         "TRACK 02 MODE2/2352\n"
+         "INDEX 01 00:00:00\n",
+         second_data_files),
+    CASE("mode1",
+         "FILE data.bin BINARY\n"
+         "TRACK 01 MODE1/2352\n"
+         "INDEX 01 00:00:00\n",
+         mode1_files),
+    CASE("mode2-form1",
+         "FILE data.bin BINARY\n"
+         "TRACK 01 MODE2/2352\n"
+         "INDEX 01 00:00:00\n",
+         mode2_files),
+    CASE("shift",
+         "FILE audio.bin BINARY\n"
+         "TRACK 01 AUDIO\n"
+         "INDEX 01 00:00:00\n"
+         "FILE data.bin BINARY\n"
+         "TRACK 02 MODE1/2352\n"
+         "INDEX 01 00:00:00\n",
+         shift_files),
+    CASE("audio-omitted",
+         "FILE data.bin BINARY\n"
+         "TRACK 01 MODE1/2352\n"
+         "INDEX 01 00:00:50\n",
+         audio_omitted_files),
+    CASE("audio-doubled",
+         "FILE audio.bin BINARY\n"
+         "TRACK 01 AUDIO\n"
+         "INDEX 01 00:00:00\n"
+         "FILE data.bin BINARY\n"
+         "TRACK 02 MODE1/2352\n"
+         "INDEX 01 00:00:50\n",
+         audio_doubled_files),
+    CASE("magic-at-zero",
+         "FILE data.bin BINARY\n"
+         "TRACK 01 MODE1/2352\n"
+         "INDEX 01 00:00:01\n",
+         magic_at_zero_files)
 };
 
 int main(int argc, char **argv)
