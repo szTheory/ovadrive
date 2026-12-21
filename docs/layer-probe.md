@@ -144,6 +144,13 @@ and defers VDC work to v0.6. No BG1-3 rendering is added, and RAINBOW is never
 decoded. The retained-VRAM counts (`vdc-b`, `rainbow`) are an upper bound only:
 they say a layer wrote non-uniform memory, not that it reached the frame.
 
+The Phase 23 pre-flight ([screen-preflight.md](screen-preflight.md)) re-checks
+this decision on the authored fixtures before any retail run. It records the
+composed matrix and emits `renderer=king-bg0` with `gate=pass`; if the retail
+guest later enables VDC or RAINBOW and the frame stays a backdrop, the pre-flight
+contract names a `renderer-vdc` or `renderer-rainbow` blocker. VDC and RAINBOW
+composition stay deferred; the pre-flight changes no renderer code.
+
 ## Pacing note
 
 The project machine's first visible frame is 3; the reference's first non-black

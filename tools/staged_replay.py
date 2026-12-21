@@ -68,8 +68,16 @@ BLOCKER = [
     "vdc-unimplemented",
     "rainbow-unimplemented",
     "screen-predicate-absent",
+    "renderer-vdc",
+    "renderer-rainbow",
 ]
 BUCKETS = ["0", "1-99", "100-999", "1000-9999", "10000+"]
+
+# The renderer capability evidence the pre-flight records. ``vdc`` and
+# ``rainbow`` name a layer the guest enabled that the renderer cannot compose;
+# ``king-bg0`` and ``none`` change no blocker.
+RENDERERS = ["king-bg0", "vdc", "rainbow", "none"]
+RENDERER_BLOCKERS = {"vdc": "renderer-vdc", "rainbow": "renderer-rainbow"}
 
 KEYS = ["schema", "admission", "boot", "frame", "stop", "blocker", "counts"]
 COUNTS_KEYS = ["frames", "sectors"]
@@ -84,7 +92,7 @@ ALLOWED_KEYS = frozenset([
     "admitted", "data_read", "magic_match", "start_nonzero", "count_in_range",
     "sectors_bucket", "refusal", "ram_entered", "ram_returned", "frames",
     "frame_nonuniform", "drive_sectors", "outcome", "attempts", "fault", "pc",
-    "opcode", "register", "drive-command", "atn", "game_screen",
+    "opcode", "register", "drive-command", "atn", "game_screen", "renderer",
 ])
 INT_KEYS = frozenset([
     "admitted", "data_read", "magic_match", "start_nonzero", "count_in_range",
@@ -149,6 +157,10 @@ def classify(evidence):
         if key not in ALLOWED_KEYS:
             raise ReplayError("driver-protocol")
 
+    renderer = evidence.get("renderer")
+    if renderer is not None and renderer not in RENDERERS:
+        raise ReplayError("driver-protocol")
+
     admitted = _flag(evidence, "admitted")
     data_read = _flag(evidence, "data_read")
     ram_entered = _flag(evidence, "ram_entered")
@@ -157,6 +169,11 @@ def classify(evidence):
     game_screen = _flag(evidence, "game_screen")
     frames = _count(evidence, "frames")
     sectors = _count(evidence, "drive_sectors")
+
+    # A renderer blocker is evidence from a completed composition: a token
+    # without a data read cannot be derived and is a protocol error.
+    if renderer in RENDERER_BLOCKERS and not data_read:
+        raise ReplayError("driver-protocol")
 
     counts = {"frames": bucket(frames), "sectors": bucket(sectors)}
     row = {
@@ -205,6 +222,11 @@ def classify(evidence):
     else:
         row["frame"] = "backdrop"
 
+    # A VDC or RAINBOW renderer blocker is only derivable from a composed
+    # backdrop frame; any other frame makes the token a protocol error.
+    if renderer in RENDERER_BLOCKERS and row["frame"] != "backdrop":
+        raise ReplayError("driver-protocol")
+
     outcome = evidence.get("outcome")
     fault = evidence.get("fault")
     if outcome == "budget-exhausted":
@@ -233,6 +255,10 @@ def classify(evidence):
         row["blocker"] = "kestrel-unimplemented"
     elif row["stop"] == "guest-fault":
         row["blocker"] = "guest-fault"
+    elif renderer in RENDERER_BLOCKERS:
+        # The guest enabled a layer the renderer cannot compose. A king-bg0 or
+        # none renderer changes no blocker.
+        row["blocker"] = RENDERER_BLOCKERS[renderer]
     elif row["boot"] == "attempted":
         row["blocker"] = "boot-not-entered"
     elif row["frame"] == "none":

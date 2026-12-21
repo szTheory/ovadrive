@@ -538,12 +538,62 @@ def check_blocker_precedence(harness):
     return 0
 
 
+def check_renderer_blocker(harness):
+    """A VDC or RAINBOW renderer blocker needs a data-read backdrop frame."""
+    positive = [
+        (data_read_evidence(ram_entered=1, frames=1, renderer="vdc"),
+         "renderer-vdc"),
+        (data_read_evidence(ram_entered=1, frames=1, renderer="rainbow"),
+         "renderer-rainbow"),
+        # king-bg0 and none name a composed renderer and change no blocker.
+        (data_read_evidence(ram_entered=1, frames=1, renderer="king-bg0"),
+         "bios-menu-not-reached"),
+        (data_read_evidence(ram_entered=1, frames=1, renderer="none"),
+         "bios-menu-not-reached"),
+    ]
+    for evidence, blocker in positive:
+        row = harness.classify(evidence)
+        if row["frame"] != "backdrop":
+            return fail("replay-classifier-renderer-blocker: frame %r"
+                        % row["frame"])
+        if row["blocker"] != blocker:
+            return fail("replay-classifier-renderer-blocker: %r != %r"
+                        % (row["blocker"], blocker))
+    refused = [
+        # A renderer token without a data read cannot be derived.
+        ({"admitted": 1, "data_read": 0, "renderer": "vdc"},
+         "driver-protocol"),
+        ({"admitted": 0, "data_read": 0, "renderer": "rainbow"},
+         "driver-protocol"),
+        # A renderer blocker needs the composed backdrop frame.
+        (data_read_evidence(ram_entered=1, frames=1, frame_nonuniform=1,
+                            renderer="vdc"),
+         "driver-protocol"),
+        # An unknown renderer value is never trusted.
+        (data_read_evidence(ram_entered=1, frames=1, renderer="unknown"),
+         "driver-protocol"),
+    ]
+    for evidence, reason in refused:
+        try:
+            harness.classify(evidence)
+        except harness.ReplayError as error:
+            if error.reason != reason:
+                return fail("replay-classifier-renderer-blocker: %r != %r"
+                            % (error.reason, reason))
+        else:
+            return fail("replay-classifier-renderer-blocker: accepted %r"
+                        % evidence)
+    print("pass replay-classifier-renderer-blocker")
+    return 0
+
+
 def run_classifier(args, harness):
     status = 0
     status |= check_closed_axes(harness)
     status |= check_inconsistent(harness)
     status |= check_no_game_screen(harness)
     status |= check_blocker_precedence(harness)
+    status |= check_renderer_blocker(harness)
     return status
 
 

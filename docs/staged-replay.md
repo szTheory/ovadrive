@@ -25,9 +25,10 @@ It emits one path-free `key=value` evidence line; it never emits an axis or a
 rung. Its fields are the admission result (`admitted`, `data_read`,
 `magic_match`, `start_nonzero`, `count_in_range`, `sectors_bucket`,
 `refusal`), the run result (`ram_entered`, `ram_returned`, `frames`,
-`frame_nonuniform`, `drive_sectors`, `outcome`, `attempts`) and, on a guest
-stop, the typed `fault`, `pc`, `opcode` and the two approved extra values (a
-refused KING `register`, and a refused `drive-command` with `atn`). The harness
+`frame_nonuniform`, `drive_sectors`, `outcome`, `attempts`, and the pre-flight
+`renderer`) and, on a guest stop, the typed `fault`, `pc`, `opcode` and the two
+approved extra values (a refused KING `register`, and a refused
+`drive-command` with `atn`). The harness
 stages the input under `.local/replay/staged/<run-id>/`, runs the driver in its
 own process group and parses the one evidence line into a dict.
 
@@ -46,7 +47,7 @@ The line has exactly these seven keys and is printed sorted:
 | `boot` | `not-attempted`, `attempted`, `entered`, `returned` |
 | `frame` | `none`, `backdrop`, `bios-menu`, `game-screen` |
 | `stop` | `none`, `deadline`, `guest-fault`, `drive-refused`, `kestrel-unimplemented`, `vdc-unimplemented`, `rainbow-unimplemented`, `screen-not-reached` |
-| `blocker` | `none`, `admission-refused`, `data-read-failed`, `boot-not-entered`, `frame-not-composed`, `bios-menu-not-reached`, `deadline`, `guest-fault`, `drive-refused`, `kestrel-unimplemented`, `vdc-unimplemented`, `rainbow-unimplemented`, `screen-predicate-absent` |
+| `blocker` | `none`, `admission-refused`, `data-read-failed`, `boot-not-entered`, `frame-not-composed`, `bios-menu-not-reached`, `deadline`, `guest-fault`, `drive-refused`, `kestrel-unimplemented`, `vdc-unimplemented`, `rainbow-unimplemented`, `screen-predicate-absent`, `renderer-vdc`, `renderer-rainbow` |
 | `counts` | `frames` and `sectors`, each a bucket |
 
 The rank order is `refused < cue-admitted < data-read`,
@@ -88,10 +89,18 @@ rung. An unknown evidence key, including `rung`, is a `driver-protocol` error.
 | a refused KING data access | `stop=kestrel-unimplemented` |
 | any other guest stop | `stop=guest-fault` |
 | a reached run | `stop=screen-not-reached` |
+| `renderer=vdc` with a data read and a backdrop frame | `blocker=renderer-vdc` |
+| `renderer=rainbow` with a data read and a backdrop frame | `blocker=renderer-rainbow` |
+| a renderer token without a data read or with a non-backdrop frame | refused as `driver-protocol` |
+| `renderer=king-bg0` or `renderer=none` | no blocker change |
 
-The blocker precedence is pinned: a stop maps to its own blocker first, then
+The blocker precedence is pinned: a stop maps to its own blocker first, then a
+`renderer-vdc` or `renderer-rainbow` blocker from a backdrop frame, then
 `boot-not-entered`, `frame-not-composed`, `bios-menu-not-reached` and
-`screen-predicate-absent`. `frame=game-screen` is unreachable in this phase
+`screen-predicate-absent`. The renderer tokens are the Phase 23 pre-flight's
+decision: a guest that enables VDC or RAINBOW and composes only the backdrop
+has a renderer blocker, never a screen claim. See
+[screen-preflight.md](screen-preflight.md). `frame=game-screen` is unreachable in this phase
 because the Phase 23 predicate does not exist, and a game-screen claim is
 refused. `frame-not-composed` stays a pinned value but is unreachable: a reached
 run must have a frame, and a zero-frame budget or guest stop maps to its own
@@ -215,8 +224,9 @@ media and no firmware.
   the process-group kill, the stdout bound and the pinned chain constants.
 - `replay-schema`: `tests/replay-schema.txt` matches the harness constants.
 - `replay-classifier-closed-axes`, `replay-classifier-inconsistent-boot`,
-  `replay-classifier-no-game-screen`, `replay-classifier-blocker-precedence`:
-  the classifier table.
+  `replay-classifier-no-game-screen`, `replay-classifier-blocker-precedence`,
+  `replay-classifier-renderer-blocker`: the classifier table, including the
+  VDC/RAINBOW renderer blockers and their data-read/backdrop precondition.
 - `replay-ledger-advance`, `replay-ledger-hold`, `replay-ledger-regression`,
   `replay-ledger-malformed`, `replay-ledger-deleted-max`: the five synthetic
   ledger cases, each with a temporary ledger and floor under
