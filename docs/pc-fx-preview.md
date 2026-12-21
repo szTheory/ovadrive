@@ -39,7 +39,7 @@ retroarch --config "/absolute/path/preview.cfg" \
   "/absolute/path/ovadrive-preview/diagnostic.ovd"
 ```
 
-The expected diagnostic begins with a black backdrop. Press port-0 A to change
+The expected diagnostic begins with a black backdrop. Press port-0 Up to change
 the backdrop to a dim gray. The core emits a 32 by 24 XRGB8888 frame and a
 stereo square-wave packet at 48 kHz through libretro callbacks. Use the
 frontend's normal quit action to exit.

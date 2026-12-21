@@ -1033,9 +1033,7 @@ analyzed='src/pcfx_machine.c src/pcfx_adpcm.c src/pcfx_video.c src/pcfx_diagnost
     tests/data_disc_witness.c tests/disc_witness.c tests/libretro_witness.c
     tests/video_probe_witness.c tests/video_frame_witness.c
     tests/scsi_witness.c tests/boot_witness.c tests/core_media_witness.c'
-if [ "$posix_runner" = yes ]; then
-    analyzed="$analyzed tools/firmware-runner.c tools/machine-speed.c tools/video-probe.c tools/video-capture.c tools/stock-observer.c tools/make-ovaboot1.c"
-fi
+analyzed="$analyzed tools/firmware-runner.c tools/machine-speed.c tools/video-probe.c tools/video-capture.c tools/stock-observer.c tools/make-ovaboot1.c"
 for source in $analyzed; do
     case $source in
         src/ovadrive_libretro.c | tests/libretro_witness.c | tests/core_media_witness.c)
@@ -1123,7 +1121,6 @@ if ! ASAN_OPTIONS=detect_leaks=0:halt_on_error=1 \
     exit 1
 fi
 pass sanitized-scsi
-if [ "$posix_runner" = yes ]; then
 link_san_plain "$clang_command" tests/boot_witness.c \
     -o "$scratch/boot-witness-sanitized"
 if ! ASAN_OPTIONS=detect_leaks=0:halt_on_error=1 \
@@ -1135,7 +1132,6 @@ if ! ASAN_OPTIONS=detect_leaks=0:halt_on_error=1 \
     exit 1
 fi
 pass sanitized-boot
-fi
 link_san "$clang_command" -Itests -Ithird_party/libretro "$version_define" \
     "$obj/san/ovadrive_libretro.o" tests/libretro_witness.c \
     -o "$scratch/libretro-witness-sanitized"
@@ -1158,7 +1154,6 @@ if ! ASAN_OPTIONS=detect_leaks=0:halt_on_error=1 \
     exit 1
 fi
 pass sanitized-core-media
-if [ "$posix_runner" = yes ]; then
 link_san_plain "$clang_command" "$fixture_identity" \
     tools/firmware-runner.c -o "$scratch/authored-runner-sanitized"
 link_san_plain "$clang_command" "$jump_identity" \
@@ -1194,7 +1189,6 @@ run_captured "$scratch/firmware-sanitized.log" \
     "$scratch/king-runner-sanitized" "$scratch/other-stop-runner-sanitized" \
     "$scratch/drive-runner-sanitized" "$scratch/irq-runner-sanitized" \
     "$scratch/atn-runner-sanitized"
-fi
 pass sanitizers
 stage_end
 fi
