@@ -500,6 +500,20 @@ machine-speed-too-long
 machine-speed-zero
 malformed replacements preserve the running diagnostic
 mask and priorities keep their widths
+matrix audio-doubled is in-bounds and fails only the magic
+matrix audio-first-infile-pregap reads the magic at its absolute start
+matrix audio-omitted is in-bounds and fails only the magic
+matrix catalog-before-file reads the magic at its absolute start
+matrix explicit-pregap reads the magic at its absolute start
+matrix higher-indexes reads the magic at its absolute start
+matrix magic-at-zero is in-bounds and fails only the magic
+matrix mode1 reads the magic at its absolute start
+matrix mode2-form1 reads the magic at its absolute start
+matrix postgap reads the magic at its absolute start
+matrix second-data-track reads the magic at its absolute start
+matrix shared-file reads the magic at its absolute start
+matrix shift is in-bounds and fails only the magic
+matrix spaced-quoted-file reads the magic at its absolute start
 medium commands report no disc through sense
 memory load routes neutral and pressed A/V through callbacks
 mode 1 declines to the backdrop
@@ -596,6 +610,7 @@ sanitized-boot
 sanitized-core-media
 sanitized-data-disc
 sanitized-disc
+sanitized-disc-matrix
 sanitized-firmware-runner cases=55
 sanitized-libretro
 sanitized-reset

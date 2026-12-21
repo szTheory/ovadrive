@@ -202,6 +202,53 @@ enum value.
   `offset <= image_size - 2352`; the boundary `pread`s exactly 2352 bytes per
   sector from the one open descriptor. The whole image is never loaded.
 
+## Authored mixed-mode matrix
+
+**Status:** implemented by Phase 21 plan 21-03.
+
+`tools/make-disc-matrix.c` generates the authored matrix into the gate scratch
+directory at gate time; no binary fixture, image, `.bin` or `.cue` is committed.
+The generator writes one directory per case, each holding a `.cue` and the raw
+2352 images it names, with a valid sync pattern, BCD MSF, mode byte, user data
+and EDC. `tests/disc_matrix_witness.c` admits every case and reads it through
+the checked boundary read.
+
+The ten positive shapes each place the 16-byte magic at the selected data
+track's `INDEX 01` file sector and the `start=2`/`count=1` header at the next
+file sector's user `+32`/`+36`:
+
+- audio-first with an in-file pregap (`INDEX 00`/`INDEX 01`);
+- an explicit `PREGAP 00:02:00` with `INDEX 01 00:00:00`;
+- `POSTGAP 00:02:00` before the data track;
+- a shared `FILE` whose data `INDEX 01` is the audio user-sector count;
+- a spaced quoted `FILE` name (`FILE "data disc.bin" BINARY`);
+- `CATALOG` before the first `FILE`;
+- `INDEX 02` and `INDEX 03` after `INDEX 01`;
+- a second non-boot data track in a separate file (the first is selected);
+- Mode 1; and
+- Mode 2 Form 1 (user data at raw offset 24).
+
+The four negative controls are in-bounds and serve 2048 bytes at a pinned LBA,
+failing only the magic/header predicate:
+
+| Control | Pinned LBA | What it proves |
+|---------|-----------|----------------|
+| one-sector shift | 50 | A read one file sector late does not find the magic. |
+| audio length omitted | 50 | Omitting the preceding audio length does not move the magic into place. |
+| audio length doubled | 150 | Doubling the preceding audio length does not move the magic into place. |
+| magic at file sector 0 | 0 | A magic at the file's first sector is not served at the declared start. |
+
+Each control's pinned LBA is at or above its declared start and below the
+declared start plus the selected track's user-sector count, so the read returns
+true and serves bytes; a refused or out-of-track read is a witness failure. The
+one-sector shift and the two audio-length controls are read at the pinned LBA,
+not at `track_start_lba`, because a read at the declared start would map back to
+`INDEX 01` and cancel the length change.
+
+The canonical gate builds the generator, runs it into scratch, and runs the
+witness in the `O2` build and again under ASan/UBSan
+(`sanitized-disc-matrix`).
+
 ## Boot header
 
 The boot header occupies the user data of LBA 0 and LBA 1. Its magic is:

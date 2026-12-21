@@ -734,6 +734,22 @@ run_captured "$scratch/boot.tap" "$scratch/boot-witness" \
 stage_end
 fi
 
+# The authored mixed-mode matrix: generate the ten positive shapes and the four
+# in-bounds negative controls into scratch, then admit and read every case. The
+# generator writes into $scratch/disc-matrix, never beside its binary, and no
+# image is committed.
+if [ "$posix_runner" = yes ]; then
+stage_begin disc-matrix
+"$cc_command" $o0_flags -Itests tools/make-disc-matrix.c \
+    -o "$scratch/make-disc-matrix"
+"$scratch/make-disc-matrix" "$scratch/disc-matrix"
+link_o2_plain "$cc_command" tests/disc_matrix_witness.c \
+    -o "$scratch/disc-matrix-witness"
+run_captured "$scratch/disc-matrix.tap" "$scratch/disc-matrix-witness" \
+    "$scratch/disc-matrix"
+stage_end
+fi
+
 if [ "$posix_runner" = yes ]; then
 stage_begin firmware
 # Independently computed SHA-256 of the 1 MiB image in tests/firmware_runner.sh.
@@ -1032,8 +1048,9 @@ analyzed='src/pcfx_machine.c src/pcfx_adpcm.c src/pcfx_video.c src/pcfx_diagnost
     src/ovadrive_libretro.c tests/reset_witness.c tests/v810_witness.c
     tests/data_disc_witness.c tests/disc_witness.c tests/libretro_witness.c
     tests/video_probe_witness.c tests/video_frame_witness.c
-    tests/scsi_witness.c tests/boot_witness.c tests/core_media_witness.c'
-analyzed="$analyzed tools/firmware-runner.c tools/machine-speed.c tools/video-probe.c tools/video-capture.c tools/stock-observer.c tools/make-ovaboot1.c"
+    tests/scsi_witness.c tests/boot_witness.c tests/core_media_witness.c
+    tests/disc_matrix_witness.c'
+analyzed="$analyzed tools/firmware-runner.c tools/machine-speed.c tools/video-probe.c tools/video-capture.c tools/stock-observer.c tools/make-ovaboot1.c tools/make-disc-matrix.c"
 for source in $analyzed; do
     case $source in
         src/ovadrive_libretro.c | tests/libretro_witness.c | tests/core_media_witness.c)
@@ -1132,6 +1149,17 @@ if ! ASAN_OPTIONS=detect_leaks=0:halt_on_error=1 \
     exit 1
 fi
 pass sanitized-boot
+link_san_plain "$clang_command" tests/disc_matrix_witness.c \
+    -o "$scratch/disc-matrix-witness-sanitized"
+if ! ASAN_OPTIONS=detect_leaks=0:halt_on_error=1 \
+    UBSAN_OPTIONS=halt_on_error=1 \
+    "$scratch/disc-matrix-witness-sanitized" \
+    "$scratch/disc-matrix" --quiet \
+    >"$scratch/disc-matrix-sanitized.tap" 2>&1; then
+    cat "$scratch/disc-matrix-sanitized.tap" >&2
+    exit 1
+fi
+pass sanitized-disc-matrix
 link_san "$clang_command" -Itests -Ithird_party/libretro "$version_define" \
     "$obj/san/ovadrive_libretro.o" tests/libretro_witness.c \
     -o "$scratch/libretro-witness-sanitized"
