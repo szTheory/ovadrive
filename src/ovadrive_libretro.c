@@ -182,6 +182,8 @@ static void activate_content(enum active_kind kind,
         active_media.view.image_offset = 0;
         active_media.view.sector_count = 0;
         active_media.view.index01_file_sector = 0;
+        active_media.view.track_start_lba = 0;
+        active_media.view.track_user_sectors = 0;
         active_media.view.mode = 0;
         active_media.view.present = false;
         active_media.loader = NULL;

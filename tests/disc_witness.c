@@ -359,6 +359,49 @@ static void test_pregap_index(const char *root)
                 passed ? NULL : "pregap mapping was applied zero or twice");
 }
 
+static void test_mixed_mode(const char *root)
+{
+    char dir[4096];
+    char cue[4096];
+    char audio[4096];
+    char data[4096];
+    uint8_t out[PCFX_DISC_USER_SIZE];
+    uint8_t below[PCFX_DISC_USER_SIZE];
+    uint8_t past[PCFX_DISC_USER_SIZE];
+    struct ovadrive_media media;
+    enum pcfx_disc_refusal reason = PCFX_DISC_OK;
+    bool passed;
+
+    media.view.fd = -1;
+    passed = begin_case(root, "mixed", dir);
+    (void)snprintf(cue, sizeof(cue), "%s/disc.cue", dir);
+    (void)snprintf(audio, sizeof(audio), "%s/audio.bin", dir);
+    (void)snprintf(data, sizeof(data), "%s/data.bin", dir);
+    passed = passed && write_image(audio, 200U, 0U, 0U, IMAGE_NORMAL) &&
+             write_image(data, 3U, 0U, 1U, IMAGE_NORMAL) &&
+             write_text(cue,
+                        "FILE audio.bin BINARY\n"
+                        "TRACK 01 AUDIO\n"
+                        "INDEX 00 00:00:00\n"
+                        "INDEX 01 00:02:00\n"
+                        "FILE data.bin BINARY\n"
+                        "TRACK 02 MODE1/2352\n"
+                        "INDEX 01 00:00:00\n") &&
+             ovadrive_media_open(cue, &media, &reason) &&
+             media.view.present && media.view.fd >= 0 &&
+             media.view.track_start_lba == 50U &&
+             media.view.track_user_sectors == 3U &&
+             media.view.mode == 1U &&
+             pcfx_disc_read_logical_sector(&media.view, 50U, out) &&
+             memcmp(out, boot_magic, sizeof(boot_magic) - 1U) == 0 &&
+             !pcfx_disc_read_logical_sector(&media.view, 49U, below) &&
+             !pcfx_disc_read_logical_sector(&media.view, 53U, past);
+    ovadrive_media_close(&media);
+    report_test("an audio-then-data two-FILE cue reads its data track at LBA 50",
+                passed,
+                passed ? NULL : "mixed-mode start or read was wrong");
+}
+
 static void test_mode1_user_bit5(const char *root)
 {
     char dir[4096];
@@ -463,9 +506,9 @@ static void test_multitrack(const char *root)
                         "TRACK 01 MODE1/2352\n"
                         "TRACK 02 MODE1/2352\n"
                         "INDEX 01 00:00:00\n") &&
-             expect_refusal(cue, PCFX_DISC_REFUSED_MULTITRACK);
-    report_test("a second TRACK line is refused as multi-track", passed,
-                passed ? NULL : "a multi-track cue was admitted");
+             expect_refusal(cue, PCFX_DISC_REFUSED_NO_INDEX);
+    report_test("a two-track cue is no longer refused as multi-track", passed,
+                passed ? NULL : "the cue did not report its missing index");
 }
 
 static void test_malformed(const char *root)
@@ -809,6 +852,7 @@ int main(int argc, char **argv)
         test_quoted_file(root);
         test_mode2_form1(root);
         test_pregap_index(root);
+        test_mixed_mode(root);
         test_mode1_user_bit5(root);
         test_mode_mismatch(root);
         test_form2(root);

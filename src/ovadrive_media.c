@@ -26,6 +26,8 @@ static void media_clear(struct ovadrive_media *media)
     media->view.image_offset = 0;
     media->view.sector_count = 0;
     media->view.index01_file_sector = 0;
+    media->view.track_start_lba = 0;
+    media->view.track_user_sectors = 0;
     media->view.mode = 0;
     media->view.present = false;
     media->loader = NULL;
@@ -186,6 +188,8 @@ bool ovadrive_media_open_ovb(const char *path,
     media->view.image_offset = (uint64_t)OVB_HEADER_SIZE + loader_size;
     media->view.sector_count = image_size / PCFX_DISC_SECTOR_SIZE;
     media->view.index01_file_sector = 0;
+    media->view.track_start_lba = 0;
+    media->view.track_user_sectors = media->view.sector_count;
     media->view.mode = 1;
     media->view.present = true;
     *reason = PCFX_DISC_OK;

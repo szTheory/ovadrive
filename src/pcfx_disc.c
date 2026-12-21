@@ -14,22 +14,52 @@
 #include <unistd.h>
 
 /* Bounded cue parsing: the whole cue is at most 64 KiB, a line at most 512
- * bytes and a token at most 256 bytes. A one-track cue is the only accepted
- * shape. */
+ * bytes and a token at most 256 bytes. A cue names at most eight files and at
+ * most thirty-two tracks, each track numbered from one without a gap. */
 #define CUE_MAX_SIZE 65536U
 #define CUE_MAX_LINE 512U
 #define CUE_MAX_TOKEN 256U
 #define CUE_MAX_TOKENS 8U
+#define CUE_MAX_FILES 8U
+#define CUE_MAX_TRACKS 32U
 #define CUE_PATH_SIZE 4096U
 
-struct cue_state {
-    bool have_file;
-    char bin_token[CUE_MAX_TOKEN + 1U];
-    bool have_track;
-    uint8_t mode;
-    bool have_index;
+/* One FILE entry: the path component and the sector count the host resolved
+ * from a stat. Only the selected track's file is opened for reading; every
+ * other file is stat-only. */
+struct cue_file {
+    char token[CUE_MAX_TOKEN + 1U];
+    uint32_t sectors;
+};
+
+/* One TRACK entry. A track belongs to the most recent FILE. The derived fields
+ * are filled once every file's sector count is known. */
+struct cue_track {
+    unsigned number;
+    uint8_t mode; /* 1 or 2 for a data track, 0 for audio */
+    bool is_data;
+    unsigned file_index;
+    bool have_index00;
+    uint32_t index00_file_sector;
+    bool have_index01;
     uint32_t index01_file_sector;
+    bool have_pregap;
+    uint32_t pregap_sectors;
+    bool have_postgap;
+    uint32_t postgap_sectors;
+    uint32_t pregap;
+    uint32_t postgap;
+    uint32_t user_sectors;
+    uint64_t start_lba;
+};
+
+struct cue_state {
+    struct cue_file files[CUE_MAX_FILES];
+    unsigned file_count;
+    struct cue_track tracks[CUE_MAX_TRACKS];
     unsigned track_count;
+    unsigned current_file;
+    bool have_file;
 };
 
 const char *pcfx_disc_refusal_token(enum pcfx_disc_refusal reason)
@@ -192,11 +222,12 @@ static enum pcfx_disc_refusal parse_file(char *tokens[],
 {
     const char *name;
     size_t length;
+    struct cue_file *file;
 
-    if (state->have_file || count != 3U) {
+    if (count != 3U || strcmp(tokens[2], "BINARY") != 0) {
         return PCFX_DISC_REFUSED_MALFORMED;
     }
-    if (strcmp(tokens[2], "BINARY") != 0) {
+    if (state->file_count >= CUE_MAX_FILES) {
         return PCFX_DISC_REFUSED_MALFORMED;
     }
     name = tokens[1];
@@ -204,7 +235,8 @@ static enum pcfx_disc_refusal parse_file(char *tokens[],
     if (length >= 2U && name[0] == '"' && name[length - 1U] == '"') {
         ++name;
         length -= 2U;
-    } else if (name[0] == '"' || name[length - 1U] == '"') {
+    } else if (length > 0U &&
+               (name[0] == '"' || name[length - 1U] == '"')) {
         return PCFX_DISC_REFUSED_MALFORMED;
     }
     if (length > CUE_MAX_TOKEN) {
@@ -213,45 +245,13 @@ static enum pcfx_disc_refusal parse_file(char *tokens[],
     if (!bin_token_allowed(name, length)) {
         return PCFX_DISC_REFUSED_PATH;
     }
-    memcpy(state->bin_token, name, length);
-    state->bin_token[length] = '\0';
+    file = &state->files[state->file_count];
+    memcpy(file->token, name, length);
+    file->token[length] = '\0';
+    file->sectors = 0;
+    state->current_file = state->file_count;
+    ++state->file_count;
     state->have_file = true;
-    return PCFX_DISC_OK;
-}
-
-static enum pcfx_disc_refusal parse_track(char *tokens[],
-                                          size_t count,
-                                          struct cue_state *state)
-{
-    const char *mode;
-
-    if (count != 3U) {
-        return PCFX_DISC_REFUSED_MALFORMED;
-    }
-    ++state->track_count;
-    if (state->track_count > 1U) {
-        return PCFX_DISC_REFUSED_MULTITRACK;
-    }
-    if (strcmp(tokens[1], "01") != 0) {
-        return PCFX_DISC_REFUSED_MALFORMED;
-    }
-    mode = tokens[2];
-    if (strcmp(mode, "MODE1/2352") == 0) {
-        state->mode = 1U;
-    } else if (strcmp(mode, "MODE2/2352") == 0) {
-        state->mode = 2U;
-    } else if (strstr(mode, "2048") != NULL) {
-        return PCFX_DISC_REFUSED_MODE_2048;
-    } else if (strstr(mode, "2336") != NULL) {
-        return PCFX_DISC_REFUSED_MODE_2336;
-    } else if (strstr(mode, "2324") != NULL) {
-        return PCFX_DISC_REFUSED_MODE_2324;
-    } else if (strncmp(mode, "AUDIO", 5U) == 0) {
-        return PCFX_DISC_REFUSED_MODE_AUDIO;
-    } else {
-        return PCFX_DISC_REFUSED_MODE;
-    }
-    state->have_track = true;
     return PCFX_DISC_OK;
 }
 
@@ -264,20 +264,60 @@ static bool parse_two(const char *text, unsigned *value)
     return true;
 }
 
-static enum pcfx_disc_refusal parse_index(char *tokens[],
+static enum pcfx_disc_refusal parse_track(char *tokens[],
                                           size_t count,
                                           struct cue_state *state)
 {
-    const char *msf;
+    const char *mode;
+    unsigned number;
+    struct cue_track *track;
+
+    if (count != 3U) {
+        return PCFX_DISC_REFUSED_MALFORMED;
+    }
+    if (!state->have_file || state->track_count >= CUE_MAX_TRACKS) {
+        return PCFX_DISC_REFUSED_MALFORMED;
+    }
+    if (!parse_two(tokens[1], &number) ||
+        number != state->track_count + 1U) {
+        return PCFX_DISC_REFUSED_MALFORMED;
+    }
+    track = &state->tracks[state->track_count];
+    memset(track, 0, sizeof(*track));
+    track->number = number;
+    track->file_index = state->current_file;
+    mode = tokens[2];
+    if (strcmp(mode, "MODE1/2352") == 0) {
+        track->mode = 1U;
+        track->is_data = true;
+    } else if (strcmp(mode, "MODE2/2352") == 0) {
+        track->mode = 2U;
+        track->is_data = true;
+    } else if (strcmp(mode, "AUDIO") == 0) {
+        track->mode = 0U;
+        track->is_data = false;
+    } else if (strstr(mode, "2048") != NULL) {
+        return PCFX_DISC_REFUSED_MODE_2048;
+    } else if (strstr(mode, "2336") != NULL) {
+        return PCFX_DISC_REFUSED_MODE_2336;
+    } else if (strstr(mode, "2324") != NULL) {
+        return PCFX_DISC_REFUSED_MODE_2324;
+    } else {
+        return PCFX_DISC_REFUSED_MODE;
+    }
+    ++state->track_count;
+    return PCFX_DISC_OK;
+}
+
+/* Parse one mm:ss:ff field into a file sector, with two-digit fields, a second
+ * below 60, a frame below 75 and a checked uint64_t sum. */
+static enum pcfx_disc_refusal parse_msf(const char *msf, uint32_t *sector)
+{
     unsigned minutes;
     unsigned seconds;
     unsigned frames;
-    uint64_t sector;
+    uint64_t value;
 
-    if (count != 3U || strcmp(tokens[1], "01") != 0 || state->have_index) {
-        return PCFX_DISC_REFUSED_MALFORMED;
-    }
-    msf = tokens[2];
     if (strlen(msf) != 8U || msf[2] != ':' || msf[5] != ':') {
         return PCFX_DISC_REFUSED_MALFORMED;
     }
@@ -288,12 +328,48 @@ static enum pcfx_disc_refusal parse_index(char *tokens[],
     if (seconds >= 60U || frames >= 75U) {
         return PCFX_DISC_REFUSED_MALFORMED;
     }
-    sector = (uint64_t)minutes * 60U * 75U + (uint64_t)seconds * 75U + frames;
-    if (sector > UINT32_MAX) {
+    value = (uint64_t)minutes * 60U * 75U + (uint64_t)seconds * 75U + frames;
+    if (value > UINT32_MAX) {
         return PCFX_DISC_REFUSED_MALFORMED;
     }
-    state->index01_file_sector = (uint32_t)sector;
-    state->have_index = true;
+    *sector = (uint32_t)value;
+    return PCFX_DISC_OK;
+}
+
+static enum pcfx_disc_refusal parse_index(char *tokens[],
+                                          size_t count,
+                                          struct cue_state *state)
+{
+    unsigned index;
+    struct cue_track *track;
+    uint32_t sector;
+    enum pcfx_disc_refusal reason;
+
+    if (count != 3U || state->track_count == 0U) {
+        return PCFX_DISC_REFUSED_MALFORMED;
+    }
+    if (!parse_two(tokens[1], &index)) {
+        return PCFX_DISC_REFUSED_MALFORMED;
+    }
+    reason = parse_msf(tokens[2], &sector);
+    if (reason != PCFX_DISC_OK) {
+        return reason;
+    }
+    track = &state->tracks[state->track_count - 1U];
+    if (index == 0U) {
+        if (track->have_index00 || track->have_index01) {
+            return PCFX_DISC_REFUSED_MALFORMED;
+        }
+        track->index00_file_sector = sector;
+        track->have_index00 = true;
+    } else if (index == 1U) {
+        if (track->have_index01) {
+            return PCFX_DISC_REFUSED_MALFORMED;
+        }
+        track->index01_file_sector = sector;
+        track->have_index01 = true;
+    }
+    /* INDEX 02 and higher are accepted and ignored for mapping. */
     return PCFX_DISC_OK;
 }
 
@@ -352,14 +428,206 @@ static enum pcfx_disc_refusal parse_cue(char *text,
     return PCFX_DISC_OK;
 }
 
+/* Every file owns at least one track, every track has an INDEX 01, and an
+ * in-file INDEX 00 cannot follow its INDEX 01. */
+static enum pcfx_disc_refusal validate_cue(const struct cue_state *state)
+{
+    unsigned file_index;
+    unsigned track_index;
+
+    if (!state->have_file || state->track_count == 0U) {
+        return PCFX_DISC_REFUSED_MALFORMED;
+    }
+    for (file_index = 0; file_index < state->file_count; ++file_index) {
+        bool used = false;
+        for (track_index = 0; track_index < state->track_count;
+             ++track_index) {
+            if (state->tracks[track_index].file_index == file_index) {
+                used = true;
+            }
+        }
+        if (!used) {
+            return PCFX_DISC_REFUSED_MALFORMED;
+        }
+    }
+    for (track_index = 0; track_index < state->track_count; ++track_index) {
+        const struct cue_track *track = &state->tracks[track_index];
+        if (!track->have_index01) {
+            return PCFX_DISC_REFUSED_NO_INDEX;
+        }
+        if (track->have_index00 &&
+            track->index00_file_sector > track->index01_file_sector) {
+            return PCFX_DISC_REFUSED_MALFORMED;
+        }
+    }
+    return PCFX_DISC_OK;
+}
+
+/* The first data track by track number, or -1 when the cue is audio-only. */
+static int select_data_track(const struct cue_state *state)
+{
+    unsigned track_index;
+
+    for (track_index = 0; track_index < state->track_count; ++track_index) {
+        if (state->tracks[track_index].is_data) {
+            return (int)track_index;
+        }
+    }
+    return -1;
+}
+
+/* Resolve a FILE token as one component under the cue's own directory. */
+static enum pcfx_disc_refusal resolve_file_path(const char *cue_path,
+                                                const char *token,
+                                                char *path,
+                                                size_t size)
+{
+    const char *slash = strrchr(cue_path, '/');
+    int printed;
+
+    if (slash == NULL) {
+        printed = snprintf(path, size, "./%s", token);
+    } else {
+        size_t directory_length = (size_t)(slash - cue_path);
+        if (directory_length == 0U) {
+            directory_length = 1U;
+        }
+        printed = snprintf(path, size, "%.*s%s%s",
+                           (int)directory_length, cue_path,
+                           (directory_length == 1U && cue_path[0] == '/')
+                               ? ""
+                               : "/",
+                           token);
+    }
+    if (printed < 0 || (size_t)printed >= size) {
+        return PCFX_DISC_REFUSED_PATH;
+    }
+    return PCFX_DISC_OK;
+}
+
+/* Stat-only admission for a file the cue references but the read path never
+ * opens: a final symlink, a missing or unreadable path, a non-regular file, an
+ * empty file and a non-2352 length are all refused. */
+static enum pcfx_disc_refusal stat_file(const char *cue_path,
+                                        struct cue_file *file)
+{
+    char path[CUE_PATH_SIZE];
+    struct stat info;
+    enum pcfx_disc_refusal reason;
+    uint64_t size;
+    uint64_t sectors;
+
+    reason = resolve_file_path(cue_path, file->token, path, sizeof(path));
+    if (reason != PCFX_DISC_OK) {
+        return reason;
+    }
+    if (ovadrive_path_is_link(path)) {
+        return PCFX_DISC_REFUSED_SYMLINK;
+    }
+    if (stat(path, &info) != 0) {
+        return errno == ENOENT ? PCFX_DISC_REFUSED_BIN_MISSING
+                               : PCFX_DISC_REFUSED_BIN_UNREADABLE;
+    }
+    if (!S_ISREG(info.st_mode)) {
+        return PCFX_DISC_REFUSED_BIN_NOT_REGULAR;
+    }
+    if (info.st_size <= 0) {
+        return PCFX_DISC_REFUSED_EMPTY;
+    }
+    size = (uint64_t)info.st_size;
+    if (size % PCFX_DISC_SECTOR_SIZE != 0U) {
+        return PCFX_DISC_REFUSED_NOT_2352;
+    }
+    sectors = size / PCFX_DISC_SECTOR_SIZE;
+    if (sectors > UINT32_MAX) {
+        return PCFX_DISC_REFUSED_OVERSIZED;
+    }
+    file->sectors = (uint32_t)sectors;
+    return PCFX_DISC_OK;
+}
+
+/* Derive each track's user-sector count, pregap, postgap and absolute start.
+ * The end of a track is the next track's INDEX 00 or INDEX 01 in the same
+ * file, or the file's sector count. Track 1 starts at 0 with its pregap before
+ * LBA 0; a later track starts after the previous track's user sectors, its
+ * postgap and this track's own pregap. Every sum is checked in uint64_t. */
+static enum pcfx_disc_refusal map_tracks(struct cue_state *state)
+{
+    unsigned track_index;
+
+    for (track_index = 0; track_index < state->track_count; ++track_index) {
+        struct cue_track *track = &state->tracks[track_index];
+        const struct cue_file *file = &state->files[track->file_index];
+        uint64_t end = 0;
+        uint64_t user;
+        bool found = false;
+        unsigned later;
+
+        if (track->index01_file_sector >= file->sectors) {
+            return PCFX_DISC_REFUSED_MALFORMED;
+        }
+        if (track->have_index00 &&
+            track->index00_file_sector >= file->sectors) {
+            return PCFX_DISC_REFUSED_MALFORMED;
+        }
+        for (later = track_index + 1U; later < state->track_count; ++later) {
+            if (state->tracks[later].file_index == track->file_index) {
+                end = state->tracks[later].have_index00
+                          ? state->tracks[later].index00_file_sector
+                          : state->tracks[later].index01_file_sector;
+                found = true;
+                break;
+            }
+        }
+        if (!found) {
+            end = file->sectors;
+        }
+        if (end < track->index01_file_sector) {
+            return PCFX_DISC_REFUSED_MALFORMED;
+        }
+        user = end - track->index01_file_sector;
+        if (user > UINT32_MAX) {
+            return PCFX_DISC_REFUSED_MALFORMED;
+        }
+        track->user_sectors = (uint32_t)user;
+        if (track->have_index00) {
+            if (track->have_pregap) {
+                return PCFX_DISC_REFUSED_MALFORMED;
+            }
+            track->pregap =
+                track->index01_file_sector - track->index00_file_sector;
+        } else if (track->have_pregap) {
+            track->pregap = track->pregap_sectors;
+        } else {
+            track->pregap = 0U;
+        }
+        track->postgap = track->have_postgap ? track->postgap_sectors : 0U;
+        if (track_index == 0U) {
+            track->start_lba = 0U;
+        } else {
+            const struct cue_track *previous = &state->tracks[track_index - 1U];
+            uint64_t start = previous->start_lba +
+                             (uint64_t)previous->user_sectors +
+                             (uint64_t)previous->postgap +
+                             (uint64_t)track->pregap;
+            if (start > UINT32_MAX) {
+                return PCFX_DISC_REFUSED_MALFORMED;
+            }
+            track->start_lba = start;
+        }
+    }
+    return PCFX_DISC_OK;
+}
+
 /* Verify the first two logical sectors the way the reference does at admission:
  * the raw mode byte at offset 15 matches the track mode, and a Mode 2 sector is
  * Form 1 (raw offset 18 bit 5 clear). A Mode 1 user byte 2 bit 5 is user data
  * and is never consulted. */
 static enum pcfx_disc_refusal admit_sectors(struct pcfx_disc_view *view)
 {
-    uint64_t logical = (uint64_t)view->sector_count - view->index01_file_sector;
-    uint64_t check = logical < 2U ? logical : 2U;
+    uint64_t check = view->track_user_sectors < 2U
+                         ? (uint64_t)view->track_user_sectors
+                         : 2U;
     uint64_t index;
 
     for (index = 0; index < check; ++index) {
@@ -382,39 +650,27 @@ static enum pcfx_disc_refusal admit_sectors(struct pcfx_disc_view *view)
     return PCFX_DISC_OK;
 }
 
-/* Resolve the .bin as one component under the cue's own directory. A final
- * symlink or any non-regular file is refused before it is opened; the open and
- * fstat then confirm what was actually opened. */
-static enum pcfx_disc_refusal open_bin(const char *cue_path,
-                                       const struct cue_state *state,
-                                       struct pcfx_disc_view *view)
+/* Open the selected track's file once and fill the view. Every other file was
+ * stat-only. */
+static enum pcfx_disc_refusal open_selected(const char *cue_path,
+                                            const struct cue_state *state,
+                                            unsigned selected,
+                                            struct pcfx_disc_view *view)
 {
+    const struct cue_track *track = &state->tracks[selected];
     char path[CUE_PATH_SIZE];
-    const char *slash = strrchr(cue_path, '/');
     struct stat info;
     enum pcfx_disc_refusal reason;
-    int printed;
     int flags = OVADRIVE_OPEN_READ;
     int fd;
     uint64_t size;
     uint64_t sectors;
 
-    if (slash == NULL) {
-        printed = snprintf(path, sizeof(path), "./%s", state->bin_token);
-    } else {
-        size_t directory_length = (size_t)(slash - cue_path);
-        if (directory_length == 0U) {
-            directory_length = 1U;
-        }
-        printed = snprintf(path, sizeof(path), "%.*s%s%s",
-                           (int)directory_length, cue_path,
-                           (directory_length == 1U && cue_path[0] == '/')
-                               ? ""
-                               : "/",
-                           state->bin_token);
-    }
-    if (printed < 0 || (size_t)printed >= sizeof(path)) {
-        return PCFX_DISC_REFUSED_PATH;
+    reason = resolve_file_path(cue_path,
+                               state->files[track->file_index].token,
+                               path, sizeof(path));
+    if (reason != PCFX_DISC_OK) {
+        return reason;
     }
     if (ovadrive_path_is_link(path)) {
         return PCFX_DISC_REFUSED_SYMLINK;
@@ -451,16 +707,14 @@ static enum pcfx_disc_refusal open_bin(const char *cue_path,
         (void)close(fd);
         return PCFX_DISC_REFUSED_OVERSIZED;
     }
-    if ((uint64_t)state->index01_file_sector >= sectors) {
-        (void)close(fd);
-        return PCFX_DISC_REFUSED_MALFORMED;
-    }
     view->fd = fd;
     view->image_size = size;
     view->image_offset = 0;
     view->sector_count = (uint32_t)sectors;
-    view->index01_file_sector = state->index01_file_sector;
-    view->mode = state->mode;
+    view->index01_file_sector = track->index01_file_sector;
+    view->track_start_lba = (uint32_t)track->start_lba;
+    view->track_user_sectors = track->user_sectors;
+    view->mode = track->mode;
     view->present = true;
     reason = admit_sectors(view);
     if (reason != PCFX_DISC_OK) {
@@ -481,6 +735,8 @@ bool pcfx_disc_open_cue(const char *cue_path,
     char *text;
     size_t length = 0;
     enum pcfx_disc_refusal result;
+    int selected = -1;
+    unsigned file_index;
 
     if (reason == NULL) {
         reason = &local_reason;
@@ -495,6 +751,8 @@ bool pcfx_disc_open_cue(const char *cue_path,
     view->image_offset = 0;
     view->sector_count = 0;
     view->index01_file_sector = 0;
+    view->track_start_lba = 0;
+    view->track_user_sectors = 0;
     view->mode = 0;
     view->present = false;
     if (cue_path == NULL) {
@@ -512,14 +770,32 @@ bool pcfx_disc_open_cue(const char *cue_path,
         result = parse_cue(text, length, &state);
     }
     free(text);
-    if (result == PCFX_DISC_OK && (!state.have_file || !state.have_track)) {
-        result = PCFX_DISC_REFUSED_MALFORMED;
-    }
-    if (result == PCFX_DISC_OK && !state.have_index) {
-        result = PCFX_DISC_REFUSED_NO_INDEX;
+    if (result == PCFX_DISC_OK) {
+        result = validate_cue(&state);
     }
     if (result == PCFX_DISC_OK) {
-        result = open_bin(cue_path, &state, view);
+        selected = select_data_track(&state);
+        if (selected < 0) {
+            result = PCFX_DISC_REFUSED_MODE_AUDIO;
+        }
+    }
+    if (result == PCFX_DISC_OK) {
+        for (file_index = 0; file_index < state.file_count; ++file_index) {
+            result = stat_file(cue_path, &state.files[file_index]);
+            if (result != PCFX_DISC_OK) {
+                break;
+            }
+        }
+    }
+    if (result == PCFX_DISC_OK) {
+        result = map_tracks(&state);
+    }
+    if (result == PCFX_DISC_OK &&
+        state.tracks[selected].user_sectors == 0U) {
+        result = PCFX_DISC_REFUSED_MALFORMED;
+    }
+    if (result == PCFX_DISC_OK) {
+        result = open_selected(cue_path, &state, (unsigned)selected, view);
     }
     if (result != PCFX_DISC_OK) {
         if (view->fd >= 0) {
@@ -554,7 +830,21 @@ bool pcfx_disc_read_logical_sector(const struct pcfx_disc_view *view,
     /* The image may sit at a non-zero offset (the OVABOOT1 container puts it
      * after the header and the loader ROM), so the end bound includes it. */
     image_end = view->image_offset + view->image_size;
-    file_sector = (uint64_t)view->index01_file_sector + (uint64_t)lba;
+    if (view->track_user_sectors == 0U) {
+        /* A view built without the absolute coordinate keeps the legacy
+         * index01 + lba mapping; every admitted cue sets a positive count. */
+        file_sector = (uint64_t)view->index01_file_sector + (uint64_t)lba;
+    } else {
+        uint32_t within;
+        if (lba < view->track_start_lba) {
+            return false;
+        }
+        within = lba - view->track_start_lba;
+        if (within >= view->track_user_sectors) {
+            return false;
+        }
+        file_sector = (uint64_t)view->index01_file_sector + (uint64_t)within;
+    }
     if (file_sector >
         (view->image_size - PCFX_DISC_SECTOR_SIZE) / PCFX_DISC_SECTOR_SIZE) {
         return false;
