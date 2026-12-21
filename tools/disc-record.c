@@ -86,7 +86,7 @@ int main(int argc, char **argv)
     bool count_in_range = false;
     uint32_t start_field = 0U;
     uint32_t count_field = 0U;
-    const char *bucket = "none";
+    const char *bucket;
     int status;
 
     if (argc != 2 || argv[1] == NULL || argv[1][0] == '\0') {

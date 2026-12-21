@@ -43,13 +43,17 @@ static const uint8_t boot_magic[16] = {
 /* One image the generator writes. mode 0 is an audio filler: its bytes are
  * never read, so it only has to be a positive 2352 multiple. mode 1 and 2
  * write raw sectors; magic_sector and header_sector are file-sector indexes
- * (NO_SECTOR for none) and must be inside the image. */
+ * (NO_SECTOR for none) and must be inside the image. When header_sector is
+ * present, header_start and header_count are written to the header's +32 and
+ * +36 fields; the standard positive header is start 2 and count 1. */
 struct file_spec {
     const char *name;
     uint32_t sectors;
     uint8_t mode;
     uint32_t magic_sector;
     uint32_t header_sector;
+    uint32_t header_start;
+    uint32_t header_count;
 };
 
 /* One matrix case: its directory name, the cue text and the files it names. */
@@ -98,7 +102,9 @@ static bool build_data_sector(uint8_t raw[SECTOR_BYTES],
                               uint32_t file_sector,
                               uint8_t mode,
                               uint32_t magic_sector,
-                              uint32_t header_sector)
+                              uint32_t header_sector,
+                              uint32_t header_start,
+                              uint32_t header_count)
 {
     uint8_t user[USER_BYTES];
     uint64_t aba = (uint64_t)file_sector + 150U;
@@ -137,8 +143,8 @@ static bool build_data_sector(uint8_t raw[SECTOR_BYTES],
         memcpy(user, boot_magic, sizeof(boot_magic));
     }
     if (header_sector != NO_SECTOR && file_sector == header_sector) {
-        put_le32(user + 32U, 2U);
-        put_le32(user + 36U, 1U);
+        put_le32(user + 32U, header_start);
+        put_le32(user + 36U, header_count);
     }
     user_offset = mode == 2U ? MODE2_USER_OFFSET : MODE1_USER_OFFSET;
     memcpy(raw + user_offset, user, USER_BYTES);
@@ -242,7 +248,8 @@ static bool write_image(const char *directory, const struct file_spec *spec)
         for (sector = 0U; sector < spec->sectors && ok; ++sector) {
             ok = build_data_sector(image + (size_t)sector * SECTOR_BYTES,
                                    sector, spec->mode, spec->magic_sector,
-                                   spec->header_sector);
+                                   spec->header_sector, spec->header_start,
+                                   spec->header_count);
         }
     }
     if (ok) {
@@ -253,66 +260,82 @@ static bool write_image(const char *directory, const struct file_spec *spec)
 }
 
 static const struct file_spec audio_first_files[] = {
-    { "audio.bin", 200U, 0U, NO_SECTOR, NO_SECTOR },
-    { "data.bin", 4U, 1U, 0U, 1U }
+    { "audio.bin", 200U, 0U, NO_SECTOR, NO_SECTOR, 0U, 0U },
+    { "data.bin", 4U, 1U, 0U, 1U, 2U, 1U }
 };
 
 static const struct file_spec explicit_pregap_files[] = {
-    { "data.bin", 4U, 1U, 0U, 1U }
+    { "data.bin", 4U, 1U, 0U, 1U, 2U, 1U }
 };
 
 static const struct file_spec postgap_files[] = {
-    { "audio.bin", 50U, 0U, NO_SECTOR, NO_SECTOR },
-    { "data.bin", 4U, 1U, 0U, 1U }
+    { "audio.bin", 50U, 0U, NO_SECTOR, NO_SECTOR, 0U, 0U },
+    { "data.bin", 4U, 1U, 0U, 1U, 2U, 1U }
 };
 
 static const struct file_spec shared_file_files[] = {
-    { "disc.bin", 54U, 1U, 50U, 51U }
+    { "disc.bin", 54U, 1U, 50U, 51U, 2U, 1U }
 };
 
 static const struct file_spec spaced_quoted_files[] = {
-    { "data disc.bin", 4U, 1U, 0U, 1U }
+    { "data disc.bin", 4U, 1U, 0U, 1U, 2U, 1U }
 };
 
 static const struct file_spec catalog_files[] = {
-    { "data.bin", 4U, 1U, 0U, 1U }
+    { "data.bin", 4U, 1U, 0U, 1U, 2U, 1U }
 };
 
 static const struct file_spec higher_indexes_files[] = {
-    { "data.bin", 4U, 1U, 0U, 1U }
+    { "data.bin", 4U, 1U, 0U, 1U, 2U, 1U }
 };
 
 static const struct file_spec second_data_files[] = {
-    { "first.bin", 4U, 1U, 0U, 1U },
-    { "second.bin", 4U, 2U, NO_SECTOR, NO_SECTOR }
+    { "first.bin", 4U, 1U, 0U, 1U, 2U, 1U },
+    { "second.bin", 4U, 2U, NO_SECTOR, NO_SECTOR, 0U, 0U }
 };
 
 static const struct file_spec mode1_files[] = {
-    { "data.bin", 4U, 1U, 0U, 1U }
+    { "data.bin", 4U, 1U, 0U, 1U, 2U, 1U }
 };
 
 static const struct file_spec mode2_files[] = {
-    { "data.bin", 4U, 2U, 0U, 1U }
+    { "data.bin", 4U, 2U, 0U, 1U, 2U, 1U }
 };
 
 /* Negative controls. Each pins its INDEX 01 and magic file sector so the
  * witness's pinned LBA maps to a valid in-bounds sector without the magic. */
 static const struct file_spec shift_files[] = {
-    { "audio.bin", 50U, 0U, NO_SECTOR, NO_SECTOR },
-    { "data.bin", 4U, 1U, 1U, NO_SECTOR }
+    { "audio.bin", 50U, 0U, NO_SECTOR, NO_SECTOR, 0U, 0U },
+    { "data.bin", 4U, 1U, 1U, NO_SECTOR, 0U, 0U }
 };
 
 static const struct file_spec audio_omitted_files[] = {
-    { "data.bin", 128U, 1U, 50U, NO_SECTOR }
+    { "data.bin", 128U, 1U, 50U, NO_SECTOR, 0U, 0U }
 };
 
 static const struct file_spec audio_doubled_files[] = {
-    { "audio.bin", 100U, 0U, NO_SECTOR, NO_SECTOR },
-    { "data.bin", 160U, 1U, 50U, NO_SECTOR }
+    { "audio.bin", 100U, 0U, NO_SECTOR, NO_SECTOR, 0U, 0U },
+    { "data.bin", 160U, 1U, 50U, NO_SECTOR, 0U, 0U }
 };
 
 static const struct file_spec magic_at_zero_files[] = {
-    { "data.bin", 4U, 1U, 0U, NO_SECTOR }
+    { "data.bin", 4U, 1U, 0U, NO_SECTOR, 0U, 0U }
+};
+
+/* Record fixtures. record-one-sector has a single user sector and no header
+ * sector, so an admitted track can match the magic and still fail the read.
+ * record-count-out-of-range has a header whose count exceeds the track's
+ * remaining user sectors. record-audio-only has no data track. */
+static const struct file_spec record_one_sector_files[] = {
+    { "data.bin", 1U, 1U, 0U, NO_SECTOR, 0U, 0U }
+};
+
+static const struct file_spec record_count_out_of_range_files[] = {
+    { "data.bin", 4U, 1U, 0U, 1U, 2U, 4U }
+};
+
+static const struct file_spec record_audio_only_files[] = {
+    { "audio.bin", 50U, 0U, NO_SECTOR, NO_SECTOR, 0U, 0U }
 };
 
 #define CASE(name_, cue_, files_) \
@@ -411,7 +434,22 @@ static const struct case_spec cases[] = {
          "FILE data.bin BINARY\n"
          "TRACK 01 MODE1/2352\n"
          "INDEX 01 00:00:01\n",
-         magic_at_zero_files)
+         magic_at_zero_files),
+    CASE("record-one-sector",
+         "FILE data.bin BINARY\n"
+         "TRACK 01 MODE1/2352\n"
+         "INDEX 01 00:00:00\n",
+         record_one_sector_files),
+    CASE("record-count-out-of-range",
+         "FILE data.bin BINARY\n"
+         "TRACK 01 MODE1/2352\n"
+         "INDEX 01 00:00:00\n",
+         record_count_out_of_range_files),
+    CASE("record-audio-only",
+         "FILE audio.bin BINARY\n"
+         "TRACK 01 AUDIO\n"
+         "INDEX 01 00:00:00\n",
+         record_audio_only_files)
 };
 
 int main(int argc, char **argv)

@@ -422,6 +422,8 @@ decoder neighbours, mirrors and reads still stop
 disabled backup memory still reads
 disabled observation records nothing from VDC, VCE or KING
 disabling the seam and observation still retains every write
+disc-record-failed-read
+disc-record-synthetic
 divide into r30 keeps the quotient
 drive console, mode and expected phase read back
 drive high halves and idle mode values are ignored
@@ -611,6 +613,7 @@ sanitized-core-media
 sanitized-data-disc
 sanitized-disc
 sanitized-disc-matrix
+sanitized-disc-record
 sanitized-firmware-runner cases=55
 sanitized-libretro
 sanitized-reset

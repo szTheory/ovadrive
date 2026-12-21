@@ -750,6 +750,18 @@ run_captured "$scratch/disc-matrix.tap" "$scratch/disc-matrix-witness" \
 stage_end
 fi
 
+# The private-run record tool's synthetic control: admit and read the authored
+# matrix cues, assert the counts-only six-field record and the failed-read rule.
+# The matrix root is the disc-matrix stage's output, never the generator binary.
+if [ "$posix_runner" = yes ]; then
+stage_begin disc-record
+link_o0 "$cc_command" tools/disc-record.c -o "$scratch/disc-record"
+run_captured "$scratch/disc-record.tap" \
+    sh tests/disc_record_witness.sh "$scratch/disc-record" \
+    "$scratch/disc-matrix"
+stage_end
+fi
+
 if [ "$posix_runner" = yes ]; then
 stage_begin firmware
 # Independently computed SHA-256 of the 1 MiB image in tests/firmware_runner.sh.
@@ -1050,7 +1062,7 @@ analyzed='src/pcfx_machine.c src/pcfx_adpcm.c src/pcfx_video.c src/pcfx_diagnost
     tests/video_probe_witness.c tests/video_frame_witness.c
     tests/scsi_witness.c tests/boot_witness.c tests/core_media_witness.c
     tests/disc_matrix_witness.c'
-analyzed="$analyzed tools/firmware-runner.c tools/machine-speed.c tools/video-probe.c tools/video-capture.c tools/stock-observer.c tools/make-ovaboot1.c tools/make-disc-matrix.c"
+analyzed="$analyzed tools/firmware-runner.c tools/machine-speed.c tools/video-probe.c tools/video-capture.c tools/stock-observer.c tools/make-ovaboot1.c tools/make-disc-matrix.c tools/disc-record.c"
 for source in $analyzed; do
     case $source in
         src/ovadrive_libretro.c | tests/libretro_witness.c | tests/core_media_witness.c)
@@ -1160,6 +1172,17 @@ if ! ASAN_OPTIONS=detect_leaks=0:halt_on_error=1 \
     exit 1
 fi
 pass sanitized-disc-matrix
+link_san "$clang_command" tools/disc-record.c \
+    -o "$scratch/disc-record-sanitized"
+if ! ASAN_OPTIONS=detect_leaks=0:halt_on_error=1 \
+    UBSAN_OPTIONS=halt_on_error=1 \
+    sh tests/disc_record_witness.sh "$scratch/disc-record-sanitized" \
+    "$scratch/disc-matrix" \
+    >"$scratch/disc-record-sanitized.tap" 2>&1; then
+    cat "$scratch/disc-record-sanitized.tap" >&2
+    exit 1
+fi
+pass sanitized-disc-record
 link_san "$clang_command" -Itests -Ithird_party/libretro "$version_define" \
     "$obj/san/ovadrive_libretro.o" tests/libretro_witness.c \
     -o "$scratch/libretro-witness-sanitized"
