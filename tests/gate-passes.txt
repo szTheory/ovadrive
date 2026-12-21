@@ -587,6 +587,11 @@ release-notes-missing-authored
 release-notes-missing-file
 release-notes-stale-version
 release-notes-stock-claim
+replay-deadline-chain
+replay-deadline-kill
+replay-schema
+replay-stdout-overflow
+replay-tracer-authored
 request sense clears the pending sense
 reserved halfword 0x6c00 is unsupported
 reserved register 31 reads zero

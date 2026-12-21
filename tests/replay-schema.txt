@@ -1,0 +1,12 @@
+schema=ovadrive-replay/1
+keys=schema,admission,boot,frame,stop,blocker,counts
+counts_keys=frames,sectors
+admission=refused|cue-admitted|data-read
+boot=not-attempted|attempted|entered|returned
+frame=none|backdrop|bios-menu|game-screen
+stop=none|deadline|guest-fault|drive-refused|kestrel-unimplemented|vdc-unimplemented|rainbow-unimplemented|screen-not-reached
+blocker=none|admission-refused|data-read-failed|boot-not-entered|frame-not-composed|bios-menu-not-reached|deadline|guest-fault|drive-refused|kestrel-unimplemented|vdc-unimplemented|rainbow-unimplemented|screen-predicate-absent
+bucket=0|1-99|100-999|1000-9999|10000+
+rank-admission=refused<cue-admitted<data-read
+rank-boot=not-attempted<attempted<entered<returned
+rank-frame=none<backdrop<bios-menu<game-screen

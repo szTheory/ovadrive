@@ -182,6 +182,12 @@ for source in $(git ls-files '*.c'); do
     "$cc_command" -std=c11 -fsyntax-only -Wall -Wextra -Wpedantic -Werror \
         -Isrc -Itests -Ithird_party/libretro "$version_define" "$source"
 done
+# The replay harness and its witness are Python 3 stdlib; compile them without
+# writing __pycache__ into the tracked tree.
+if command -v python3 >/dev/null 2>&1; then
+    PYTHONPYCACHEPREFIX="$scratch/pycache" python3 -m py_compile \
+        tools/staged_replay.py tests/staged_replay_witness.py
+fi
 stage_end
 
 stage_begin hygiene
@@ -762,6 +768,30 @@ run_captured "$scratch/disc-record.tap" \
 stage_end
 fi
 
+# The staged replay harness and bounded evidence driver: run the authored
+# OVABOOT1 container end to end (the tracer), then the deadline/overflow bounds
+# and the pinned schema. The container is the boot stage's authored output; the
+# stage requires python3 and fails with a typed message rather than passing
+# silently when it is absent.
+if [ "$posix_runner" = yes ]; then
+stage_begin replay
+if ! command -v python3 >/dev/null 2>&1; then
+    printf '%s\n' 'replay=skipped no-python' >&2
+    printf '%s\n' 'The replay stage requires python3 (standard library only).' >&2
+    exit 1
+fi
+link_o2_plain "$cc_command" tools/replay-driver.c -o "$scratch/replay-driver"
+run_captured "$scratch/replay-tracer.tap" \
+    python3 tests/staged_replay_witness.py --driver "$scratch/replay-driver" \
+    --ovb "$scratch/boot/ovaboot1.ovb"
+run_captured "$scratch/replay-bounds.tap" \
+    python3 tests/staged_replay_witness.py --bounds \
+    --driver "$scratch/replay-driver"
+run_captured "$scratch/replay-schema.tap" \
+    python3 tests/staged_replay_witness.py --schema
+stage_end
+fi
+
 if [ "$posix_runner" = yes ]; then
 stage_begin firmware
 # Independently computed SHA-256 of the 1 MiB image in tests/firmware_runner.sh.
@@ -1062,7 +1092,7 @@ analyzed='src/pcfx_machine.c src/pcfx_adpcm.c src/pcfx_video.c src/pcfx_diagnost
     tests/video_probe_witness.c tests/video_frame_witness.c
     tests/scsi_witness.c tests/boot_witness.c tests/core_media_witness.c
     tests/disc_matrix_witness.c'
-analyzed="$analyzed tools/firmware-runner.c tools/machine-speed.c tools/video-probe.c tools/video-capture.c tools/stock-observer.c tools/make-ovaboot1.c tools/make-disc-matrix.c tools/disc-record.c"
+analyzed="$analyzed tools/firmware-runner.c tools/machine-speed.c tools/video-probe.c tools/video-capture.c tools/stock-observer.c tools/make-ovaboot1.c tools/make-disc-matrix.c tools/disc-record.c tools/replay-driver.c"
 for source in $analyzed; do
     case $source in
         src/ovadrive_libretro.c | tests/libretro_witness.c | tests/core_media_witness.c)

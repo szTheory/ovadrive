@@ -127,7 +127,10 @@ def main(argv):
 
     harness = load_harness()
     status = 0
-    if args.tracer:
+    # The default witness (no bounds/schema flag) is the tracer.
+    default_tracer = (args.ovb and args.driver and not args.bounds
+                      and not args.schema)
+    if args.tracer or default_tracer:
         if not args.driver or not args.ovb:
             return fail("replay-tracer-authored: --driver and --ovb required")
         status |= run_tracer(args, harness)
@@ -250,8 +253,47 @@ def run_bounds(args, harness):
         shutil.rmtree(scratch, ignore_errors=True)
 
 
-def run_schema(args, harness):  # pragma: no cover - replaced below
-    return fail("replay-schema: not implemented")
+def run_schema(args, harness):
+    """The checked-in schema file matches the harness constants exactly."""
+    path = os.path.join(repo_root(), "tests", "replay-schema.txt")
+    try:
+        with open(path, encoding="utf-8") as handle:
+            raw = handle.read()
+    except OSError:
+        return fail("replay-schema: missing file")
+    lines = raw.splitlines()
+    if any(line.strip() == "" for line in lines):
+        return fail("replay-schema: blank line")
+    spec = {}
+    for line in lines:
+        if "=" not in line:
+            return fail("replay-schema: malformed line")
+        key, value = line.split("=", 1)
+        if key in spec:
+            return fail("replay-schema: duplicate %s" % key)
+        spec[key] = value
+    expected = {
+        "schema": harness.SCHEMA,
+        "keys": ",".join(harness.KEYS),
+        "counts_keys": ",".join(harness.COUNTS_KEYS),
+        "admission": "|".join(harness.ADMISSION),
+        "boot": "|".join(harness.BOOT),
+        "frame": "|".join(harness.FRAME),
+        "stop": "|".join(harness.STOP),
+        "blocker": "|".join(harness.BLOCKER),
+        "bucket": "|".join(harness.BUCKETS),
+        "rank-admission": "<".join(harness.ADMISSION),
+        "rank-boot": "<".join(harness.BOOT),
+        "rank-frame": "<".join(harness.FRAME),
+    }
+    for key, value in expected.items():
+        if spec.get(key) != value:
+            return fail("replay-schema: %s differs" % key)
+    extra = set(spec) - set(expected)
+    if extra:
+        return fail("replay-schema: extra keys %r" % sorted(extra))
+    print("pass replay-schema")
+    return 0
 
 
 if __name__ == "__main__":
