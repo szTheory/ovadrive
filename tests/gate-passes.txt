@@ -287,6 +287,7 @@ a sprite table transfer lasts 1024 video clocks
 a start-only 0x0B write drains and raises the interrupt
 a stopped instruction advances no time
 a symlink .bin is refused
+a sync failure reports 0x03/0x16 and a past-leadout read reports 0x05/0x25
 a timer interrupt enters its handler and RETI returns
 a truncated CDB does not dispatch
 a two-data-track cue selects the first and refuses the second
@@ -345,6 +346,7 @@ an endless mode-5 bitmap repeats across the whole frame
 an endless sub-base mismatch declines
 an event enable stops before the status could change
 an explicit PREGAP with INDEX 01 00:00:00 admits at LBA 0
+an indented REM and CATALOG before FILE are ignored
 an over-long FILE token is refused
 an over-long line is refused
 an unacknowledged request is taken again after RETI

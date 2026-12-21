@@ -176,7 +176,7 @@ for source in $(git ls-files '*.c'); do
         case $source in
             tools/*.c | tests/installed_preview.c | tests/disc_witness.c | \
                 tests/core_media_witness.c | tests/boot_witness.c | \
-                tests/scsi_witness.c) continue ;;
+                tests/scsi_witness.c | tests/disc_matrix_witness.c) continue ;;
         esac
     fi
     "$cc_command" -std=c11 -fsyntax-only -Wall -Wextra -Wpedantic -Werror \

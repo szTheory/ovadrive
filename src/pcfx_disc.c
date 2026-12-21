@@ -202,7 +202,8 @@ static size_t first_word_length(const char *line)
 }
 
 /* The metadata allowlist, matched on the first word by prefix and
- * case-insensitively. The rest of a metadata line is ignored without being
+ * case-insensitively. Leading whitespace is skipped, as the other directives
+ * tolerate it. The rest of a metadata line is ignored without being
  * tokenized. */
 static bool is_metadata_line(const char *line)
 {
@@ -210,9 +211,14 @@ static bool is_metadata_line(const char *line)
         "CATALOG", "REM", "TITLE", "PERFORMER",
         "SONGWRITER", "ISRC", "CDTEXTFILE", "FLAGS"
     };
-    size_t length = first_word_length(line);
+    const char *at = line;
+    size_t length;
     size_t index;
 
+    while (*at == ' ' || *at == '\t') {
+        ++at;
+    }
+    length = first_word_length(at);
     if (length == 0U) {
         return false;
     }
@@ -220,7 +226,7 @@ static bool is_metadata_line(const char *line)
          ++index) {
         size_t directive_length = strlen(directives[index]);
         if (length >= directive_length &&
-            prefix_equals_ci(line, directives[index], directive_length)) {
+            prefix_equals_ci(at, directives[index], directive_length)) {
             return true;
         }
     }
@@ -603,13 +609,28 @@ static int select_data_track(const struct cue_state *state)
     return -1;
 }
 
+/* The last path separator in the cue path. Under Windows both '/' and '\' are
+ * separators; on POSIX a '\' is an ordinary filename character. */
+static const char *last_path_separator(const char *path)
+{
+    const char *slash = strrchr(path, '/');
+
+#ifdef _WIN32
+    const char *backslash = strrchr(path, '\\');
+    if (backslash != NULL && (slash == NULL || backslash > slash)) {
+        slash = backslash;
+    }
+#endif
+    return slash;
+}
+
 /* Resolve a FILE token as one component under the cue's own directory. */
 static enum pcfx_disc_refusal resolve_file_path(const char *cue_path,
                                                 const char *token,
                                                 char *path,
                                                 size_t size)
 {
-    const char *slash = strrchr(cue_path, '/');
+    const char *slash = last_path_separator(cue_path);
     int printed;
 
     if (slash == NULL) {
@@ -741,6 +762,11 @@ static enum pcfx_disc_refusal map_tracks(struct cue_state *state)
                 return PCFX_DISC_REFUSED_MALFORMED;
             }
             track->start_lba = start;
+        }
+        /* The absolute LBA space is 32-bit: a track whose end passes
+         * UINT32_MAX has no representable leadout, so the cue is refused. */
+        if (track->start_lba + (uint64_t)track->user_sectors > UINT32_MAX) {
+            return PCFX_DISC_REFUSED_MALFORMED;
         }
     }
     return PCFX_DISC_OK;

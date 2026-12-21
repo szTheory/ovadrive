@@ -90,7 +90,7 @@ INDEX 01 00:00:00
 - `FILE <token> BINARY`. The token may be quoted (`FILE "data disc.bin"
   BINARY`, the standard form) and a quoted token may contain spaces, or it may
   be unquoted. Both forms get the same containment rules. There may be up to
-  eight `FILE` entries, and a track belongs to the most recent one.
+  thirty-two `FILE` entries, and a track belongs to the most recent one.
 - `TRACK <nn> AUDIO|MODE1/2352|MODE2/2352`. Tracks are numbered `01`..`NN`
   without a gap. `AUDIO` is an admitted track mode; it is refused only when the
   whole cue has no data track. There may be up to thirty-two tracks.
@@ -201,6 +201,9 @@ enum value.
 - Arithmetic is checked: the file sector stays inside the image and
   `offset <= image_size - 2352`; the boundary `pread`s exactly 2352 bytes per
   sector from the one open descriptor. The whole image is never loaded.
+- The absolute LBA space is 32-bit. A track whose start plus user-sector count
+  exceeds `UINT32_MAX` has no representable leadout and is refused as
+  `disc-malformed` at admission.
 
 ## Authored mixed-mode matrix
 
@@ -213,7 +216,7 @@ The generator writes one directory per case, each holding a `.cue` and the raw
 and EDC. `tests/disc_matrix_witness.c` admits every case and reads it through
 the checked boundary read.
 
-The ten positive shapes each place the 16-byte magic at the selected data
+The eleven positive shapes each place the 16-byte magic at the selected data
 track's `INDEX 01` file sector and the `start=2`/`count=1` header at the next
 file sector's user `+32`/`+36`:
 
@@ -225,6 +228,8 @@ file sector's user `+32`/`+36`:
 - `CATALOG` before the first `FILE`;
 - `INDEX 02` and `INDEX 03` after `INDEX 01`;
 - a second non-boot data track in a separate file (the first is selected);
+- ten separate `FILE` entries (nine audio tracks, then the data track), past
+  the old eight-file cap (`many-files`);
 - Mode 1; and
 - Mode 2 Form 1 (user data at raw offset 24).
 

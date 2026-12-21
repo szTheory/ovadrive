@@ -1402,6 +1402,48 @@ static void test_nonzero_start_toc(void)
     fixture_free(&fixture);
 }
 
+/* A corrupted sector's sync pattern is a medium error (0x03/0x16), distinct
+ * from the past-leadout refusal (0x05/0x25). The two commands must not collapse
+ * into the same status. */
+static void test_read_sync_failure(void)
+{
+    struct fixture fixture = {.fd = -1};
+    uint8_t cdb[10];
+    const uint8_t bad = 0x00U; /* byte 1 of a valid sync is 0xff */
+    off_t offset = (off_t)IMAGE_SECTOR_BYTES + 1; /* sector 1, sync byte 1 */
+    bool passed;
+
+    if (!fixture_init(&fixture, 3U)) {
+        fixture_free(&fixture);
+        report_test("a sync failure reports 0x03/0x16 and a past-leadout read "
+                    "reports 0x05/0x25", false, "fixture");
+        return;
+    }
+    if (pwrite(fixture.fd, &bad, 1U, offset) != 1) {
+        fixture_free(&fixture);
+        report_test("a sync failure reports 0x03/0x16 and a past-leadout read "
+                    "reports 0x05/0x25", false, "corrupt");
+        return;
+    }
+    cdb_read10(cdb, 1U, 1U);
+    passed = run_command(&fixture, cdb, sizeof(cdb), 0U, true) &&
+             stored_byte(&fixture, STORE_STATUS) == 0x02U &&
+             stored_byte(&fixture, STORE_SENSE + 2U) == 0x03U &&
+             stored_byte(&fixture, STORE_SENSE + 12U) == 0x16U;
+    if (passed) {
+        cdb_read10(cdb, 3U, 1U);
+        passed = fixture_reload(&fixture) &&
+                 run_command(&fixture, cdb, sizeof(cdb), 0U, true) &&
+                 stored_byte(&fixture, STORE_STATUS) == 0x02U &&
+                 stored_byte(&fixture, STORE_SENSE + 2U) == 0x05U &&
+                 stored_byte(&fixture, STORE_SENSE + 12U) == 0x25U;
+    }
+    report_test("a sync failure reports 0x03/0x16 and a past-leadout read "
+                "reports 0x05/0x25", passed,
+                "the sync and past-leadout sense were not distinct");
+    fixture_free(&fixture);
+}
+
 static void test_inquiry(void)
 {
     struct fixture fixture = {.fd = -1};
@@ -1731,6 +1773,7 @@ int main(int argc, char **argv)
     test_pregap_leadout();
     test_nonzero_start_read();
     test_nonzero_start_toc();
+    test_read_sync_failure();
     test_inquiry();
     test_read_toc_full();
     test_mode_sense_full();

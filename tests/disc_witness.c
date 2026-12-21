@@ -209,6 +209,8 @@ static bool expect_refusal(const char *cue_path,
     bool opened;
 
     media.view.fd = -1;
+    media.loader = NULL;
+    media.loader_size = 0U;
     opened = ovadrive_media_open(cue_path, &media, &reason);
     if (opened) {
         ovadrive_media_close(&media);
@@ -274,6 +276,8 @@ static void test_mode1_end_to_end(const char *root)
     bool passed;
 
     media.view.fd = -1;
+    media.loader = NULL;
+    media.loader_size = 0U;
     passed = begin_case(root, "mode1", dir);
     case_paths(dir, cue, bin);
     passed = passed && write_image(bin, 3U, 0U, 1U, IMAGE_NORMAL) &&
@@ -305,6 +309,8 @@ static void test_quoted_file(const char *root)
     bool passed;
 
     media.view.fd = -1;
+    media.loader = NULL;
+    media.loader_size = 0U;
     passed = begin_case(root, "quoted", dir);
     case_paths(dir, cue, bin);
     passed = passed && write_image(bin, 1U, 0U, 1U, IMAGE_NORMAL) &&
@@ -331,6 +337,8 @@ static void test_mode2_form1(const char *root)
     bool passed;
 
     media.view.fd = -1;
+    media.loader = NULL;
+    media.loader_size = 0U;
     passed = begin_case(root, "mode2", dir);
     case_paths(dir, cue, bin);
     passed = passed && write_image(bin, 3U, 0U, 2U, IMAGE_NORMAL) &&
@@ -361,6 +369,8 @@ static void test_pregap_index(const char *root)
     bool passed;
 
     media.view.fd = -1;
+    media.loader = NULL;
+    media.loader_size = 0U;
     passed = begin_case(root, "pregap", dir);
     case_paths(dir, cue, bin);
     passed = passed && write_image(bin, 153U, 150U, 1U, IMAGE_NORMAL) &&
@@ -397,6 +407,8 @@ static void test_mixed_mode(const char *root)
     bool passed;
 
     media.view.fd = -1;
+    media.loader = NULL;
+    media.loader_size = 0U;
     memset(below, 0xa5, sizeof(below));
     memset(past, 0xa5, sizeof(past));
     memset(sentinel, 0xa5, sizeof(sentinel));
@@ -447,6 +459,8 @@ static void test_quoted_spaced_file(const char *root)
     bool passed;
 
     media.view.fd = -1;
+    media.loader = NULL;
+    media.loader_size = 0U;
     passed = begin_case(root, "quoted-spaced", dir);
     (void)snprintf(cue, sizeof(cue), "%s/disc.cue", dir);
     (void)snprintf(bin, sizeof(bin), "%s/data disc.bin", dir);
@@ -475,6 +489,8 @@ static void test_metadata(const char *root)
     bool passed;
 
     media.view.fd = -1;
+    media.loader = NULL;
+    media.loader_size = 0U;
     passed = begin_case(root, "metadata", dir);
     case_paths(dir, cue, bin);
     passed = passed && write_image(bin, 1U, 0U, 1U, IMAGE_NORMAL) &&
@@ -500,6 +516,37 @@ static void test_metadata(const char *root)
                 passed, passed ? NULL : "a metadata line blocked admission");
 }
 
+static void test_indented_metadata(const char *root)
+{
+    char dir[4096];
+    char cue[4096];
+    char bin[4096];
+    uint8_t out[PCFX_DISC_USER_SIZE];
+    struct ovadrive_media media;
+    enum pcfx_disc_refusal reason = PCFX_DISC_OK;
+    bool passed;
+
+    media.view.fd = -1;
+    media.loader = NULL;
+    media.loader_size = 0U;
+    passed = begin_case(root, "indented-metadata", dir);
+    case_paths(dir, cue, bin);
+    passed = passed && write_image(bin, 1U, 0U, 1U, IMAGE_NORMAL) &&
+             write_text(cue,
+                        "  REM an indented comment\n"
+                        "\tCATALOG 1234567890123\n"
+                        "FILE \"disc.bin\" BINARY\n"
+                        "TRACK 01 MODE1/2352\n"
+                        "INDEX 01 00:00:00\n") &&
+             ovadrive_media_open(cue, &media, &reason) &&
+             media.view.present &&
+             pcfx_disc_read_logical_sector(&media.view, 0U, out) &&
+             memcmp(out, boot_magic, sizeof(boot_magic) - 1U) == 0;
+    ovadrive_media_close(&media);
+    report_test("an indented REM and CATALOG before FILE are ignored", passed,
+                passed ? NULL : "leading whitespace broke a metadata line");
+}
+
 static void test_explicit_pregap(const char *root)
 {
     char dir[4096];
@@ -511,6 +558,8 @@ static void test_explicit_pregap(const char *root)
     bool passed;
 
     media.view.fd = -1;
+    media.loader = NULL;
+    media.loader_size = 0U;
     passed = begin_case(root, "explicit-pregap", dir);
     case_paths(dir, cue, bin);
     passed = passed && write_image(bin, 3U, 0U, 1U, IMAGE_NORMAL) &&
@@ -542,6 +591,8 @@ static void test_postgap(const char *root)
     bool passed;
 
     media.view.fd = -1;
+    media.loader = NULL;
+    media.loader_size = 0U;
     passed = begin_case(root, "postgap", dir);
     (void)snprintf(cue, sizeof(cue), "%s/disc.cue", dir);
     (void)snprintf(audio, sizeof(audio), "%s/audio.bin", dir);
@@ -581,6 +632,8 @@ static void test_shared_file(const char *root)
     bool passed;
 
     media.view.fd = -1;
+    media.loader = NULL;
+    media.loader_size = 0U;
     memset(below, 0xa5, sizeof(below));
     memset(past, 0xa5, sizeof(past));
     memset(sentinel, 0xa5, sizeof(sentinel));
@@ -625,6 +678,8 @@ static void test_data_then_audio(const char *root)
     bool passed;
 
     media.view.fd = -1;
+    media.loader = NULL;
+    media.loader_size = 0U;
     memset(past, 0xa5, sizeof(past));
     memset(sentinel, 0xa5, sizeof(sentinel));
     passed = begin_case(root, "data-then-audio", dir);
@@ -661,6 +716,8 @@ static void test_higher_indexes(const char *root)
     bool passed;
 
     media.view.fd = -1;
+    media.loader = NULL;
+    media.loader_size = 0U;
     passed = begin_case(root, "higher-indexes", dir);
     case_paths(dir, cue, bin);
     passed = passed && write_image(bin, 3U, 0U, 1U, IMAGE_NORMAL) &&
@@ -693,6 +750,8 @@ static void test_two_data(const char *root)
     bool passed;
 
     media.view.fd = -1;
+    media.loader = NULL;
+    media.loader_size = 0U;
     memset(past, 0xa5, sizeof(past));
     memset(sentinel, 0xa5, sizeof(sentinel));
     passed = begin_case(root, "two-data", dir);
@@ -737,6 +796,8 @@ static void test_read_sync_mismatch(const char *root)
     bool passed;
 
     media.view.fd = -1;
+    media.loader = NULL;
+    media.loader_size = 0U;
     memset(refused, 0xa5, sizeof(refused));
     memcpy(sentinel, refused, sizeof(sentinel));
     passed = begin_case(root, "read-sync", dir);
@@ -839,6 +900,8 @@ static void test_stat_only_audio(const char *root)
     bool passed;
 
     media.view.fd = -1;
+    media.loader = NULL;
+    media.loader_size = 0U;
     passed = begin_case(root, "stat-only-audio", dir);
     (void)snprintf(cue, sizeof(cue), "%s/disc.cue", dir);
     (void)snprintf(audio, sizeof(audio), "%s/audio.bin", dir);
@@ -893,6 +956,8 @@ static void test_mode1_user_bit5(const char *root)
     bool passed;
 
     media.view.fd = -1;
+    media.loader = NULL;
+    media.loader_size = 0U;
     passed = begin_case(root, "bit5", dir);
     case_paths(dir, cue, bin);
     passed = passed && write_image(bin, 1U, 0U, 1U, IMAGE_NORMAL) &&
@@ -1173,6 +1238,8 @@ static void test_bare_bin(const char *root)
     bool passed;
 
     media.view.fd = -1;
+    media.loader = NULL;
+    media.loader_size = 0U;
     passed = begin_case(root, "bare-bin", dir);
     case_paths(dir, cue, bin);
     passed = passed && write_image(bin, 1U, 0U, 1U, IMAGE_NORMAL) &&
@@ -1194,6 +1261,8 @@ static void test_one_sector_image(const char *root)
     bool passed;
 
     media.view.fd = -1;
+    media.loader = NULL;
+    media.loader_size = 0U;
     passed = begin_case(root, "one-sector", dir);
     case_paths(dir, cue, bin);
     passed = passed && write_image(bin, 1U, 0U, 1U, IMAGE_NORMAL) &&
@@ -1220,6 +1289,8 @@ static void test_shift_control(const char *root)
     bool passed;
 
     media.view.fd = -1;
+    media.loader = NULL;
+    media.loader_size = 0U;
     passed = begin_case(root, "shift", dir);
     case_paths(dir, cue, bin);
     passed = passed && write_image(bin, 3U, 0U, 1U, IMAGE_SHIFT) &&
@@ -1243,6 +1314,8 @@ static void test_mutation_control(const char *root)
     bool passed;
 
     media.view.fd = -1;
+    media.loader = NULL;
+    media.loader_size = 0U;
     passed = begin_case(root, "mutate", dir);
     case_paths(dir, cue, bin);
     passed = passed && write_image(bin, 3U, 0U, 1U, IMAGE_MUTATE) &&
@@ -1267,6 +1340,8 @@ static void test_null_view(const char *root)
     bool passed;
 
     media.view.fd = -1;
+    media.loader = NULL;
+    media.loader_size = 0U;
     view.fd = -1;
     passed = begin_case(root, "null", dir);
     case_paths(dir, cue, bin);
@@ -1364,6 +1439,7 @@ int main(int argc, char **argv)
         test_mixed_mode(root);
         test_quoted_spaced_file(root);
         test_metadata(root);
+        test_indented_metadata(root);
         test_explicit_pregap(root);
         test_postgap(root);
         test_shared_file(root);
