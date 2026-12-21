@@ -1203,8 +1203,9 @@ static void test_read10_past_leadout(void)
 }
 
 /* A cue whose INDEX 01 is 00:02:00 has 150 physical sectors before the logical
- * medium. The leadout is the physical count minus that index, so TOC, SEEK and
- * READ HEADER all agree on the three logical sectors. */
+ * medium. The track starts at absolute LBA 0 with three user sectors, so the
+ * absolute leadout is 3 and TOC, SEEK and READ HEADER all agree on the three
+ * logical sectors. */
 static void test_pregap_leadout(void)
 {
     struct fixture fixture = {.fd = -1};
@@ -1326,6 +1327,78 @@ static void test_nonzero_start_read(void)
     }
     report_test("a nonzero-start cue serves LBA 50 and refuses LBA 49", passed,
                 "the boundary and SCSI read disagree or LBA 49 was served");
+    fixture_free(&fixture);
+}
+
+/* The drive's TOC, leadout, READ HEADER and SEEK use the same absolute
+ * coordinate system as the boundary read: track 1 at LBA 50, leadout 53, and a
+ * below-start or at-leadout address refused. */
+static void test_nonzero_start_toc(void)
+{
+    struct fixture fixture = {.fd = -1};
+    uint8_t cdb[10];
+    uint8_t seek[6];
+    bool passed;
+
+    if (!fixture_init(&fixture, 203U)) {
+        fixture_free(&fixture);
+        report_test("a nonzero-start cue reports its absolute TOC and refuses "
+                    "below it", false, "fixture");
+        return;
+    }
+    fixture.view.index01_file_sector = 150U;
+    fixture.view.track_start_lba = 50U;
+    fixture.view.track_user_sectors = 3U;
+    if (!pcfx_machine_load_disc(fixture.machine, &fixture.view)) {
+        fixture_free(&fixture);
+        report_test("a nonzero-start cue reports its absolute TOC and refuses "
+                    "below it", false, "load");
+        return;
+    }
+    cdb_read_toc(cdb, false, 1U, 20U);
+    passed = run_command(&fixture, cdb, sizeof(cdb), 20U, false) &&
+             stored_byte(&fixture, STORE_IMAGE + 1U) == 18U &&
+             stored_byte(&fixture, STORE_IMAGE + 2U) == 1U &&
+             stored_byte(&fixture, STORE_IMAGE + 3U) == 1U &&
+             stored_byte(&fixture, STORE_IMAGE + 6U) == 1U &&
+             stored_byte(&fixture, STORE_IMAGE + 11U) == 50U &&
+             stored_byte(&fixture, STORE_IMAGE + 14U) == 0xaaU &&
+             stored_byte(&fixture, STORE_IMAGE + 19U) == 53U;
+    if (passed) {
+        cdb_read_header(cdb, 50U, false, 8U);
+        passed = fixture_reload(&fixture) &&
+                 run_command(&fixture, cdb, sizeof(cdb), 8U, false) &&
+                 stored_byte(&fixture, STORE_IMAGE + 0U) == 1U &&
+                 stored_byte(&fixture, STORE_IMAGE + 7U) == 50U &&
+                 stored_byte(&fixture, STORE_STATUS) == 0U;
+    }
+    if (passed) {
+        cdb_read_header(cdb, 49U, false, 8U);
+        passed = fixture_reload(&fixture) &&
+                 run_command(&fixture, cdb, sizeof(cdb), 0U, true) &&
+                 stored_byte(&fixture, STORE_STATUS) == 0x02U &&
+                 stored_byte(&fixture, STORE_SENSE + 2U) == 0x05U &&
+                 stored_byte(&fixture, STORE_SENSE + 12U) == 0x22U;
+    }
+    if (passed) {
+        cdb_seek6(seek, 49U);
+        passed = fixture_reload(&fixture) &&
+                 run_command(&fixture, seek, sizeof(seek), 0U, true) &&
+                 stored_byte(&fixture, STORE_STATUS) == 0x02U &&
+                 stored_byte(&fixture, STORE_SENSE + 2U) == 0x05U &&
+                 stored_byte(&fixture, STORE_SENSE + 12U) == 0x25U;
+    }
+    if (passed) {
+        cdb_read10(cdb, 53U, 1U);
+        passed = fixture_reload(&fixture) &&
+                 run_command(&fixture, cdb, sizeof(cdb), 0U, true) &&
+                 stored_byte(&fixture, STORE_STATUS) == 0x02U &&
+                 stored_byte(&fixture, STORE_SENSE + 2U) == 0x05U &&
+                 stored_byte(&fixture, STORE_SENSE + 12U) == 0x25U;
+    }
+    report_test("a nonzero-start cue reports its absolute TOC and refuses "
+                "below it", passed,
+                "the TOC, header, seek or read did not use absolute LBAs");
     fixture_free(&fixture);
 }
 
@@ -1657,6 +1730,7 @@ int main(int argc, char **argv)
     test_read10_past_leadout();
     test_pregap_leadout();
     test_nonzero_start_read();
+    test_nonzero_start_toc();
     test_inquiry();
     test_read_toc_full();
     test_mode_sense_full();

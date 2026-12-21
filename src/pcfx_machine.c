@@ -444,15 +444,19 @@ static bool drive_has_disc(const struct pcfx_machine *machine)
     return machine->disc.present && machine->disc.fd >= 0;
 }
 
-/* The logical leadout: the physical file sectors from INDEX 01 to the end. The
- * admission check keeps index01 below sector_count, so a live disc always has
- * at least one logical sector. */
+/* The absolute leadout: the data track's start LBA plus its user-sector count,
+ * in the same coordinate system the boundary read uses. A view with no
+ * user-sector count, or a sum past the 32-bit LBA space, has no reachable
+ * sector and returns zero, which every caller refuses. */
 static uint32_t drive_leadout(const struct pcfx_machine *machine)
 {
-    if (machine->disc.index01_file_sector >= machine->disc.sector_count) {
+    uint64_t leadout = (uint64_t)machine->disc.track_start_lba +
+                       (uint64_t)machine->disc.track_user_sectors;
+
+    if (machine->disc.track_user_sectors == 0U || leadout > UINT32_MAX) {
         return 0U;
     }
-    return machine->disc.sector_count - machine->disc.index01_file_sector;
+    return (uint32_t)leadout;
 }
 
 /* Drops a READ's in-flight state: the response cursor, the FIFO cursor and the
@@ -554,10 +558,11 @@ static void drive_lba_to_msf(uint32_t lba,
     *frame = (uint8_t)(((f / 10U) << 4) | (f % 10U));
 }
 
-/* READ(6)/READ(10): bound the count by the logical leadout, load the first
- * sector and leave the rest for drive_refill. A read past the leadout is an
- * end-of-volume error even with a zero count; READ(10) sc==0 exactly at the
- * leadout is the reference's medium error. */
+/* READ(6)/READ(10): refuse an LBA below the data track's absolute start, bound
+ * the count by the absolute leadout, load the first sector and leave the rest
+ * for drive_refill. A read past the leadout is an end-of-volume error even with
+ * a zero count; READ(10) sc==0 exactly at the leadout is the reference's medium
+ * error. */
 static bool drive_start_read(struct pcfx_machine *machine,
                              uint32_t lba,
                              uint32_t count)
@@ -610,7 +615,8 @@ static bool drive_start_read(struct pcfx_machine *machine,
     return true;
 }
 
-/* SEEK(6)/SEEK(10): a no-op that refuses an LBA at or past the leadout. */
+/* SEEK(6)/SEEK(10): a no-op that refuses an LBA below the data track's absolute
+ * start or at/past its absolute leadout. */
 static bool drive_seek(struct pcfx_machine *machine, uint32_t lba)
 {
     struct pcfx_drive *drive = &machine->drive;
@@ -618,7 +624,8 @@ static bool drive_seek(struct pcfx_machine *machine, uint32_t lba)
         drive_check_condition(drive, PCFX_SENSE_NOT_READY, PCFX_NSE_NO_DISC);
         return true;
     }
-    if (lba >= drive_leadout(machine)) {
+    if (lba < machine->disc.track_start_lba ||
+        lba >= drive_leadout(machine)) {
         drive_check_condition(drive, PCFX_SENSE_ILLEGAL_REQUEST,
                               PCFX_NSE_END_OF_VOLUME);
         return true;
@@ -627,7 +634,7 @@ static bool drive_seek(struct pcfx_machine *machine, uint32_t lba)
     return true;
 }
 
-/* READ TOC for the one data track and its leadout. */
+/* READ TOC for the one data track and its leadout, both at absolute LBAs. */
 static bool drive_read_toc(struct pcfx_machine *machine)
 {
     struct pcfx_drive *drive = &machine->drive;
@@ -667,7 +674,8 @@ static bool drive_read_toc(struct pcfx_machine *machine)
     real = 4U;
     for (track = starting; track <= last + 1U; ++track) {
         bool leadout = track == last + 1U;
-        uint32_t lba = leadout ? drive_leadout(machine) : 0U;
+        uint32_t lba = leadout ? drive_leadout(machine)
+                               : machine->disc.track_start_lba;
         uint8_t *sub = &out[real];
         sub[0] = 0U;
         sub[1] = (uint8_t)(0x04U | (1U << 4)); /* data track, ADR 1 */
@@ -855,7 +863,8 @@ static bool drive_dispatch(struct pcfx_machine *machine)
             drive_report_status(drive, 0U);
             return true;
         }
-        if (lba >= drive_leadout(machine)) {
+        if (lba < machine->disc.track_start_lba ||
+            lba >= drive_leadout(machine)) {
             drive_check_condition(drive, PCFX_SENSE_ILLEGAL_REQUEST,
                                   PCFX_NSE_INVALID_PARAMETER);
             return true;
