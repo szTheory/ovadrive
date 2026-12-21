@@ -791,6 +791,9 @@ run_captured "$scratch/replay-schema.tap" \
     python3 tests/staged_replay_witness.py --schema
 run_captured "$scratch/replay-classifier.tap" \
     python3 tests/staged_replay_witness.py --classifier
+run_captured "$scratch/replay-guard.tap" \
+    sh tests/replay_guard_witness.sh "$scratch/replay-driver" \
+    "$scratch/boot/ovaboot1.ovb"
 stage_end
 fi
 

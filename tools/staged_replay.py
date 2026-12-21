@@ -18,6 +18,7 @@ kills the whole child process group on a deadline or an overflow.
 """
 
 import argparse
+import errno
 import json
 import os
 import select
@@ -353,6 +354,109 @@ def repo_root():
     return os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 
+def _refuse_symlink_components(local, absolute):
+    """Refuse a symlink anywhere from ``local`` down to ``absolute``.
+
+    The walk uses ``lstat`` so a link is named, never followed.
+    """
+    relative = os.path.relpath(absolute, local)
+    current = local
+    for part in relative.split(os.sep):
+        if part in ("", "."):
+            continue
+        current = os.path.join(current, part)
+        try:
+            info = os.lstat(current)
+        except FileNotFoundError:
+            continue
+        except OSError:
+            raise ReplayError("staging")
+        if stat.S_ISLNK(info.st_mode):
+            raise ReplayError("symlink")
+
+
+def ensure_local(path):
+    """Return ``path`` resolved only if it stays inside ``<repo>/.local/``.
+
+    The repo root and ``<repo>/.local`` are resolved, the target (or its parent
+    when it does not exist) is resolved, and the result must be contained by
+    ``.local`` and must not be the repo root. A symlink component is refused
+    before it can be followed. The typed reason never carries the path.
+    """
+    repo = os.path.realpath(repo_root())
+    local = os.path.realpath(os.path.join(repo, ".local"))
+    absolute = os.path.abspath(path)
+    if absolute == repo:
+        raise ReplayError("local-containment")
+    try:
+        under = os.path.commonpath([local, absolute]) == local
+    except ValueError:
+        under = False
+    if under:
+        _refuse_symlink_components(local, absolute)
+    if os.path.lexists(absolute):
+        resolved = os.path.realpath(absolute)
+    else:
+        parent = os.path.dirname(absolute)
+        resolved = os.path.join(os.path.realpath(parent), os.path.basename(absolute))
+    if resolved == repo:
+        raise ReplayError("local-containment")
+    try:
+        contained = os.path.commonpath([local, resolved]) == local
+    except ValueError:
+        contained = False
+    if not contained:
+        raise ReplayError("local-containment")
+    return resolved
+
+
+def validate_authority(repo, path):
+    """Require a dated v0.6 replay record under ``<repo>/.local/authority/``.
+
+    The record must be a regular file with no group or other permission bits.
+    Every refusal is the path-free ``no-authority`` token.
+    """
+    if not path:
+        raise ReplayError("no-authority")
+    local = os.path.realpath(os.path.join(os.path.realpath(repo), ".local"))
+    authority_dir = os.path.join(local, "authority")
+    try:
+        resolved = ensure_local(path)
+    except ReplayError:
+        raise ReplayError("no-authority")
+    if os.path.dirname(resolved) != authority_dir:
+        raise ReplayError("no-authority")
+    name = os.path.basename(resolved)
+    if not (name.startswith("v0.6-replay-") and name.endswith(".md")):
+        raise ReplayError("no-authority")
+    try:
+        info = os.lstat(resolved)
+    except OSError:
+        raise ReplayError("no-authority")
+    if not stat.S_ISREG(info.st_mode) or (info.st_mode & 0o077):
+        raise ReplayError("no-authority")
+
+
+def _read_regular(path):
+    """Read one regular file with ``O_NOFOLLOW``; never follow a link."""
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW)
+    except OSError as error:
+        raise ReplayError("symlink" if error.errno == errno.ELOOP else "staging")
+    try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            raise ReplayError("staging")
+        chunks = []
+        while True:
+            chunk = os.read(fd, 65536)
+            if not chunk:
+                break
+            chunks.append(chunk)
+        return b"".join(chunks)
+    finally:
+        os.close(fd)
+
+
 def _token_ok(token):
     """A FILE token is a single path component under the cue's own directory."""
     if not token or token in (".", ".."):
@@ -390,16 +494,19 @@ def cue_file_tokens(text):
 
 
 def _copy_regular(source, destination):
-    """Copy one regular file with O_NOFOLLOW at both ends, bounded in chunks."""
-    nofollow = getattr(os, "O_NOFOLLOW", 0)
-    source_fd = os.open(source, os.O_RDONLY | nofollow)
+    """Copy one regular file with ``O_NOFOLLOW`` at both ends, into ``.local``."""
+    destination = ensure_local(destination)
+    try:
+        source_fd = os.open(source, os.O_RDONLY | os.O_NOFOLLOW)
+    except OSError as error:
+        raise ReplayError("symlink" if error.errno == errno.ELOOP else "staging")
     try:
         info = os.fstat(source_fd)
         if not stat.S_ISREG(info.st_mode):
             raise ReplayError("staging")
         dest_fd = os.open(
             destination,
-            os.O_WRONLY | os.O_CREAT | os.O_EXCL | nofollow,
+            os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW,
             0o600,
         )
         try:
@@ -415,16 +522,15 @@ def _copy_regular(source, destination):
 
 
 def stage_ovb(container, stage_dir):
-    """Stage an authored container as one regular file."""
-    destination = os.path.join(stage_dir, "container.ovb")
+    """Stage an authored container as one regular file under ``stage_dir``."""
+    destination = ensure_local(os.path.join(stage_dir, "container.ovb"))
     _copy_regular(container, destination)
     return destination
 
 
 def stage_disc(cue_path, stage_dir):
     """Stage a cue and each referenced file under ``stage_dir``."""
-    with open(cue_path, "rb") as handle:
-        text = handle.read().decode("utf-8", "replace")
+    text = _read_regular(cue_path).decode("utf-8", "replace")
     tokens = cue_file_tokens(text)
     cue_name = os.path.basename(cue_path)
     if not _token_ok(cue_name):
@@ -440,9 +546,9 @@ def stage_disc(cue_path, stage_dir):
 
 def build_driver(repo, state_dir):
     """Build tools/replay-driver.c with the shared core into <state>/bin/."""
-    bin_dir = os.path.join(state_dir, "bin")
+    bin_dir = ensure_local(os.path.join(state_dir, "bin"))
     os.makedirs(bin_dir, mode=0o700, exist_ok=True)
-    output = os.path.join(bin_dir, "replay-driver")
+    output = ensure_local(os.path.join(bin_dir, "replay-driver"))
     compiler = os.environ.get("CC", "cc")
     argv = [
         compiler, "-std=c11", "-O2", "-Wall", "-Wextra", "-Wpedantic",
@@ -451,7 +557,12 @@ def build_driver(repo, state_dir):
         "src/pcfx_disc.c", "src/ovadrive_media.c", "src/ovadrive_sha256.c",
         "tools/replay-driver.c", "-o", output,
     ]
-    subprocess.run(argv, cwd=repo, check=True)
+    try:
+        result = subprocess.run(argv, cwd=repo, capture_output=True)
+    except OSError:
+        raise ReplayError("build")
+    if result.returncode != 0:
+        raise ReplayError("build")
     return output
 
 
@@ -466,11 +577,16 @@ def _parse_args(argv):
     parser.add_argument("--ms", type=int, default=120000)
     parser.add_argument("--deadline-ms", type=int, default=DEFAULT_DEADLINE_MS)
     parser.add_argument("--state-dir")
+    parser.add_argument("--private", action="store_true")
+    parser.add_argument("--authority")
     return parser.parse_args(argv)
 
 
 def main(argv):
     args = _parse_args(argv)
+    if not hasattr(os, "O_NOFOLLOW"):
+        sys.stderr.write("replay=error reason=no-nofollow\n")
+        return 2
     # Refuse a production deadline that does not exceed the driver watchdog.
     if args.deadline_ms <= MIN_PRODUCTION_DEADLINE_MS:
         sys.stderr.write("replay=error reason=deadline-chain\n")
@@ -483,13 +599,26 @@ def main(argv):
         return 2
 
     repo = repo_root()
-    state_dir = args.state_dir or os.path.join(repo, ".local", "replay")
-    os.makedirs(state_dir, mode=0o700, exist_ok=True)
-    run_id = "run-%d-%d" % (os.getpid(), time.time_ns())
-    stage_dir = os.path.join(state_dir, "staged", run_id)
-    os.makedirs(stage_dir, mode=0o700, exist_ok=True)
+    if os.environ.get("CI") and args.disc and not args.private:
+        sys.stderr.write("replay=error reason=ci-without-private\n")
+        return 2
+    if args.disc and args.private:
+        try:
+            validate_authority(repo, args.authority)
+        except ReplayError as error:
+            sys.stderr.write("replay=error reason=%s\n" % error.reason)
+            return 2
 
+    os.umask(0o077)
+    stage_dir = None
     try:
+        state_dir = ensure_local(args.state_dir
+                                 or os.path.join(repo, ".local", "replay"))
+        os.makedirs(state_dir, mode=0o700, exist_ok=True)
+        run_id = "run-%d-%d" % (os.getpid(), time.time_ns())
+        stage_dir = ensure_local(os.path.join(state_dir, "staged", run_id))
+        os.makedirs(stage_dir, mode=0o700, exist_ok=True)
+
         if args.ovb:
             media_path = stage_ovb(args.ovb, stage_dir)
             mode_flag = ["--ovb"]
@@ -512,7 +641,8 @@ def main(argv):
         sys.stderr.write("replay=error reason=%s\n" % error.reason)
         return 1
     finally:
-        shutil.rmtree(stage_dir, ignore_errors=True)
+        if stage_dir is not None:
+            shutil.rmtree(stage_dir, ignore_errors=True)
 
 
 if __name__ == "__main__":

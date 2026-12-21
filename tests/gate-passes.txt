@@ -593,6 +593,11 @@ replay-classifier-inconsistent-boot
 replay-classifier-no-game-screen
 replay-deadline-chain
 replay-deadline-kill
+replay-guard-ci-without-private
+replay-guard-local-containment
+replay-guard-mode
+replay-guard-no-authority
+replay-guard-symlink
 replay-schema
 replay-stdout-overflow
 replay-tracer-authored
