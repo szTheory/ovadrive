@@ -1,0 +1,466 @@
+#!/usr/bin/env python3
+"""Bounded staged replay harness (Phase 22, REPLAY-01).
+
+It stages the run's input under ``<state-dir>/staged/<run-id>/``, runs the
+bounded C evidence driver in its own process group, parses the one path-free
+evidence line into a dict, derives the closed axes with :func:`classify` and
+prints exactly one JSON line from the fixed schema.
+
+Python 3 standard library only. The harness never prints the driver's raw
+streams, a path, a title, a serial, a digest, a volume label, a raw PC, an
+address or an exact count; the JSON line carries closed enum values and
+bucketed counts only.
+
+The deadline chain is driver budget (<= 120000 ms) < driver watchdog (130 s) <
+harness deadline (default 150000 ms). The harness refuses a production
+``--deadline-ms`` at or below 130000 ms, reads stdout with a 64 KiB bound and
+kills the whole child process group on a deadline or an overflow.
+"""
+
+import argparse
+import json
+import os
+import select
+import shutil
+import signal
+import stat
+import subprocess
+import sys
+import time
+
+SCHEMA = "ovadrive-replay/1"
+
+# The deadline chain. These must match tests/replay-schema.txt and the driver.
+DEFAULT_DEADLINE_MS = 150000
+STDOUT_LIMIT = 65536
+MIN_PRODUCTION_DEADLINE_MS = 130000  # a production deadline must exceed this
+
+# The closed enums (must match tests/replay-schema.txt exactly).
+ADMISSION = ["refused", "cue-admitted", "data-read"]
+BOOT = ["not-attempted", "attempted", "entered", "returned"]
+FRAME = ["none", "backdrop", "bios-menu", "game-screen"]
+STOP = [
+    "none",
+    "deadline",
+    "guest-fault",
+    "drive-refused",
+    "kestrel-unimplemented",
+    "vdc-unimplemented",
+    "rainbow-unimplemented",
+    "screen-not-reached",
+]
+BLOCKER = [
+    "none",
+    "admission-refused",
+    "data-read-failed",
+    "boot-not-entered",
+    "frame-not-composed",
+    "bios-menu-not-reached",
+    "deadline",
+    "guest-fault",
+    "drive-refused",
+    "kestrel-unimplemented",
+    "vdc-unimplemented",
+    "rainbow-unimplemented",
+    "screen-predicate-absent",
+]
+BUCKETS = ["0", "1-99", "100-999", "1000-9999", "10000+"]
+
+KEYS = ["schema", "admission", "boot", "frame", "stop", "blocker", "counts"]
+COUNTS_KEYS = ["frames", "sectors"]
+
+# Every evidence key the driver may emit. An unknown key is a protocol error.
+ALLOWED_KEYS = frozenset([
+    "admitted", "data_read", "magic_match", "start_nonzero", "count_in_range",
+    "sectors_bucket", "refusal", "ram_entered", "ram_returned", "frames",
+    "frame_nonuniform", "drive_sectors", "outcome", "attempts", "fault", "pc",
+    "opcode", "register", "drive-command", "atn",
+])
+INT_KEYS = frozenset([
+    "admitted", "data_read", "magic_match", "start_nonzero", "count_in_range",
+    "ram_entered", "ram_returned", "frames", "frame_nonuniform", "drive_sectors",
+    "attempts",
+])
+
+
+class ReplayError(Exception):
+    """A typed harness error. ``reason`` is the path-free token after reason=."""
+
+    def __init__(self, reason):
+        super().__init__(reason)
+        self.reason = reason
+
+
+def bucket(count):
+    """Bucket a count with the disc-record boundaries."""
+    if count == 0:
+        return "0"
+    if count < 100:
+        return "1-99"
+    if count < 1000:
+        return "100-999"
+    if count < 10000:
+        return "1000-9999"
+    return "10000+"
+
+
+def classify(evidence):
+    """Derive the closed axes from the driver evidence dict.
+
+    The classifier reads only evidence; it never accepts a self-reported axis.
+    A boot or frame claim without ``admission=data-read`` is impossible here
+    because the driver only runs the machine after a successful data read.
+    """
+    frames = int(evidence.get("frames", 0))
+    sectors = int(evidence.get("drive_sectors", 0))
+    counts = {"frames": bucket(frames), "sectors": bucket(sectors)}
+    row = {
+        "schema": SCHEMA,
+        "admission": "refused",
+        "boot": "not-attempted",
+        "frame": "none",
+        "stop": "none",
+        "blocker": "admission-refused",
+        "counts": counts,
+    }
+
+    if not int(evidence.get("admitted", 0)):
+        return row
+    if not int(evidence.get("data_read", 0)):
+        row["admission"] = "cue-admitted"
+        row["blocker"] = "data-read-failed"
+        return row
+
+    row["admission"] = "data-read"
+
+    # A boot is attempted whenever the driver ran the machine (an outcome is
+    # present); it is upgraded when the guest entered or returned from RAM.
+    if "outcome" in evidence:
+        if int(evidence.get("ram_returned", 0)):
+            row["boot"] = "returned"
+        elif int(evidence.get("ram_entered", 0)):
+            row["boot"] = "entered"
+        else:
+            row["boot"] = "attempted"
+
+    nonuniform = int(evidence.get("frame_nonuniform", 0))
+    if frames <= 0:
+        row["frame"] = "none"
+    elif nonuniform:
+        # A non-uniform frame with no game-owned proof is the BIOS menu class.
+        row["frame"] = "bios-menu"
+    else:
+        row["frame"] = "backdrop"
+
+    outcome = evidence.get("outcome")
+    fault = evidence.get("fault")
+    if outcome == "guest-stop":
+        row["stop"] = "drive-refused" if fault == "drive-refused" else "guest-fault"
+    elif outcome == "budget-exhausted":
+        row["stop"] = "deadline"
+    elif outcome == "reached":
+        if row["boot"] in ("entered", "returned") and row["frame"] == "bios-menu":
+            row["stop"] = "none"
+        else:
+            row["stop"] = "screen-not-reached"
+    else:
+        row["stop"] = "screen-not-reached"
+
+    if row["boot"] in ("not-attempted", "attempted"):
+        row["blocker"] = "boot-not-entered"
+    elif row["frame"] == "none":
+        row["blocker"] = "frame-not-composed"
+    elif row["frame"] == "backdrop":
+        row["blocker"] = "bios-menu-not-reached"
+    elif row["stop"] in ("deadline", "guest-fault", "drive-refused"):
+        row["blocker"] = row["stop"]
+    else:
+        row["blocker"] = "none"
+    return row
+
+
+def parse_evidence(data):
+    """Parse the driver's one key=value evidence line into a dict.
+
+    Any unknown or missing key, a duplicate key, a token without ``=`` or more
+    than one line is a typed ``driver-protocol`` error; the raw line is never
+    echoed.
+    """
+    try:
+        text = data.decode("ascii")
+    except UnicodeDecodeError:
+        raise ReplayError("driver-protocol")
+    line = text.strip()
+    if "\n" in line:
+        raise ReplayError("driver-protocol")
+    evidence = {}
+    for token in line.split():
+        if "=" not in token:
+            raise ReplayError("driver-protocol")
+        key, value = token.split("=", 1)
+        if key not in ALLOWED_KEYS or key in evidence:
+            raise ReplayError("driver-protocol")
+        evidence[key] = value
+    for key in ("admitted", "data_read"):
+        if key not in evidence:
+            raise ReplayError("driver-protocol")
+    for key in INT_KEYS & set(evidence):
+        try:
+            evidence[key] = int(evidence[key], 10)
+        except ValueError:
+            raise ReplayError("driver-protocol")
+    if int(evidence["admitted"]):
+        if evidence.get("data_read") and "outcome" in evidence:
+            for key in ("frames", "drive_sectors", "attempts"):
+                if key not in evidence:
+                    raise ReplayError("driver-protocol")
+    return evidence
+
+
+def _kill_group(pid):
+    """SIGKILL the process group whose id is ``pid`` (start_new_session)."""
+    try:
+        os.killpg(pid, signal.SIGKILL)
+    except ProcessLookupError:
+        pass
+
+
+def run_bounded_child(argv, deadline_ms, stdout_limit):
+    """Run ``argv`` in its own process group with a deadline and stdout bound.
+
+    Returns the captured stdout bytes on a clean exit. Raises
+    :class:`ReplayError` with ``deadline`` or ``stdout-overflow`` and kills the
+    whole process group on either; on a clean exit it also kills the group so a
+    stray grandchild cannot survive.
+    """
+    proc = subprocess.Popen(
+        argv,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        start_new_session=True,
+    )
+    # start_new_session makes the child a session and group leader: pgid == pid.
+    pgid = proc.pid
+    deadline = time.monotonic() + (deadline_ms / 1000.0)
+    out = bytearray()
+    open_fds = {proc.stdout.fileno(): "stdout", proc.stderr.fileno(): "stderr"}
+    error = None
+    try:
+        while open_fds:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                error = "deadline"
+                break
+            readable, _, _ = select.select(list(open_fds), [], [], remaining)
+            if not readable:
+                error = "deadline"
+                break
+            for fd in readable:
+                chunk = os.read(fd, 65536)
+                if not chunk:
+                    del open_fds[fd]
+                    continue
+                if open_fds[fd] == "stdout":
+                    out += chunk
+                    if len(out) > stdout_limit:
+                        error = "stdout-overflow"
+                        break
+            if error is not None:
+                break
+        if error is None:
+            proc.wait()
+            _kill_group(pgid)
+        else:
+            _kill_group(pgid)
+            proc.wait()
+            _kill_group(pgid)
+    finally:
+        for stream in (proc.stdout, proc.stderr):
+            try:
+                stream.close()
+            except OSError:
+                pass
+    if error is not None:
+        raise ReplayError(error)
+    return bytes(out)
+
+
+def repo_root():
+    """Resolve the repository root, or fall back to this script's parent."""
+    try:
+        result = subprocess.run(
+            ["git", "rev-parse", "--show-toplevel"],
+            capture_output=True,
+            text=True,
+        )
+        if result.returncode == 0 and result.stdout.strip():
+            return result.stdout.strip()
+    except OSError:
+        pass
+    return os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+
+
+def _token_ok(token):
+    """A FILE token is a single path component under the cue's own directory."""
+    if not token or token in (".", ".."):
+        return False
+    if token.startswith("/"):
+        return False
+    if "/" in token or "\\" in token:
+        return False
+    if ":" in token:
+        return False
+    if any(ch in token for ch in "*?[]"):
+        return False
+    return True
+
+
+def cue_file_tokens(text):
+    """Return the FILE tokens of a cue, quoted or unquoted, refusing a bad one."""
+    tokens = []
+    for line in text.splitlines():
+        parts = line.strip().split(None, 1)
+        if not parts or parts[0].upper() != "FILE":
+            continue
+        rest = parts[1] if len(parts) > 1 else ""
+        if rest.startswith('"'):
+            end = rest.find('"', 1)
+            if end < 0:
+                raise ReplayError("cue-token")
+            token = rest[1:end]
+        else:
+            token = rest.split(None, 1)[0] if rest else ""
+        if not _token_ok(token):
+            raise ReplayError("cue-token")
+        tokens.append(token)
+    return tokens
+
+
+def _copy_regular(source, destination):
+    """Copy one regular file with O_NOFOLLOW at both ends, bounded in chunks."""
+    nofollow = getattr(os, "O_NOFOLLOW", 0)
+    source_fd = os.open(source, os.O_RDONLY | nofollow)
+    try:
+        info = os.fstat(source_fd)
+        if not stat.S_ISREG(info.st_mode):
+            raise ReplayError("staging")
+        dest_fd = os.open(
+            destination,
+            os.O_WRONLY | os.O_CREAT | os.O_EXCL | nofollow,
+            0o600,
+        )
+        try:
+            while True:
+                chunk = os.read(source_fd, 65536)
+                if not chunk:
+                    break
+                os.write(dest_fd, chunk)
+        finally:
+            os.close(dest_fd)
+    finally:
+        os.close(source_fd)
+
+
+def stage_ovb(container, stage_dir):
+    """Stage an authored container as one regular file."""
+    destination = os.path.join(stage_dir, "container.ovb")
+    _copy_regular(container, destination)
+    return destination
+
+
+def stage_disc(cue_path, stage_dir):
+    """Stage a cue and each referenced file under ``stage_dir``."""
+    with open(cue_path, "rb") as handle:
+        text = handle.read().decode("utf-8", "replace")
+    tokens = cue_file_tokens(text)
+    cue_name = os.path.basename(cue_path)
+    if not _token_ok(cue_name):
+        raise ReplayError("cue-token")
+    cue_dir = os.path.dirname(os.path.abspath(cue_path))
+    for token in tokens:
+        _copy_regular(os.path.join(cue_dir, token),
+                      os.path.join(stage_dir, token))
+    destination = os.path.join(stage_dir, cue_name)
+    _copy_regular(cue_path, destination)
+    return destination
+
+
+def build_driver(repo, state_dir):
+    """Build tools/replay-driver.c with the shared core into <state>/bin/."""
+    bin_dir = os.path.join(state_dir, "bin")
+    os.makedirs(bin_dir, mode=0o700, exist_ok=True)
+    output = os.path.join(bin_dir, "replay-driver")
+    compiler = os.environ.get("CC", "cc")
+    argv = [
+        compiler, "-std=c11", "-O2", "-Wall", "-Wextra", "-Wpedantic",
+        "-Werror", "-Isrc",
+        "src/pcfx_machine.c", "src/pcfx_adpcm.c", "src/pcfx_video.c",
+        "src/pcfx_disc.c", "src/ovadrive_media.c", "src/ovadrive_sha256.c",
+        "tools/replay-driver.c", "-o", output,
+    ]
+    subprocess.run(argv, cwd=repo, check=True)
+    return output
+
+
+def _parse_args(argv):
+    parser = argparse.ArgumentParser(add_help=True)
+    parser.add_argument("--driver")
+    parser.add_argument("--ovb")
+    parser.add_argument("--disc")
+    parser.add_argument("--bios")
+    parser.add_argument("--frames", type=int, default=1)
+    parser.add_argument("--attempts", type=int, default=200000000)
+    parser.add_argument("--ms", type=int, default=120000)
+    parser.add_argument("--deadline-ms", type=int, default=DEFAULT_DEADLINE_MS)
+    parser.add_argument("--state-dir")
+    return parser.parse_args(argv)
+
+
+def main(argv):
+    args = _parse_args(argv)
+    # Refuse a production deadline that does not exceed the driver watchdog.
+    if args.deadline_ms <= MIN_PRODUCTION_DEADLINE_MS:
+        sys.stderr.write("replay=error reason=deadline-chain\n")
+        return 2
+    if bool(args.ovb) == bool(args.disc):
+        sys.stderr.write("replay=error reason=usage\n")
+        return 2
+    if args.disc and not args.bios:
+        sys.stderr.write("replay=error reason=usage\n")
+        return 2
+
+    repo = repo_root()
+    state_dir = args.state_dir or os.path.join(repo, ".local", "replay")
+    os.makedirs(state_dir, mode=0o700, exist_ok=True)
+    run_id = "run-%d-%d" % (os.getpid(), time.time_ns())
+    stage_dir = os.path.join(state_dir, "staged", run_id)
+    os.makedirs(stage_dir, mode=0o700, exist_ok=True)
+
+    try:
+        if args.ovb:
+            media_path = stage_ovb(args.ovb, stage_dir)
+            mode_flag = ["--ovb"]
+        else:
+            media_path = stage_disc(args.disc, stage_dir)
+            mode_flag = ["--bios", args.bios]
+        driver = args.driver or build_driver(repo, state_dir)
+        child_argv = [
+            driver, "--replay", media_path, str(args.attempts), str(args.ms),
+            "--frames", str(args.frames),
+        ] + mode_flag
+        output = run_bounded_child(child_argv, args.deadline_ms, STDOUT_LIMIT)
+        evidence = parse_evidence(output)
+        row = classify(evidence)
+        sys.stdout.write(
+            json.dumps(row, sort_keys=True, separators=(",", ":")) + "\n"
+        )
+        return 0
+    except ReplayError as error:
+        sys.stderr.write("replay=error reason=%s\n" % error.reason)
+        return 1
+    finally:
+        shutil.rmtree(stage_dir, ignore_errors=True)
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))
