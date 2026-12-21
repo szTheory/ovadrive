@@ -1,7 +1,9 @@
 # Media Admission
 
 **Status:** implemented by Phase 19 plan 19-01; the retail-shaped cue grammar
-and the absolute data-track coordinate are implemented by Phase 21 plan 21-01.
+and the absolute data-track coordinate are implemented by Phase 21 plan 21-01,
+and the absolute read, typed refusals and drive coordinate system by Phase 21
+plan 21-02.
 
 This document records the disc-admission contract: which `.cue` files are
 admitted, which are refused and with which typed token, how an absolute LBA
@@ -13,9 +15,14 @@ through.
 
 - A retail-shaped `.cue` with multiple `FILE` entries and tracks is admitted as
   a raw-2352 image, and its first data track is selected by track number.
-- One function, `pcfx_disc_read_logical_sector(lba, out2048)`, maps an absolute
-  LBA to its 2048 user bytes through the selected data track's start and
-  user-sector count.
+- One checked read,
+  `pcfx_disc_read_logical_sector_checked(lba, out2048, reason)`, maps an
+  absolute LBA to its 2048 user bytes through the selected data track's start
+  and user-sector count and types every refusal. The older
+  `pcfx_disc_read_logical_sector(lba, out2048)` is a wrapper over it.
+- Every read checks the 12-byte raw sync pattern before serving user bytes.
+- The drive's TOC, leadout, READ, SEEK and READ HEADER use the same absolute
+  coordinate system as the boundary read.
 - Every refusal is a typed, path-free token. No refusal contains a `/`, a host
   path, a digest, a firmware byte or a guest value.
 - The parser is bounded, path-contained, open-once and sanitizer-clean.
@@ -34,7 +41,7 @@ through.
 
 ## The one sector boundary
 
-`src/pcfx_disc.c` exposes two calls:
+`src/pcfx_disc.c` exposes three calls:
 
 ```c
 bool pcfx_disc_open_cue(const char *cue_path,
@@ -43,7 +50,15 @@ bool pcfx_disc_open_cue(const char *cue_path,
 bool pcfx_disc_read_logical_sector(const struct pcfx_disc_view *view,
                                    uint32_t lba,
                                    uint8_t out[PCFX_DISC_USER_SIZE]);
+bool pcfx_disc_read_logical_sector_checked(const struct pcfx_disc_view *view,
+                                           uint32_t lba,
+                                           uint8_t out[PCFX_DISC_USER_SIZE],
+                                           enum pcfx_disc_refusal *reason);
 ```
+
+The checked read is the contract: it sets `reason` to `ok` on success and to a
+typed refusal on failure, and it never touches `out` on failure. The bool read
+is a wrapper that passes a null reason.
 
 `src/ovadrive_media.c` wraps the parser for a host adapter: it owns the open
 descriptor and refuses any path that is not a `.cue`. The machine borrows the
@@ -144,7 +159,8 @@ a `/`.
 | `disc-not-cue` | The adapter was given a path that is not a `.cue`. |
 | `disc-unknown-directive` | An unrecognised directive line. |
 | `disc-read-below-track` | A read below the data track's absolute start. |
-| `disc-read-past-track` | A read at or past the data track's start plus user sectors. |
+| `disc-read-past-track` | A read at or past the data track's start plus user sectors, or a file sector past the image. |
+| `disc-sync-mismatch` | A sector whose 12-byte raw sync pattern is not `00 FF FF FF FF FF FF FF FF FF FF 00`. |
 | `disc-null` | A null argument. |
 
 The checked-in `tests/disc-refusal-tokens.txt` lists one token per line in enum
@@ -162,6 +178,14 @@ enum value.
 - Track 1 starts at 0 and its pregap sits before LBA 0. A later track's start is
   the previous track's user sectors plus its postgap plus this track's own
   pregap (`INDEX 01 - INDEX 00`, or `PREGAP`, never both).
+- A shared `FILE` and a second data track never serve a neighbouring or audio
+  sector: the bound is the selected track's user-sector count, not the file
+  length, so a data track followed by audio in the same file refuses the next
+  audio sector, and a two-data-track cue refuses the second track.
+- Every read checks the 12-byte raw sync pattern `00 FF FF FF FF FF FF FF FF
+  FF FF 00` at raw offset 0 before serving user bytes, and refuses a mismatch
+  with `disc-sync-mismatch`. Admission checks the first two logical sectors the
+  same way, so a cue with a bad sync never reaches a read.
 - The cue's `INDEX 01` is a **file offset**, not a logical LBA. The parser
   computes `index01_file_sector` from the MSF; the 150 is never added twice.
   - `INDEX 01 00:00:00` gives `index01_file_sector = 0`.
@@ -239,11 +263,11 @@ never calls `fopen`.
 | `0x00` | TEST UNIT READY | GOOD with a disc; `0x02`/`0x0B` without. |
 | `0x03` | REQUEST SENSE | 18 bytes: `[0]=0x70`, `[2]=key`, `[7]=0x0A`, `[12]=ASC`, `[13]=ASCQ`, `[14]=FRU`. Clears the pending sense. |
 | `0x12` | INQUIRY | `min(alloc, 0x24)` bytes; peripheral `0x05`, removable `0x80`, ANSI `0x02`, additional length `0x1F`, vendor `NEC`, product `CD-ROM DRIVE:FX`, revision `1.0`. |
-| `0x44` | READ HEADER | 8 bytes: `[0]=mode`, `[4..7]=LBA` (or BCD MSF when `cdb[1] & 2`). An LBA at or past the leadout is `0x05`/`0x22`. |
+| `0x44` | READ HEADER | 8 bytes: `[0]=mode`, `[4..7]=LBA` (or BCD MSF when `cdb[1] & 2`). An LBA below the track start or at/past the absolute leadout is `0x05`/`0x22`. |
 | `0x08` | READ(6) | One sector per unit; `sc==0` means 256. |
 | `0x28` | READ(10) | `sc==0` means 0; `sc==0` at the leadout is `0x03`/`0x16`. |
-| `0x43` | READ TOC | `4 + 8*(tracks+1)` bytes, capped by `alloc`; `[0..1]=length-2`, `[2]=first`, `[3]=last`; MSF bit `cdb[1] & 2`. Invalid parameters are `0x05`/`0x22`. |
-| `0x0B` | SEEK(6) | GOOD; at or past the leadout is `0x05`/`0x25`. |
+| `0x43` | READ TOC | `4 + 8*(tracks+1)` bytes, capped by `alloc`; `[0..1]=length-2`, `[2]=first`, `[3]=last`; the data track entry is at its absolute start and the leadout entry at the absolute leadout; MSF bit `cdb[1] & 2`. Invalid parameters are `0x05`/`0x22`. |
+| `0x0B` | SEEK(6) | GOOD; below the track start or at/past the absolute leadout is `0x05`/`0x25`. |
 | `0x2B` | SEEK(10) | GOOD; same refusal. |
 | `0x1B` | START/STOP UNIT | GOOD (a no-op). |
 | `0x1E` | PREVENT/ALLOW | `0x05`/`0x27`. |
@@ -253,13 +277,14 @@ Any other opcode is `0x05`/`0x20`. The CDB length is the reference's
 `RequiredCDBLen` group length, so the drive collects exactly the bytes it will
 dispatch; a short block never dispatches.
 
-READ counts are capped by the logical leadout (`sector_count -
-index01_file_sector`), and a read past the leadout reports `0x05`/`0x25` and
-serves no bytes, including a zero-count READ(10). A zero-count READ(10) exactly
-at the leadout is the reference's `0x03`/`0x16` medium error. SEEK and READ
-HEADER use the same logical leadout, so a cue with a two-second pregap is not
-mistaken for its physical file length. The FIFO is one 2048-byte sector and is
-never allocated per command.
+READ counts are capped by the absolute leadout
+(`track_start_lba + track_user_sectors`), and a read below the track start or
+past the leadout reports `0x05`/`0x25` and serves no bytes, including a
+zero-count READ(10). A zero-count READ(10) exactly at the leadout is the
+reference's `0x03`/`0x16` medium error. READ TOC, SEEK and READ HEADER use the
+same absolute coordinate system, so a cue with a two-second pregap or a nonzero
+start is not mistaken for its physical file length. The FIFO is one 2048-byte
+sector and is never allocated per command.
 
 ### KING DMA and interrupts
 
@@ -312,7 +337,8 @@ and never committed.
 
 `ovadrive_media_open_ovb` validates the magic and every length, then sets the
 disc view to the container image: `image_offset = 16 + loader_size`,
-`sector_count = image_size / 2352`, `mode = 1` and `index01_file_sector = 0`.
+`sector_count = image_size / 2352`, `mode = 1`, `index01_file_sector = 0`,
+`track_start_lba = 0` and `track_user_sectors = sector_count`.
 The loader runs from ROM and reaches the drive only through the KING ports:
 TEST UNIT READY, READ HEADER, then one READ(6) plus one `0x0B` DMA start per
 sector for LBA 0, 1 and 2. Each sector lands in its own KING window, clear of

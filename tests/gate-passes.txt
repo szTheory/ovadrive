@@ -207,6 +207,7 @@ a composed frame copies out with its view and every pixel
 a control write without the start bit scans nothing
 a copy runs in order, counts either way and wraps
 a cue and image mode mismatch is refused
+a data-then-audio shared FILE never serves the audio sector
 a device refusal names no KING register
 a drive reset clears what the registers read
 a drive reset drops a partial command
@@ -237,6 +238,8 @@ a negative step wraps inside 17 bits
 a new period applies at the next reload
 a non-2352-multiple image is refused
 a non-regular .bin is refused
+a nonzero-start cue reports its absolute TOC and refuses below it
+a nonzero-start cue serves LBA 50 and refuses LBA 49
 a null machine, pixels or view refuses and writes nothing
 a null view reads no sector
 a one-byte frame mutation is detected, so the compare is live
@@ -253,6 +256,7 @@ a priority write while unmasked is counted
 a quoted FILE name with a space admits
 a quoted FILE token admits
 a read of each retained BG0 register returns zero and keeps it
+a read sync mismatch is refused and leaves the output unchanged
 a refused ATN write reports ATN
 a refused KING data access names the register
 a refused second half keeps the first OUT.W write
@@ -302,6 +306,7 @@ a zero KING 0x12 BG0 priority is never drawn
 a zero divide with EP set is duplexed
 a zero palette offset uses palette entry 1
 a zero step rewrites one halfword
+a zero user-sector view refuses the read instead of mapping
 accesses beside backup memory still stop
 accesses past the range above RAM still stop
 admitted sector mutation changes guest sum and backdrop
@@ -312,6 +317,7 @@ all 65536 first halfwords step or stop cleanly
 all 768 diagnostic pixels are pinned at three pad states
 an absolute, parent, separator or wildcard .bin token is refused
 an accepted 0x0B start clears a stale interrupt
+an admission sync mismatch is refused with disc-sync-mismatch
 an already pending request wakes a halted machine
 an armed 0x0B write does not start DMA
 an attached device owns a read with nothing to report
