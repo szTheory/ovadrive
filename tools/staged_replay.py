@@ -74,12 +74,12 @@ ALLOWED_KEYS = frozenset([
     "admitted", "data_read", "magic_match", "start_nonzero", "count_in_range",
     "sectors_bucket", "refusal", "ram_entered", "ram_returned", "frames",
     "frame_nonuniform", "drive_sectors", "outcome", "attempts", "fault", "pc",
-    "opcode", "register", "drive-command", "atn",
+    "opcode", "register", "drive-command", "atn", "game_screen",
 ])
 INT_KEYS = frozenset([
     "admitted", "data_read", "magic_match", "start_nonzero", "count_in_range",
     "ram_entered", "ram_returned", "frames", "frame_nonuniform", "drive_sectors",
-    "attempts",
+    "attempts", "game_screen",
 ])
 
 
@@ -104,15 +104,50 @@ def bucket(count):
     return "10000+"
 
 
+def _flag(evidence, key):
+    """Read a 0/1 evidence flag; anything else is a protocol error."""
+    value = evidence.get(key, 0)
+    if value not in (0, 1):
+        raise ReplayError("driver-protocol")
+    return int(value)
+
+
+def _count(evidence, key):
+    """Read a non-negative integer evidence count; anything else is a protocol error."""
+    value = evidence.get(key, 0)
+    if isinstance(value, bool):
+        raise ReplayError("driver-protocol")
+    try:
+        number = int(value)
+    except (TypeError, ValueError):
+        raise ReplayError("driver-protocol")
+    if number < 0:
+        raise ReplayError("driver-protocol")
+    return number
+
+
 def classify(evidence):
     """Derive the closed axes from the driver evidence dict.
 
-    The classifier reads only evidence; it never accepts a self-reported axis.
-    A boot or frame claim without ``admission=data-read`` is impossible here
-    because the driver only runs the machine after a successful data read.
+    Every axis is derived from evidence, never from a self-reported rung. An
+    unknown key (including ``rung``) is a protocol error, so a self-reported
+    rung cannot become an axis. A boot or frame claim without a data read is
+    refused as inconsistent; a game-screen claim is refused because the Phase
+    23 predicate does not exist.
     """
-    frames = int(evidence.get("frames", 0))
-    sectors = int(evidence.get("drive_sectors", 0))
+    for key in evidence:
+        if key not in ALLOWED_KEYS:
+            raise ReplayError("driver-protocol")
+
+    admitted = _flag(evidence, "admitted")
+    data_read = _flag(evidence, "data_read")
+    ram_entered = _flag(evidence, "ram_entered")
+    ram_returned = _flag(evidence, "ram_returned")
+    frame_nonuniform = _flag(evidence, "frame_nonuniform")
+    game_screen = _flag(evidence, "game_screen")
+    frames = _count(evidence, "frames")
+    sectors = _count(evidence, "drive_sectors")
+
     counts = {"frames": bucket(frames), "sectors": bucket(sectors)}
     row = {
         "schema": SCHEMA,
@@ -124,56 +159,74 @@ def classify(evidence):
         "counts": counts,
     }
 
-    if not int(evidence.get("admitted", 0)):
+    if not admitted:
+        if ram_entered or ram_returned or frames > 0 or frame_nonuniform:
+            raise ReplayError("inconsistent-boot-without-data-read")
+        if game_screen:
+            raise ReplayError("inconsistent-frame-without-data-read")
         return row
-    if not int(evidence.get("data_read", 0)):
+
+    if not data_read:
         row["admission"] = "cue-admitted"
         row["blocker"] = "data-read-failed"
+        if ram_entered or ram_returned or frames > 0 or frame_nonuniform:
+            raise ReplayError("inconsistent-boot-without-data-read")
+        if game_screen:
+            raise ReplayError("inconsistent-frame-without-data-read")
         return row
 
     row["admission"] = "data-read"
+    if ram_returned and not ram_entered:
+        raise ReplayError("inconsistent-return-without-entry")
+    if game_screen:
+        raise ReplayError("game-screen-predicate-absent")
 
-    # A boot is attempted whenever the driver ran the machine (an outcome is
-    # present); it is upgraded when the guest entered or returned from RAM.
-    if "outcome" in evidence:
-        if int(evidence.get("ram_returned", 0)):
-            row["boot"] = "returned"
-        elif int(evidence.get("ram_entered", 0)):
-            row["boot"] = "entered"
-        else:
-            row["boot"] = "attempted"
+    if ram_returned:
+        row["boot"] = "returned"
+    elif ram_entered:
+        row["boot"] = "entered"
+    else:
+        row["boot"] = "attempted"
 
-    nonuniform = int(evidence.get("frame_nonuniform", 0))
-    if frames <= 0:
+    if frames == 0:
         row["frame"] = "none"
-    elif nonuniform:
-        # A non-uniform frame with no game-owned proof is the BIOS menu class.
+    elif frame_nonuniform:
         row["frame"] = "bios-menu"
     else:
         row["frame"] = "backdrop"
 
     outcome = evidence.get("outcome")
     fault = evidence.get("fault")
-    if outcome == "guest-stop":
-        row["stop"] = "drive-refused" if fault == "drive-refused" else "guest-fault"
-    elif outcome == "budget-exhausted":
+    if outcome == "budget-exhausted":
         row["stop"] = "deadline"
-    elif outcome == "reached":
-        if row["boot"] in ("entered", "returned") and row["frame"] == "bios-menu":
-            row["stop"] = "none"
+    elif outcome == "guest-stop":
+        if fault == "unmapped-io" and "drive-command" in evidence:
+            row["stop"] = "drive-refused"
+        elif fault == "unmapped-io" and "register" in evidence:
+            row["stop"] = "kestrel-unimplemented"
         else:
-            row["stop"] = "screen-not-reached"
-    else:
+            row["stop"] = "guest-fault"
+    elif outcome == "reached":
         row["stop"] = "screen-not-reached"
+    else:
+        raise ReplayError("inconsistent-outcome")
 
-    if row["boot"] in ("not-attempted", "attempted"):
+    if row["stop"] == "deadline":
+        row["blocker"] = "deadline"
+    elif row["stop"] == "drive-refused":
+        row["blocker"] = "drive-refused"
+    elif row["stop"] == "kestrel-unimplemented":
+        row["blocker"] = "kestrel-unimplemented"
+    elif row["stop"] == "guest-fault":
+        row["blocker"] = "guest-fault"
+    elif row["boot"] == "attempted":
         row["blocker"] = "boot-not-entered"
     elif row["frame"] == "none":
         row["blocker"] = "frame-not-composed"
     elif row["frame"] == "backdrop":
         row["blocker"] = "bios-menu-not-reached"
-    elif row["stop"] in ("deadline", "guest-fault", "drive-refused"):
-        row["blocker"] = row["stop"]
+    elif row["frame"] == "bios-menu":
+        row["blocker"] = "screen-predicate-absent"
     else:
         row["blocker"] = "none"
     return row

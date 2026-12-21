@@ -789,6 +789,8 @@ run_captured "$scratch/replay-bounds.tap" \
     --driver "$scratch/replay-driver"
 run_captured "$scratch/replay-schema.tap" \
     python3 tests/staged_replay_witness.py --schema
+run_captured "$scratch/replay-classifier.tap" \
+    python3 tests/staged_replay_witness.py --classifier
 stage_end
 fi
 

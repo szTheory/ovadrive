@@ -587,6 +587,10 @@ release-notes-missing-authored
 release-notes-missing-file
 release-notes-stale-version
 release-notes-stock-claim
+replay-classifier-blocker-precedence
+replay-classifier-closed-axes
+replay-classifier-inconsistent-boot
+replay-classifier-no-game-screen
 replay-deadline-chain
 replay-deadline-kill
 replay-schema

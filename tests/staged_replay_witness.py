@@ -120,6 +120,7 @@ def main(argv):
     parser.add_argument("--tracer", action="store_true")
     parser.add_argument("--bounds", action="store_true")
     parser.add_argument("--schema", action="store_true")
+    parser.add_argument("--classifier", action="store_true")
     parser.add_argument("--driver")
     parser.add_argument("--ovb")
     parser.add_argument("--json-out")
@@ -127,9 +128,9 @@ def main(argv):
 
     harness = load_harness()
     status = 0
-    # The default witness (no bounds/schema flag) is the tracer.
+    # The default witness (no bounds/schema/classifier flag) is the tracer.
     default_tracer = (args.ovb and args.driver and not args.bounds
-                      and not args.schema)
+                      and not args.schema and not args.classifier)
     if args.tracer or default_tracer:
         if not args.driver or not args.ovb:
             return fail("replay-tracer-authored: --driver and --ovb required")
@@ -138,6 +139,8 @@ def main(argv):
         status |= run_bounds(args, harness)
     if args.schema:
         status |= run_schema(args, harness)
+    if args.classifier:
+        status |= run_classifier(args, harness)
     return status
 
 
@@ -294,6 +297,201 @@ def run_schema(args, harness):
         return fail("replay-schema: extra keys %r" % sorted(extra))
     print("pass replay-schema")
     return 0
+
+
+def expected_row(admission, boot, frame, stop, blocker, frames="0",
+                 sectors="0"):
+    """The exact classifier row for a positive case."""
+    return {
+        "schema": "ovadrive-replay/1",
+        "admission": admission,
+        "boot": boot,
+        "frame": frame,
+        "stop": stop,
+        "blocker": blocker,
+        "counts": {"frames": frames, "sectors": sectors},
+    }
+
+
+def data_read_evidence(**overrides):
+    """A complete data-read evidence dict with the given overrides."""
+    evidence = {
+        "admitted": 1,
+        "data_read": 1,
+        "ram_entered": 0,
+        "ram_returned": 0,
+        "frames": 0,
+        "frame_nonuniform": 0,
+        "drive_sectors": 0,
+        "outcome": "reached",
+    }
+    evidence.update(overrides)
+    return evidence
+
+
+def check_closed_axes(harness):
+    """Every closed axis is derived from evidence and exact rows match."""
+    cases = [
+        ({"admitted": 0, "data_read": 0},
+         expected_row("refused", "not-attempted", "none", "none",
+                      "admission-refused")),
+        ({"admitted": 1, "data_read": 0},
+         expected_row("cue-admitted", "not-attempted", "none", "none",
+                      "data-read-failed")),
+        (data_read_evidence(outcome="budget-exhausted"),
+         expected_row("data-read", "attempted", "none", "deadline", "deadline")),
+        (data_read_evidence(ram_entered=1, frames=1),
+         expected_row("data-read", "entered", "backdrop", "screen-not-reached",
+                      "bios-menu-not-reached", "1-99", "0")),
+        (data_read_evidence(ram_entered=1, ram_returned=1, frames=1,
+                            frame_nonuniform=1),
+         expected_row("data-read", "returned", "bios-menu", "screen-not-reached",
+                      "screen-predicate-absent", "1-99", "0")),
+        (data_read_evidence(frames=1, frame_nonuniform=1),
+         expected_row("data-read", "attempted", "bios-menu", "screen-not-reached",
+                      "boot-not-entered", "1-99", "0")),
+        (data_read_evidence(outcome="guest-stop", fault="unmapped-io",
+                            **{"drive-command": "0x1a", "atn": "1"}),
+         expected_row("data-read", "attempted", "none", "drive-refused",
+                      "drive-refused")),
+        (data_read_evidence(outcome="guest-stop", fault="unmapped-io",
+                            register="0x0b"),
+         expected_row("data-read", "attempted", "none", "kestrel-unimplemented",
+                      "kestrel-unimplemented")),
+        (data_read_evidence(outcome="guest-stop", fault="unsupported-opcode"),
+         expected_row("data-read", "attempted", "none", "guest-fault",
+                      "guest-fault")),
+        # An unknown fault is a guest fault, never a silent pass.
+        (data_read_evidence(outcome="guest-stop", fault="unknown-cause"),
+         expected_row("data-read", "attempted", "none", "guest-fault",
+                      "guest-fault")),
+        # The bucket boundaries.
+        (data_read_evidence(ram_entered=1, frames=99, drive_sectors=99),
+         expected_row("data-read", "entered", "backdrop", "screen-not-reached",
+                      "bios-menu-not-reached", "1-99", "1-99")),
+        (data_read_evidence(ram_entered=1, frames=100, drive_sectors=100),
+         expected_row("data-read", "entered", "backdrop", "screen-not-reached",
+                      "bios-menu-not-reached", "100-999", "100-999")),
+        (data_read_evidence(ram_entered=1, frames=999, drive_sectors=999),
+         expected_row("data-read", "entered", "backdrop", "screen-not-reached",
+                      "bios-menu-not-reached", "100-999", "100-999")),
+        (data_read_evidence(ram_entered=1, frames=1000, drive_sectors=1000),
+         expected_row("data-read", "entered", "backdrop", "screen-not-reached",
+                      "bios-menu-not-reached", "1000-9999", "1000-9999")),
+        (data_read_evidence(ram_entered=1, frames=10000, drive_sectors=10000),
+         expected_row("data-read", "entered", "backdrop", "screen-not-reached",
+                      "bios-menu-not-reached", "10000+", "10000+")),
+    ]
+    for evidence, expected in cases:
+        try:
+            row = harness.classify(evidence)
+        except harness.ReplayError as error:
+            return fail("replay-classifier-closed-axes: unexpected %r"
+                        % error.reason)
+        if row != expected:
+            return fail("replay-classifier-closed-axes: %r != %r"
+                        % (row, expected))
+    print("pass replay-classifier-closed-axes")
+    return 0
+
+
+def check_inconsistent(harness):
+    """Every inconsistent or self-reported record is refused with its token."""
+    cases = [
+        ({"admitted": 1, "data_read": 0, "ram_entered": 1},
+         "inconsistent-boot-without-data-read"),
+        ({"admitted": 1, "data_read": 0, "ram_returned": 1},
+         "inconsistent-boot-without-data-read"),
+        ({"admitted": 1, "data_read": 0, "frames": 1},
+         "inconsistent-boot-without-data-read"),
+        ({"admitted": 1, "data_read": 0, "frame_nonuniform": 1},
+         "inconsistent-boot-without-data-read"),
+        ({"admitted": 1, "data_read": 0, "game_screen": 1},
+         "inconsistent-frame-without-data-read"),
+        ({"admitted": 0, "data_read": 0, "frames": 1},
+         "inconsistent-boot-without-data-read"),
+        (data_read_evidence(ram_returned=1),
+         "inconsistent-return-without-entry"),
+        (data_read_evidence(outcome="mystery"), "inconsistent-outcome"),
+        ({"admitted": 2, "data_read": 0}, "driver-protocol"),
+        (data_read_evidence(rung="first-scene"), "driver-protocol"),
+    ]
+    for evidence, reason in cases:
+        try:
+            harness.classify(evidence)
+        except harness.ReplayError as error:
+            if error.reason != reason:
+                return fail("replay-classifier-inconsistent-boot: %r != %r"
+                            % (error.reason, reason))
+        else:
+            return fail("replay-classifier-inconsistent-boot: accepted %r"
+                        % evidence)
+    print("pass replay-classifier-inconsistent-boot")
+    return 0
+
+
+def check_no_game_screen(harness):
+    """A game-screen claim is refused and no positive row emits it."""
+    try:
+        harness.classify(data_read_evidence(game_screen=1))
+    except harness.ReplayError as error:
+        if error.reason != "game-screen-predicate-absent":
+            return fail("replay-classifier-no-game-screen: %r" % error.reason)
+    else:
+        return fail("replay-classifier-no-game-screen: accepted a game screen")
+    # Every reachable positive frame is one of the three non-game values.
+    for frames, nonuniform in ((0, 0), (1, 0), (1, 1)):
+        row = harness.classify(data_read_evidence(frames=frames,
+                                                  frame_nonuniform=nonuniform))
+        if row["frame"] == "game-screen":
+            return fail("replay-classifier-no-game-screen: emitted game-screen")
+    print("pass replay-classifier-no-game-screen")
+    return 0
+
+
+def check_blocker_precedence(harness):
+    """The blocker precedence is pinned for every reachable rung."""
+    cases = [
+        ({"admitted": 0, "data_read": 0}, "admission-refused"),
+        ({"admitted": 1, "data_read": 0}, "data-read-failed"),
+        (data_read_evidence(ram_entered=1, ram_returned=1, frames=1,
+                            frame_nonuniform=1, outcome="budget-exhausted"),
+         "deadline"),
+        (data_read_evidence(ram_entered=1, ram_returned=1, frames=1,
+                            frame_nonuniform=1, outcome="guest-stop",
+                            fault="unmapped-io",
+                            **{"drive-command": "0x1a", "atn": "1"}),
+         "drive-refused"),
+        (data_read_evidence(ram_entered=1, ram_returned=1, frames=1,
+                            frame_nonuniform=1, outcome="guest-stop",
+                            fault="unmapped-io", register="0x0b"),
+         "kestrel-unimplemented"),
+        (data_read_evidence(ram_entered=1, ram_returned=1, frames=1,
+                            frame_nonuniform=1, outcome="guest-stop",
+                            fault="unsupported-opcode"),
+         "guest-fault"),
+        (data_read_evidence(frames=1, frame_nonuniform=1), "boot-not-entered"),
+        (data_read_evidence(ram_entered=1), "frame-not-composed"),
+        (data_read_evidence(ram_entered=1, frames=1), "bios-menu-not-reached"),
+        (data_read_evidence(ram_entered=1, frames=1, frame_nonuniform=1),
+         "screen-predicate-absent"),
+    ]
+    for evidence, blocker in cases:
+        row = harness.classify(evidence)
+        if row["blocker"] != blocker:
+            return fail("replay-classifier-blocker-precedence: %r != %r"
+                        % (row["blocker"], blocker))
+    print("pass replay-classifier-blocker-precedence")
+    return 0
+
+
+def run_classifier(args, harness):
+    status = 0
+    status |= check_closed_axes(harness)
+    status |= check_inconsistent(harness)
+    status |= check_no_game_screen(harness)
+    status |= check_blocker_precedence(harness)
+    return status
 
 
 if __name__ == "__main__":
