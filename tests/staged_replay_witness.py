@@ -121,6 +121,7 @@ def main(argv):
     parser.add_argument("--bounds", action="store_true")
     parser.add_argument("--schema", action="store_true")
     parser.add_argument("--classifier", action="store_true")
+    parser.add_argument("--ledger", action="store_true")
     parser.add_argument("--driver")
     parser.add_argument("--ovb")
     parser.add_argument("--json-out")
@@ -128,9 +129,10 @@ def main(argv):
 
     harness = load_harness()
     status = 0
-    # The default witness (no bounds/schema/classifier flag) is the tracer.
+    # The default witness (no bounds/schema/classifier/ledger flag) is the tracer.
     default_tracer = (args.ovb and args.driver and not args.bounds
-                      and not args.schema and not args.classifier)
+                      and not args.schema and not args.classifier
+                      and not args.ledger)
     if args.tracer or default_tracer:
         if not args.driver or not args.ovb:
             return fail("replay-tracer-authored: --driver and --ovb required")
@@ -141,6 +143,8 @@ def main(argv):
         status |= run_schema(args, harness)
     if args.classifier:
         status |= run_classifier(args, harness)
+    if args.ledger:
+        status |= run_ledger(args, harness)
     return status
 
 
@@ -492,6 +496,187 @@ def run_classifier(args, harness):
     status |= check_no_game_screen(harness)
     status |= check_blocker_precedence(harness)
     return status
+
+
+def ledger_row(admission, boot, frame, stop="screen-not-reached",
+               blocker="boot-not-entered", frames="0", sectors="0"):
+    """One schema-valid ledger row for the synthetic cases."""
+    return {
+        "schema": "ovadrive-replay/1",
+        "admission": admission,
+        "boot": boot,
+        "frame": frame,
+        "stop": stop,
+        "blocker": blocker,
+        "counts": {"frames": frames, "sectors": sectors},
+    }
+
+
+def write_floor(base, name, admission, boot, frame, blocker):
+    """Write a temporary floor under .local/replay/test-<pid>/."""
+    path = os.path.join(base, name)
+    with open(path, "w", encoding="utf-8") as handle:
+        json.dump({
+            "schema": "ovadrive-rung-floor/1",
+            "admission": admission,
+            "boot": boot,
+            "frame": frame,
+            "blocker": blocker,
+        }, handle)
+    return path
+
+
+def write_ledger(base, name, rows):
+    """Write a temporary JSONL ledger under .local/replay/test-<pid>/."""
+    path = os.path.join(base, name)
+    with open(path, "w", encoding="utf-8") as handle:
+        for row in rows:
+            handle.write(json.dumps(row, sort_keys=True) + "\n")
+    return path
+
+
+def check_ledger_advance(harness, base):
+    """A run above the floor advances the claim and is not a regression."""
+    floor = harness.read_floor(write_floor(
+        base, "advance-floor.json", "cue-admitted", "not-attempted", "none",
+        "data-read-failed"))
+    row = ledger_row("data-read", "attempted", "none")
+    rows = harness.read_ledger(write_ledger(base, "advance.jsonl", [row]))
+    claim = harness.claim_over(floor, rows)
+    if claim["admission"] != "data-read" or claim["boot"] != "attempted":
+        return fail("replay-ledger-advance: the claim did not advance")
+    if claim["blocker"] != "boot-not-entered":
+        return fail("replay-ledger-advance: wrong blocker")
+    try:
+        harness.check_regression(floor, [], row)
+    except harness.ReplayError as error:
+        return fail("replay-ledger-advance: %r" % error.reason)
+    print("pass replay-ledger-advance")
+    return 0
+
+
+def check_ledger_hold(harness, base):
+    """A run equal to the floor holds the claim and passes."""
+    floor = harness.read_floor(write_floor(
+        base, "hold-floor.json", "data-read", "attempted", "none",
+        "boot-not-entered"))
+    row = ledger_row("data-read", "attempted", "none")
+    rows = harness.read_ledger(write_ledger(base, "hold.jsonl", [row]))
+    claim = harness.claim_over(floor, rows)
+    expected = {"admission": "data-read", "boot": "attempted", "frame": "none",
+                "blocker": "boot-not-entered"}
+    if claim != expected:
+        return fail("replay-ledger-hold: the claim changed")
+    try:
+        harness.check_regression(floor, rows, row)
+    except harness.ReplayError as error:
+        return fail("replay-ledger-hold: %r" % error.reason)
+    print("pass replay-ledger-hold")
+    return 0
+
+
+def check_ledger_regression(harness, base):
+    """A run below the floor fails rung-regressed."""
+    floor = harness.read_floor(write_floor(
+        base, "regression-floor.json", "data-read", "entered", "none",
+        "frame-not-composed"))
+    row = ledger_row("data-read", "attempted", "none")
+    try:
+        harness.check_regression(floor, [], row)
+    except harness.ReplayError as error:
+        if error.reason != "rung-regressed":
+            return fail("replay-ledger-regression: %r" % error.reason)
+    else:
+        return fail("replay-ledger-regression: accepted a regression")
+    print("pass replay-ledger-regression")
+    return 0
+
+
+def check_ledger_malformed(harness, base):
+    """A malformed row fails the ledger and a malformed floor is refused."""
+    bad_rows = [
+        dict(ledger_row("data-read", "attempted", "none"),
+             admission="accepted"),
+        dict(ledger_row("data-read", "attempted", "none"), extra="x"),
+        dict(ledger_row("data-read", "attempted", "none"),
+             counts={"frames": 5, "sectors": "0"}),
+    ]
+    for index, bad in enumerate(bad_rows):
+        path = write_ledger(base, "malformed-%d.jsonl" % index, [bad])
+        try:
+            harness.read_ledger(path)
+        except harness.ReplayError as error:
+            if error.reason != "ledger-malformed":
+                return fail("replay-ledger-malformed: %r" % error.reason)
+        else:
+            return fail("replay-ledger-malformed: accepted a bad row")
+    bad_floor = os.path.join(base, "malformed-floor.json")
+    with open(bad_floor, "w", encoding="utf-8") as handle:
+        json.dump({
+            "schema": "ovadrive-rung-floor/1",
+            "admission": "data-read",
+            "boot": "attempted",
+            "frame": "none",
+            "blocker": "boot-not-entered",
+            "counts": "0",
+        }, handle)
+    try:
+        harness.read_floor(bad_floor)
+    except harness.ReplayError as error:
+        if error.reason != "floor-malformed":
+            return fail("replay-ledger-malformed: %r" % error.reason)
+    else:
+        return fail("replay-ledger-malformed: accepted a bad floor")
+    print("pass replay-ledger-malformed")
+    return 0
+
+
+def check_ledger_deleted_max(harness, base):
+    """Deleting the highest row cannot lower the claim below the floor."""
+    floor = harness.read_floor(write_floor(
+        base, "deleted-floor.json", "data-read", "entered", "none",
+        "frame-not-composed"))
+    high = ledger_row("data-read", "entered", "bios-menu",
+                      blocker="screen-predicate-absent")
+    low = ledger_row("data-read", "attempted", "none")
+    path = write_ledger(base, "deleted.jsonl", [high, low])
+    before = harness.claim_over(floor, harness.read_ledger(path))
+    if before["frame"] != "bios-menu" or before["boot"] != "entered":
+        return fail("replay-ledger-deleted-max: the high row was not claimed")
+    # Delete the highest row: only the low row remains.
+    write_ledger(base, "deleted.jsonl", [low])
+    after = harness.claim_over(floor, harness.read_ledger(path))
+    expected = {"admission": "data-read", "boot": "entered", "frame": "none",
+                "blocker": "frame-not-composed"}
+    if after != expected:
+        return fail("replay-ledger-deleted-max: the claim lowered")
+    # A run below the floor still fails after the deletion.
+    try:
+        harness.check_regression(floor, harness.read_ledger(path), low)
+    except harness.ReplayError as error:
+        if error.reason != "rung-regressed":
+            return fail("replay-ledger-deleted-max: %r" % error.reason)
+    else:
+        return fail("replay-ledger-deleted-max: accepted a below-floor run")
+    print("pass replay-ledger-deleted-max")
+    return 0
+
+
+def run_ledger(args, harness):
+    """The five synthetic ledger cases under .local/replay/test-<pid>/."""
+    base = os.path.join(repo_root(), ".local", "replay",
+                        "test-%d" % os.getpid())
+    try:
+        os.makedirs(base, mode=0o700, exist_ok=True)
+        status = 0
+        status |= check_ledger_advance(harness, base)
+        status |= check_ledger_hold(harness, base)
+        status |= check_ledger_regression(harness, base)
+        status |= check_ledger_malformed(harness, base)
+        status |= check_ledger_deleted_max(harness, base)
+        return status
+    finally:
+        shutil.rmtree(base, ignore_errors=True)
 
 
 if __name__ == "__main__":

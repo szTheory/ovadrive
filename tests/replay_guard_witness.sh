@@ -31,8 +31,9 @@ auth_name=$auth_dir/v0.6-replay-test-$$.md
 state_ci=$local_replay/guard-ci-$$
 state_auth=$local_replay/guard-auth-$$
 state_mode=$local_replay/guard-mode-$$
+floor_refused=$local_replay/guard-floor-$$
 cleanup() {
-    rm -rf "$scratch" "$link_name" "$auth_name" \
+    rm -rf "$scratch" "$link_name" "$auth_name" "$floor_refused" \
         "$state_ci" "$state_auth" "$state_mode"
 }
 trap cleanup EXIT HUP INT TERM
@@ -159,13 +160,19 @@ printf 'pass replay-guard-no-authority\n'
 
 # The planted dated record lets the CI private run proceed on the authored
 # single-track cue. The driver refuses the absent BIOS, so the harness prints
-# one admission-refused JSON line: the guard, not the boot, is under test.
+# one admission-refused JSON line: the guard, not the boot, is under test. The
+# floor is lowered to the refused rung for this case only, so the ledger's
+# rung-regressed rule (which would refuse an admitted-then-refused run) does
+# not mask the authority gate under test.
+printf '{"schema":"ovadrive-rung-floor/1","admission":"refused","boot":"not-attempted","frame":"none","blocker":"admission-refused"}\n' \
+    >"$floor_refused"
 printf 'authored guard record\n' >"$auth_name"
 chmod 600 "$auth_name"
 expect_one_line ci-authority \
     env CI=1 "$python" "$harness" --driver "$driver" \
     --disc "$scratch/disc/disc.cue" --bios "$absent_bios" --private \
-    --authority "$auth_name" --state-dir "$state_auth"
+    --authority "$auth_name" --floor "$floor_refused" \
+    --state-dir "$state_auth"
 
 # A staged file is 0600 and every directory the staging path creates is 0700.
 "$python" -I - "$harness" "$state_mode" "$ovb" <<'PY'

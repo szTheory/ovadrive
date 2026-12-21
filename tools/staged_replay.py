@@ -70,6 +70,11 @@ BUCKETS = ["0", "1-99", "100-999", "1000-9999", "10000+"]
 KEYS = ["schema", "admission", "boot", "frame", "stop", "blocker", "counts"]
 COUNTS_KEYS = ["frames", "sectors"]
 
+# The tracked floor's schema and keys (tests/rung-floor.json).
+FLOOR_SCHEMA = "ovadrive-rung-floor/1"
+FLOOR_KEYS = ["schema", "admission", "boot", "frame", "blocker"]
+RANKED_AXES = [("admission", ADMISSION), ("boot", BOOT), ("frame", FRAME)]
+
 # Every evidence key the driver may emit. An unknown key is a protocol error.
 ALLOWED_KEYS = frozenset([
     "admitted", "data_read", "magic_match", "start_nonzero", "count_in_range",
@@ -231,6 +236,79 @@ def classify(evidence):
     else:
         row["blocker"] = "none"
     return row
+
+
+def _rank(enum, value):
+    """The rank of a closed axis value under the pinned rank order."""
+    return enum.index(value)
+
+
+def _validate_row(row):
+    """Validate one ledger row: exact keys, closed enums and bucket strings.
+
+    An extra key, an unknown enum value, an exact integer count, a non-bucket
+    count string or a path-like axis string fails the row. A malformed row is
+    never skipped or repaired.
+    """
+    if not isinstance(row, dict) or set(row) != set(KEYS):
+        raise ReplayError("ledger-malformed")
+    if row["schema"] != SCHEMA:
+        raise ReplayError("ledger-malformed")
+    for axis, enum in RANKED_AXES:
+        if row[axis] not in enum:
+            raise ReplayError("ledger-malformed")
+    if row["stop"] not in STOP or row["blocker"] not in BLOCKER:
+        raise ReplayError("ledger-malformed")
+    counts = row["counts"]
+    if not isinstance(counts, dict) or set(counts) != set(COUNTS_KEYS):
+        raise ReplayError("ledger-malformed")
+    for value in counts.values():
+        if not isinstance(value, str) or value not in BUCKETS:
+            raise ReplayError("ledger-malformed")
+    for key in ("admission", "boot", "frame", "stop", "blocker"):
+        value = row[key]
+        if not isinstance(value, str) or "/" in value or "\\" in value:
+            raise ReplayError("ledger-malformed")
+
+
+def claim_over(floor, rows):
+    """The durable claim: the component-wise maximum of the floor and rows.
+
+    The three ranked axes take their component-wise maximum under the pinned
+    rank order. The blocker comes from the furthest entry: the floor when the
+    floor is the maximum, otherwise the furthest ledger row.
+    """
+    entries = [floor] + list(rows)
+    claim = {}
+    for axis, enum in RANKED_AXES:
+        claim[axis] = max(entries,
+                          key=lambda entry: _rank(enum, entry[axis]))[axis]
+    best = floor
+    best_key = (_rank(FRAME, floor["frame"]), _rank(BOOT, floor["boot"]),
+                _rank(ADMISSION, floor["admission"]))
+    for row in rows:
+        key = (_rank(FRAME, row["frame"]), _rank(BOOT, row["boot"]),
+               _rank(ADMISSION, row["admission"]))
+        if key > best_key:
+            best = row
+            best_key = key
+    claim["blocker"] = best["blocker"]
+    return claim
+
+
+def check_regression(floor, rows, row):
+    """Raise rung-regressed when a run is below the floor or the ledger maximum.
+
+    The floor is tracked separately, so deleting the highest ledger row cannot
+    lower the claim: a run below the floor still fails.
+    """
+    for axis, enum in RANKED_AXES:
+        highest = max([floor[axis]] + [entry[axis] for entry in rows],
+                      key=lambda value: _rank(enum, value))
+        if _rank(enum, row[axis]) < _rank(enum, floor[axis]):
+            raise ReplayError("rung-regressed")
+        if _rank(enum, row[axis]) < _rank(enum, highest):
+            raise ReplayError("rung-regressed")
 
 
 def parse_evidence(data):
@@ -457,6 +535,86 @@ def _read_regular(path):
         os.close(fd)
 
 
+def read_ledger(path):
+    """Read and validate every row of the append-only JSONL ledger.
+
+    A missing ledger is empty. Every row is validated; a malformed row fails
+    the whole ledger as ``ledger-malformed`` and is never skipped or repaired.
+    """
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW)
+    except FileNotFoundError:
+        return []
+    except OSError as error:
+        raise ReplayError("symlink" if error.errno == errno.ELOOP
+                          else "ledger-malformed")
+    try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            raise ReplayError("ledger-malformed")
+        chunks = []
+        while True:
+            chunk = os.read(fd, 65536)
+            if not chunk:
+                break
+            chunks.append(chunk)
+    finally:
+        os.close(fd)
+    rows = []
+    for line in b"".join(chunks).splitlines():
+        if not line.strip():
+            continue
+        try:
+            row = json.loads(line.decode("utf-8"))
+        except (UnicodeDecodeError, ValueError):
+            raise ReplayError("ledger-malformed")
+        _validate_row(row)
+        rows.append(row)
+    return rows
+
+
+def read_floor(floor_path):
+    """Read and validate the tracked floor; a malformed floor is refused.
+
+    The floor is read with the floor-read-specific ``O_NOFOLLOW`` flags and is
+    never written by the harness.
+    """
+    try:
+        data = _read_regular(floor_path)
+    except ReplayError:
+        raise ReplayError("floor-malformed")
+    try:
+        floor = json.loads(data.decode("utf-8"))
+    except (UnicodeDecodeError, ValueError):
+        raise ReplayError("floor-malformed")
+    if not isinstance(floor, dict) or set(floor) != set(FLOOR_KEYS):
+        raise ReplayError("floor-malformed")
+    if floor["schema"] != FLOOR_SCHEMA:
+        raise ReplayError("floor-malformed")
+    for axis, enum in RANKED_AXES:
+        if floor[axis] not in enum:
+            raise ReplayError("floor-malformed")
+    if floor["blocker"] not in BLOCKER:
+        raise ReplayError("floor-malformed")
+    return floor
+
+
+def append_row(path, row):
+    """Append exactly one validated row to the private append-only ledger."""
+    _validate_row(row)
+    ledger_path = ensure_local(path)
+    os.makedirs(os.path.dirname(ledger_path), mode=0o700, exist_ok=True)
+    line = json.dumps(row, sort_keys=True, separators=(",", ":")).encode("utf-8")
+    fd = os.open(
+        ledger_path,
+        os.O_WRONLY | os.O_CREAT | os.O_APPEND | os.O_NOFOLLOW,
+        0o600,
+    )
+    try:
+        os.write(fd, line + b"\n")
+    finally:
+        os.close(fd)
+
+
 def _token_ok(token):
     """A FILE token is a single path component under the cue's own directory."""
     if not token or token in (".", ".."):
@@ -579,7 +737,20 @@ def _parse_args(argv):
     parser.add_argument("--state-dir")
     parser.add_argument("--private", action="store_true")
     parser.add_argument("--authority")
+    parser.add_argument("--ledger")
+    parser.add_argument("--floor")
+    parser.add_argument("--runs", type=int, default=1)
     return parser.parse_args(argv)
+
+
+def _run_once(driver, media_path, mode_flag, args):
+    """Run the driver once and classify its evidence into a row."""
+    child_argv = [
+        driver, "--replay", media_path, str(args.attempts), str(args.ms),
+        "--frames", str(args.frames),
+    ] + mode_flag
+    output = run_bounded_child(child_argv, args.deadline_ms, STDOUT_LIMIT)
+    return classify(parse_evidence(output))
 
 
 def main(argv):
@@ -591,10 +762,16 @@ def main(argv):
     if args.deadline_ms <= MIN_PRODUCTION_DEADLINE_MS:
         sys.stderr.write("replay=error reason=deadline-chain\n")
         return 2
+    if args.runs not in (1, 2):
+        sys.stderr.write("replay=error reason=usage\n")
+        return 2
     if bool(args.ovb) == bool(args.disc):
         sys.stderr.write("replay=error reason=usage\n")
         return 2
     if args.disc and not args.bios:
+        sys.stderr.write("replay=error reason=usage\n")
+        return 2
+    if args.bios and not args.disc:
         sys.stderr.write("replay=error reason=usage\n")
         return 2
 
@@ -615,6 +792,11 @@ def main(argv):
         state_dir = ensure_local(args.state_dir
                                  or os.path.join(repo, ".local", "replay"))
         os.makedirs(state_dir, mode=0o700, exist_ok=True)
+        floor_path = args.floor or os.path.join(repo, "tests", "rung-floor.json")
+        floor = read_floor(floor_path)
+        ledger_path = ensure_local(
+            args.ledger or os.path.join(state_dir, "ledger.jsonl"))
+        existing = read_ledger(ledger_path)
         run_id = "run-%d-%d" % (os.getpid(), time.time_ns())
         stage_dir = ensure_local(os.path.join(state_dir, "staged", run_id))
         os.makedirs(stage_dir, mode=0o700, exist_ok=True)
@@ -626,15 +808,25 @@ def main(argv):
             media_path = stage_disc(args.disc, stage_dir)
             mode_flag = ["--bios", args.bios]
         driver = args.driver or build_driver(repo, state_dir)
-        child_argv = [
-            driver, "--replay", media_path, str(args.attempts), str(args.ms),
-            "--frames", str(args.frames),
-        ] + mode_flag
-        output = run_bounded_child(child_argv, args.deadline_ms, STDOUT_LIMIT)
-        evidence = parse_evidence(output)
-        row = classify(evidence)
+
+        rows = [_run_once(driver, media_path, mode_flag, args)
+                for _ in range(args.runs)]
+        if args.runs == 2:
+            for axis in ("admission", "boot", "frame", "stop", "blocker"):
+                if rows[0][axis] != rows[1][axis]:
+                    sys.stderr.write(
+                        "replay=error reason=two-run-disagreement\n")
+                    return 2
+
+        # Every row must hold the floor and the ledger maximum before any row
+        # is appended, so a regression appends nothing.
+        for row in rows:
+            check_regression(floor, existing, row)
+        for row in rows:
+            append_row(ledger_path, row)
+
         sys.stdout.write(
-            json.dumps(row, sort_keys=True, separators=(",", ":")) + "\n"
+            json.dumps(rows[0], sort_keys=True, separators=(",", ":")) + "\n"
         )
         return 0
     except ReplayError as error:
