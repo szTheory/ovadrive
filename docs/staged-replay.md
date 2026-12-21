@@ -155,7 +155,7 @@ or repaired. The ledger maximum is computed component-wise over `admission`,
 The tracked `tests/rung-floor.json` is the durable public claim:
 
 ```json
-{"schema":"ovadrive-rung-floor/1","admission":"data-read","boot":"not-attempted","frame":"none","blocker":"boot-not-entered"}
+{"schema":"ovadrive-rung-floor/1","admission":"data-read","boot":"returned","frame":"backdrop","blocker":"bios-menu-not-reached"}
 ```
 
 It has exactly the keys `schema`, `admission`, `boot`, `frame` and `blocker`;
@@ -168,6 +168,15 @@ blocker comes from the furthest entry (the floor when the floor is the
 maximum). A run below the floor or below the ledger maximum on any ranked axis
 fails `rung-regressed`. Because the floor is tracked separately, deleting the
 highest ledger row cannot lower the claim: a run below the floor still fails.
+
+## Current claim
+
+As of 2026-12-21 the authorized staged disc (disc-id `bee8f033e486839a`) reaches
+`admission=data-read`, `boot=returned` and `frame=backdrop`; the first remaining
+blocker is `bios-menu-not-reached`. Two independent runs agreed on `admission`,
+`boot`, `frame`, `stop` and `blocker`, and the tracked floor records the same
+axes. The disc-id is the only disc identifier a tracked or planning file carries;
+the title, path and digest stay only in the private authority record.
 
 ## Tests
 
