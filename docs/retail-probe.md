@@ -2,8 +2,8 @@
 
 The retail probe is the only way a private retail run may speak. It starts with
 admission and reports a rung, counts, PC categories and derived properties; it
-never prints the authorized title, a path, a hash, a byte or a frame. The
-authorized title, its image and every raw capture stay in ignored local storage.
+never prints <authorized-title>, a path, a hash, a byte or a frame. The
+<authorized-title>, its image and every raw capture stay in ignored local storage.
 This document defines the record, the rung ladder, the redaction rule and the
 stop rule.
 
@@ -62,7 +62,7 @@ A rung is claimed only when two runs agree. `rung=none` with
 ## Redaction rule
 
 The retail mode emits only a rung, counts, PC categories and derived
-properties. It must not emit the authorized title, a cue or image path, a file
+properties. It must not emit <authorized-title>, a cue or image path, a file
 name, a digest or hash, a raw byte, a frame, a pixel word, or a raw program
 counter. A typed refusal token is the only free-form string it may carry.
 
@@ -78,7 +78,7 @@ authorized cue actually produced, and implements no admission fix.
 
 Private run records and captures are private runtime outputs under `.local/`;
 they are never tracked, packaged or copied into notes. Tracked prose says "the
-authorized title" and carries typed tokens only. The authority record and the
+<authorized-title>" and carries typed tokens only. The authority record and the
 run records live under gitignored `.planning/` and `.local/` paths.
 
 ## Cleared adapter
@@ -115,8 +115,17 @@ track numbers beyond `01`, `INDEX 00` and a second `TRACK`), so that v0.5
 
 Private run records, captures and raw output are private runtime outputs under
 `.local/` and are never tracked, packaged, published or quoted in notes.
-Tracked prose says only "the authorized title" and carries typed tokens,
+Tracked prose says only "<authorized-title>" and carries typed tokens,
 counts and derived properties. The real-value privacy scan reads the authority
 record at run time and fails if the title, image directory or digest appears in
 a tracked file; a planted control proves the scan can fail.
+
+## Historical exposure
+
+Commits `96492a9` and `0e867d4` on `main` are the known historical exposure of
+the `<authorized-title>` value. The current tree is redacted: every occurrence is the
+typed placeholder `<authorized-title>`, and no tracked file carries the value.
+The two commits remain in history; rewriting history is out of scope for this
+phase. The v0.6 replay scan reads the private authority record at run time and
+reports only counts, typed tokens and outcomes.
 

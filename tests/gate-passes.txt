@@ -598,6 +598,13 @@ replay-guard-local-containment
 replay-guard-mode
 replay-guard-no-authority
 replay-guard-symlink
+replay-private-scan-clean
+replay-private-scan-fail-closed
+replay-private-scan-planted-cue
+replay-private-scan-planted-digest
+replay-private-scan-planted-path
+replay-private-scan-planted-title
+replay-private-scan-planted-volume
 replay-schema
 replay-stdout-overflow
 replay-tracer-authored

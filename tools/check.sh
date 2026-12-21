@@ -797,6 +797,24 @@ run_captured "$scratch/replay-guard.tap" \
 stage_end
 fi
 
+# The v0.6 replay privacy scan: the planted controls prove each sentinel class
+# can fail, then the real private record is scanned when it exists. The real
+# scan emits only replay-private-scan=clean or a typed failure and no pass
+# name, so the recorded pass set is unchanged.
+stage_begin replay-private
+run_captured "$scratch/replay-private-control.tap" \
+    sh tests/replay_private_scan.sh --control
+replay_private_found=0
+for replay_private_record in .local/authority/v0.6-replay-*.md; do
+    [ -f "$replay_private_record" ] || continue
+    replay_private_found=1
+    sh tests/replay_private_scan.sh "$replay_private_record"
+done
+if [ "$replay_private_found" -eq 0 ]; then
+    printf '%s\n' 'replay-private-scan=skipped no-record'
+fi
+stage_end
+
 if [ "$posix_runner" = yes ]; then
 stage_begin firmware
 # Independently computed SHA-256 of the 1 MiB image in tests/firmware_runner.sh.
