@@ -10,3 +10,7 @@ bucket=0|1-99|100-999|1000-9999|10000+
 rank-admission=refused<cue-admitted<data-read
 rank-boot=not-attempted<attempted<entered<returned
 rank-frame=none<backdrop<bios-menu<game-screen
+predicate_schema=ovadrive-screen-predicate/1
+predicate_keys=schema,frame-min,stable-min
+predicate_fields=predicate_met,predicate_stable,predicate_frame,boot_before_predicate
+baseline=no-disc|data-read-failed

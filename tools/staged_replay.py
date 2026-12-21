@@ -82,6 +82,15 @@ RENDERER_BLOCKERS = {"vdc": "renderer-vdc", "rainbow": "renderer-rainbow"}
 KEYS = ["schema", "admission", "boot", "frame", "stop", "blocker", "counts"]
 COUNTS_KEYS = ["frames", "sectors"]
 
+# The pre-registered screen predicate config: a private file with exactly these
+# keys, a fixed schema token and two positive integers. The values never enter
+# a tracked file and are never printed.
+PREDICATE_SCHEMA = "ovadrive-screen-predicate/1"
+PREDICATE_KEYS = ["schema", "frame-min", "stable-min"]
+PREDICATE_FIELDS = ["predicate_met", "predicate_stable", "predicate_frame",
+                    "boot_before_predicate"]
+BASELINES = ["no-disc", "data-read-failed"]
+
 # The tracked floor's schema and keys (tests/rung-floor.json).
 FLOOR_SCHEMA = "ovadrive-rung-floor/1"
 FLOOR_KEYS = ["schema", "admission", "boot", "frame", "blocker"]
@@ -93,11 +102,14 @@ ALLOWED_KEYS = frozenset([
     "sectors_bucket", "refusal", "ram_entered", "ram_returned", "frames",
     "frame_nonuniform", "drive_sectors", "outcome", "attempts", "fault", "pc",
     "opcode", "register", "drive-command", "atn", "game_screen", "renderer",
+    "layers", "baseline", "predicate_met", "predicate_stable",
+    "predicate_frame", "boot_before_predicate",
 ])
 INT_KEYS = frozenset([
     "admitted", "data_read", "magic_match", "start_nonzero", "count_in_range",
     "ram_entered", "ram_returned", "frames", "frame_nonuniform", "drive_sectors",
-    "attempts", "game_screen",
+    "attempts", "game_screen", "predicate_met", "predicate_stable",
+    "predicate_frame", "boot_before_predicate",
 ])
 
 
@@ -160,6 +172,10 @@ def classify(evidence):
     renderer = evidence.get("renderer")
     if renderer is not None and renderer not in RENDERERS:
         raise ReplayError("driver-protocol")
+    # A baseline is classified by :func:`classify_baseline`; mixing it into a
+    # screen row is a protocol error.
+    if "baseline" in evidence:
+        raise ReplayError("driver-protocol")
 
     admitted = _flag(evidence, "admitted")
     data_read = _flag(evidence, "data_read")
@@ -169,6 +185,12 @@ def classify(evidence):
     game_screen = _flag(evidence, "game_screen")
     frames = _count(evidence, "frames")
     sectors = _count(evidence, "drive_sectors")
+    predicate_present = any(key in evidence for key in PREDICATE_FIELDS)
+    predicate_met = _flag(evidence, "predicate_met")
+    predicate_stable = _flag(evidence, "predicate_stable")
+    boot_before_predicate = _flag(evidence, "boot_before_predicate")
+    if "predicate_frame" in evidence:
+        _count(evidence, "predicate_frame")
 
     # A renderer blocker is evidence from a completed composition: a token
     # without a data read cannot be derived and is a protocol error.
@@ -205,8 +227,17 @@ def classify(evidence):
     row["admission"] = "data-read"
     if ram_returned and not ram_entered:
         raise ReplayError("inconsistent-return-without-entry")
+    # A game-screen claim needs the registered predicate, the stable window and
+    # the boot provenance, and only a composed (non-uniform) frame can be one.
+    game_screen_accepted = False
     if game_screen:
-        raise ReplayError("game-screen-predicate-absent")
+        if not predicate_present:
+            raise ReplayError("game-screen-predicate-absent")
+        if not (predicate_met and predicate_stable and boot_before_predicate):
+            raise ReplayError("game-screen-without-provenance")
+        if not frame_nonuniform:
+            raise ReplayError("driver-protocol")
+        game_screen_accepted = True
 
     if ram_returned:
         row["boot"] = "returned"
@@ -215,7 +246,9 @@ def classify(evidence):
     else:
         row["boot"] = "attempted"
 
-    if frames == 0:
+    if game_screen_accepted:
+        row["frame"] = "game-screen"
+    elif frames == 0:
         row["frame"] = "none"
     elif frame_nonuniform:
         row["frame"] = "bios-menu"
@@ -243,11 +276,13 @@ def classify(evidence):
         # "reached" is a driver inconsistency, never a boot/frame claim.
         if frames == 0:
             raise ReplayError("reached-without-frame")
-        row["stop"] = "screen-not-reached"
+        row["stop"] = "none" if game_screen_accepted else "screen-not-reached"
     else:
         raise ReplayError("inconsistent-outcome")
 
-    if row["stop"] == "deadline":
+    if game_screen_accepted:
+        row["blocker"] = "none"
+    elif row["stop"] == "deadline":
         row["blocker"] = "deadline"
     elif row["stop"] == "drive-refused":
         row["blocker"] = "drive-refused"
@@ -270,6 +305,39 @@ def classify(evidence):
     else:
         row["blocker"] = "none"
     return row
+
+
+def classify_baseline(evidence):
+    """Classify a no-disc or data-read-failed baseline run.
+
+    A baseline must carry its typed ``baseline`` token and the predicate fields,
+    must report no disc data read (``data_read=0``) and must be
+    ``predicate_met=0``: a baseline that meets the predicate defeats the screen
+    claim, and a baseline that read disc data is not a control.
+    """
+    for key in evidence:
+        if key not in ALLOWED_KEYS:
+            raise ReplayError("driver-protocol")
+    baseline = evidence.get("baseline")
+    if baseline not in BASELINES:
+        raise ReplayError("driver-protocol")
+    for key in PREDICATE_FIELDS:
+        if key not in evidence:
+            raise ReplayError("driver-protocol")
+    if _flag(evidence, "data_read"):
+        raise ReplayError("baseline-mismatch")
+    predicate_met = _flag(evidence, "predicate_met")
+    predicate_stable = _flag(evidence, "predicate_stable")
+    _flag(evidence, "boot_before_predicate")
+    predicate_frame = _count(evidence, "predicate_frame")
+    if predicate_met:
+        raise ReplayError("baseline-predicate-true")
+    return {
+        "baseline": baseline,
+        "predicate_met": 0,
+        "predicate_stable": predicate_stable,
+        "predicate_frame": predicate_frame,
+    }
 
 
 def _rank(enum, value):
@@ -632,6 +700,51 @@ def _read_regular(path):
         os.close(fd)
 
 
+def read_predicate(path):
+    """Read and validate the private screen-predicate config.
+
+    The config has exactly ``schema``, ``frame-min`` and ``stable-min``; the
+    schema token is fixed and both counts are positive integers. A missing,
+    malformed, extra-key, non-positive, path-like or out-of-``.local`` config is
+    the path-free ``predicate-malformed``. The values are never printed.
+    """
+    if not path:
+        raise ReplayError("predicate-malformed")
+    try:
+        resolved = ensure_local(path)
+        data = _read_regular(resolved)
+    except ReplayError:
+        raise ReplayError("predicate-malformed")
+    try:
+        text = data.decode("ascii")
+    except UnicodeDecodeError:
+        raise ReplayError("predicate-malformed")
+    fields = {}
+    for line in text.splitlines():
+        if not line.strip():
+            continue
+        if "=" not in line:
+            raise ReplayError("predicate-malformed")
+        key, value = line.split("=", 1)
+        if key in fields:
+            raise ReplayError("predicate-malformed")
+        fields[key] = value
+    if set(fields) != set(PREDICATE_KEYS):
+        raise ReplayError("predicate-malformed")
+    if fields["schema"] != PREDICATE_SCHEMA:
+        raise ReplayError("predicate-malformed")
+    predicate = {}
+    for key in ("frame-min", "stable-min"):
+        value = fields[key]
+        if not value or any(ch not in "0123456789" for ch in value):
+            raise ReplayError("predicate-malformed")
+        number = int(value, 10)
+        if number <= 0:
+            raise ReplayError("predicate-malformed")
+        predicate[key] = number
+    return predicate
+
+
 def read_ledger(path):
     """Read and validate every row of the append-only JSONL ledger.
 
@@ -873,17 +986,93 @@ def _parse_args(argv):
     parser.add_argument("--ledger")
     parser.add_argument("--floor")
     parser.add_argument("--runs", type=int, default=1)
+    parser.add_argument("--predicate")
+    parser.add_argument("--screen", action="store_true")
     return parser.parse_args(argv)
 
 
-def _run_once(driver, media_path, mode_flag, args):
-    """Run the driver once and classify its evidence into a row."""
+def _run_once(driver, media_path, mode_flag, args, frames=None, extra=None):
+    """Run the driver once and return its parsed evidence dict."""
     child_argv = [
         driver, "--replay", media_path, str(args.attempts), str(args.ms),
-        "--frames", str(args.frames),
-    ] + mode_flag
+        "--frames", str(args.frames if frames is None else frames),
+    ] + mode_flag + list(extra or [])
     output = run_bounded_child(child_argv, args.deadline_ms, STDOUT_LIMIT)
-    return classify(parse_evidence(output))
+    return parse_evidence(output)
+
+
+def _phase_failed(row, reason):
+    """Print the typed phase=failed line: axes and first blocker, no count."""
+    sys.stderr.write(
+        "phase=failed admission=%s boot=%s frame=%s stop=%s "
+        "first-blocker=%s reason=%s\n"
+        % (row["admission"], row["boot"], row["frame"], row["stop"],
+           row["blocker"], reason))
+
+
+def _predicate_result(evidence):
+    """The predicate fields a two-run and baseline comparison needs."""
+    return {
+        "predicate_met": _flag(evidence, "predicate_met"),
+        "predicate_stable": _flag(evidence, "predicate_stable"),
+        "predicate_frame": _count(evidence, "predicate_frame"),
+        "boot_before_predicate": _flag(evidence, "boot_before_predicate"),
+    }
+
+
+def _run_screen(args, media_path, mode_flag, driver, floor, existing,
+                ledger_path, predicate_path):
+    """Two cold screen runs plus both baselines at the pre-registered frame.
+
+    Two rows are appended only when the runs agree on the five axes and the
+    predicate result, both baselines are ``predicate_met=0`` at the same frame
+    and the runs classify as ``frame=game-screen``. Otherwise it prints
+    ``phase=failed`` with the furthest axes and first blocker and appends
+    nothing.
+    """
+    predicate = read_predicate(predicate_path)
+    frame_bound = predicate["frame-min"]
+    extra = ["--screen-predicate", predicate_path]
+
+    rows = []
+    results = []
+    for _ in range(2):
+        evidence = _run_once(driver, media_path, mode_flag, args,
+                             frames=frame_bound, extra=extra)
+        rows.append(classify(evidence))
+        results.append(_predicate_result(evidence))
+
+    axes = ("admission", "boot", "frame", "stop", "blocker")
+    if any(rows[0][axis] != rows[1][axis] for axis in axes) or \
+            results[0] != results[1]:
+        _phase_failed(rows[0], "two-run-disagreement")
+        return 1
+
+    baselines = {}
+    for name in BASELINES:
+        evidence = _run_once(driver, media_path, mode_flag, args,
+                             frames=frame_bound,
+                             extra=extra + ["--baseline", name])
+        baselines[name] = classify_baseline(evidence)
+
+    if any(baseline["predicate_met"] for baseline in baselines.values()):
+        _phase_failed(rows[0], "baseline-predicate-true")
+        return 1
+    if any(baseline["predicate_frame"] != results[0]["predicate_frame"]
+           for baseline in baselines.values()):
+        _phase_failed(rows[0], "baseline-frame-mismatch")
+        return 1
+    if rows[0]["frame"] != "game-screen":
+        _phase_failed(rows[0], rows[0]["blocker"])
+        return 1
+
+    for row in rows:
+        check_regression(floor, existing, row)
+    for row in rows:
+        append_row(ledger_path, row)
+    sys.stdout.write(
+        json.dumps(rows[0], sort_keys=True, separators=(",", ":")) + "\n")
+    return 0
 
 
 def main(argv):
@@ -905,6 +1094,14 @@ def main(argv):
         sys.stderr.write("replay=error reason=usage\n")
         return 2
     if args.bios and not args.disc:
+        sys.stderr.write("replay=error reason=usage\n")
+        return 2
+    if args.screen:
+        if not args.disc or not args.bios or not args.predicate \
+                or not args.private or not args.authority or args.runs != 2:
+            sys.stderr.write("replay=error reason=usage\n")
+            return 2
+    elif args.predicate:
         sys.stderr.write("replay=error reason=usage\n")
         return 2
 
@@ -944,7 +1141,13 @@ def main(argv):
             mode_flag = ["--bios", args.bios]
         driver = args.driver or build_driver(repo, state_dir)
 
-        rows = [_run_once(driver, media_path, mode_flag, args)
+        if args.screen:
+            predicate_path = ensure_local(args.predicate)
+            read_predicate(predicate_path)
+            return _run_screen(args, media_path, mode_flag, driver, floor,
+                               existing, ledger_path, predicate_path)
+
+        rows = [classify(_run_once(driver, media_path, mode_flag, args))
                 for _ in range(args.runs)]
         if args.runs == 2:
             for axis in ("admission", "boot", "frame", "stop", "blocker"):

@@ -26,11 +26,15 @@ rung. Its fields are the admission result (`admitted`, `data_read`,
 `magic_match`, `start_nonzero`, `count_in_range`, `sectors_bucket`,
 `refusal`), the run result (`ram_entered`, `ram_returned`, `frames`,
 `frame_nonuniform`, `drive_sectors`, `outcome`, `attempts`, and the pre-flight
-`renderer`) and, on a guest stop, the typed `fault`, `pc`, `opcode` and the two
-approved extra values (a refused KING `register`, and a refused
-`drive-command` with `atn`). The harness
-stages the input under `.local/replay/staged/<run-id>/`, runs the driver in its
-own process group and parses the one evidence line into a dict.
+`renderer`), the observation `layers=` enablement evidence, the screen predicate
+fields (`predicate_met`, `predicate_stable`, `predicate_frame`,
+`boot_before_predicate`, `game_screen`) and a baseline token (`baseline`) and,
+on a guest stop, the typed `fault`, `pc`, `opcode` and the two approved extra
+values (a refused KING `register`, and a refused `drive-command` with `atn`).
+The harness stages the input under `.local/replay/staged/<run-id>/`, runs the
+driver in its own process group and parses the one evidence line into a dict.
+`predicate_frame` is an exact private count: the harness compares it across runs
+and never prints it.
 
 ## One-line JSON schema
 
@@ -83,7 +87,10 @@ rung. An unknown evidence key, including `rung`, is a `driver-protocol` error.
 | a return without an entry | refused as `inconsistent-return-without-entry` |
 | an unknown outcome | refused as `inconsistent-outcome` |
 | a reached run with zero composed frames | refused as `reached-without-frame` |
-| `game_screen=1` with a data read | refused as `game-screen-predicate-absent` |
+| `game_screen=1` without the predicate evidence | refused as `game-screen-predicate-absent` |
+| `game_screen=1` with `predicate_met`, `predicate_stable` or `boot_before_predicate` false | refused as `game-screen-without-provenance` |
+| `game_screen=1` on a uniform frame | refused as `driver-protocol` |
+| `predicate_met=1`, `predicate_stable=1` and `boot_before_predicate=1` | `frame=game-screen`, `stop=none`, `blocker=none` |
 | `outcome=budget-exhausted` | `stop=deadline` |
 | a drive refusal on an unmapped I/O port | `stop=drive-refused` |
 | a refused KING data access | `stop=kestrel-unimplemented` |
@@ -100,13 +107,59 @@ The blocker precedence is pinned: a stop maps to its own blocker first, then a
 `screen-predicate-absent`. The renderer tokens are the Phase 23 pre-flight's
 decision: a guest that enables VDC or RAINBOW and composes only the backdrop
 has a renderer blocker, never a screen claim. See
-[screen-preflight.md](screen-preflight.md). `frame=game-screen` is unreachable in this phase
-because the Phase 23 predicate does not exist, and a game-screen claim is
+[screen-preflight.md](screen-preflight.md). `frame=game-screen` is reachable only
+through the pre-registered predicate below; a game-screen claim without it is
 refused. `frame-not-composed` stays a pinned value but is unreachable: a reached
 run must have a frame, and a zero-frame budget or guest stop maps to its own
 blocker first. An attempt or runtime budget that ends the run without the frame
 limit is reported as `outcome=budget-exhausted` (exit 4), never as a reached
 run, so a timed-out run cannot record a boot/frame-derived blocker.
+
+## Screen predicate and baselines
+
+A game-screen claim is earned by a pre-registered predicate, never fitted after
+the run. The private config at `.local/replay/screen-predicate.json` holds
+exactly:
+
+```text
+schema=ovadrive-screen-predicate/1
+frame-min=N
+stable-min=M
+```
+
+`frame-min` and `stable-min` are positive integers chosen before the runs. The
+harness reads the config with `ensure_local` and `O_NOFOLLOW`, requires the exact
+keys and the fixed schema token, and refuses a missing, malformed, extra-key,
+non-positive, path-like or out-of-`.local` config as `predicate-malformed`. The
+values are never printed and never enter a tracked file.
+
+The driver reads the same config once and evaluates the predicate on the
+completed frames: `predicate_met=1` only when the frame counter is at or after
+`frame-min`, the composed frame is stable for `stable-min` consecutive frames
+and the last frame is composed (non-uniform); `predicate_stable=1` only when the
+stability window holds; `boot_before_predicate=1` only when the guest entered
+and returned from RAM before the predicate frame. A game-screen claim requires
+all three, and only then is `frame=game-screen` emitted.
+
+Two controls defeat a false positive, sampled at the same frame and with the
+same predicate:
+
+- `--baseline no-disc`: reset with the verified BIOS and no disc.
+- `--baseline data-read-failed`: admit the cue, then reset with the verified
+  BIOS and no disc data.
+
+Both emit `data_read=0` and the predicate fields. A baseline that meets the
+predicate is refused as `baseline-predicate-true`; a data-read-failed baseline
+that read disc data is `baseline-mismatch`; a baseline sampled at a different
+`predicate_frame` from the screen runs is `baseline-frame-mismatch`.
+
+The `--screen` mode runs two cold screen processes and both baselines. It
+appends two ledger rows only when the two runs agree on `admission`, `boot`,
+`frame`, `stop`, `blocker` and the predicate result, both baselines are
+`predicate_met=0` at the same frame and the runs classify as
+`frame=game-screen`. Otherwise it prints `phase=failed` with the furthest axes
+and the first blocker, appends nothing and leaves the tracked floor unchanged.
+A short run is `phase=failed`, never a pass.
 
 ## Deadline chain
 
@@ -156,6 +209,9 @@ harness reads the record `O_NOFOLLOW` and never echoes it.
 staged_replay.py --ovb CONTAINER [--runs N] [--ledger PATH] [--floor PATH]
 staged_replay.py --disc CUE --bios BIOS --private --authority RECORD
                  [--runs N] [--ledger PATH] [--floor PATH]
+staged_replay.py --disc CUE --bios BIOS --private --authority RECORD
+                 --screen --runs 2 --predicate PATH
+                 [--ledger PATH] [--floor PATH]
 ```
 
 | Option | Meaning |
@@ -172,6 +228,8 @@ staged_replay.py --disc CUE --bios BIOS --private --authority RECORD
 | `--attempts N` | the attempt bound (default 200000000) |
 | `--ms MS` | the driver runtime bound (default `120000`) |
 | `--runs N` | `1` or `2`; any other value is a usage refusal |
+| `--predicate PATH` | the private screen-predicate config; accepted only with `--screen` |
+| `--screen` | run two cold screen processes and both baselines; requires `--runs 2` |
 | `--ledger PATH` | the ledger path (default `<state-dir>/ledger.jsonl`) |
 | `--floor PATH` | the tracked floor (default `tests/rung-floor.json`) |
 
@@ -224,9 +282,19 @@ media and no firmware.
   the process-group kill, the stdout bound and the pinned chain constants.
 - `replay-schema`: `tests/replay-schema.txt` matches the harness constants.
 - `replay-classifier-closed-axes`, `replay-classifier-inconsistent-boot`,
-  `replay-classifier-no-game-screen`, `replay-classifier-blocker-precedence`,
+  `replay-classifier-game-screen-predicate`, `replay-classifier-blocker-precedence`,
   `replay-classifier-renderer-blocker`: the classifier table, including the
-  VDC/RAINBOW renderer blockers and their data-read/backdrop precondition.
+  predicate-gated game-screen claim, the VDC/RAINBOW renderer blockers and their
+  data-read/backdrop precondition.
+- `replay-baseline-true`, `replay-baseline-mismatch`, `replay-baseline-false`:
+  a baseline that meets the predicate is refused, a data-read-failed baseline
+  that read data is refused, and a false baseline is accepted.
+- `replay-predicate-true`, `replay-predicate-false`,
+  `replay-predicate-provenance`: the authored container meets a reachable
+  predicate, a short window or an early frame does not, and the container's
+  missing RAM provenance cannot become a screen claim.
+- `replay-screen-runs`: the `--screen` harness appends two rows on agreement and
+  prints `phase=failed` with no rows on disagreement.
 - `replay-ledger-advance`, `replay-ledger-hold`, `replay-ledger-regression`,
   `replay-ledger-malformed`, `replay-ledger-deleted-max`: the five synthetic
   ledger cases, each with a temporary ledger and floor under
@@ -242,9 +310,10 @@ symlink refusal, the CI flag, the dated record and an undated-record refusal
 (`replay-guard-undated-record`). The privacy scan
 (`tests/replay_private_scan.sh`) covers the five sentinel classes and a
 fail-closed control. The `replay` stage of `tools/check.sh` runs the tracer,
-the bounds, the schema, the classifier, the ledger, the two-run and CLI cases
-and the guard; the sanitizers stage builds the driver with Clang ASan/UBSan and
-runs the tracer as `sanitized-replay`.
+the bounds, the schema, the classifier, the ledger, the two-run and CLI cases,
+the screen predicate and baseline cases and the guard; the sanitizers stage
+builds the driver with Clang ASan/UBSan and runs the tracer as
+`sanitized-replay`.
 
 ## Private-run procedure
 
@@ -257,7 +326,11 @@ runs the tracer as `sanitized-replay`.
    requires `admission`, `boot`, `frame`, `stop` and `blocker` to agree; on
    agreement it appends two rows, and on disagreement it prints
    `two-run-disagreement`, appends no row and exits 2.
-4. The real-run executor updates `tests/rung-floor.json` only from the achieved
+4. For a screen attempt, add `--screen --runs 2 --predicate
+   .local/replay/screen-predicate.json`. The harness runs two cold screen
+   processes and both baselines, appends two rows only on a predicate-true,
+   baseline-false agreement and otherwise prints `phase=failed` with no rows.
+5. The real-run executor updates `tests/rung-floor.json` only from the achieved
    axes; the harness never writes it.
 
 When the authority record, disc or BIOS is unavailable, the real run is skipped

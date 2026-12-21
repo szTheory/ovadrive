@@ -72,6 +72,50 @@ print("admitted=1 data_read=1 ram_entered=0 ram_returned=0 frames=1 "
 '''
 
 
+# A stub driver for the screen harness: it emits a predicate-true screen, a
+# predicate-false second run when STUB_DISAGREE is set, and a false baseline.
+SCREEN_STUB = '''#!/usr/bin/env python3
+import os, sys
+args = sys.argv[1:]
+frames = 2
+baseline = None
+for i, a in enumerate(args):
+    if a == "--frames":
+        frames = int(args[i + 1])
+    if a == "--baseline":
+        baseline = args[i + 1]
+layers = "vdc-a=0,vdc-b=0,bg0=0,bg1=0,bg2=0,bg3=0,rainbow=0"
+if baseline is not None:
+    print("admitted=1 data_read=0 ram_entered=0 ram_returned=0 frames=%d "
+          "frame_nonuniform=0 drive_sectors=0 outcome=reached baseline=%s "
+          "predicate_met=0 predicate_stable=0 predicate_frame=%d "
+          "boot_before_predicate=0 game_screen=0 renderer=none layers=%s "
+          "attempts=1" % (frames, baseline, frames, layers))
+    sys.exit(0)
+path = os.environ.get("STUB_COUNTER")
+count = 0
+if path:
+    try:
+        count = int(open(path, encoding="utf-8").read().strip())
+    except (OSError, ValueError):
+        count = 0
+    with open(path, "w", encoding="utf-8") as handle:
+        handle.write(str(count + 1))
+if os.environ.get("STUB_DISAGREE") and count == 1:
+    print("admitted=1 data_read=1 ram_entered=1 ram_returned=1 frames=%d "
+          "frame_nonuniform=0 drive_sectors=0 outcome=reached "
+          "predicate_met=0 predicate_stable=0 predicate_frame=%d "
+          "boot_before_predicate=0 game_screen=0 renderer=none layers=%s "
+          "attempts=1" % (frames, frames, layers))
+else:
+    print("admitted=1 data_read=1 ram_entered=1 ram_returned=1 frames=%d "
+          "frame_nonuniform=1 drive_sectors=0 outcome=reached game_screen=1 "
+          "predicate_met=1 predicate_stable=1 predicate_frame=%d "
+          "boot_before_predicate=1 renderer=king-bg0 layers=%s attempts=1"
+          % (frames, frames, layers))
+'''
+
+
 def repo_root():
     return os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
@@ -153,6 +197,176 @@ def run_tracer(args, harness):
         shutil.rmtree(state_dir, ignore_errors=True)
 
 
+def write_predicate(base, name, frame_min, stable_min):
+    """Write a private predicate config under .local/replay/test-<pid>/."""
+    path = os.path.join(base, name)
+    with open(path, "w", encoding="utf-8") as handle:
+        handle.write("schema=ovadrive-screen-predicate/1\n"
+                     "frame-min=%d\nstable-min=%d\n" % (frame_min, stable_min))
+    return path
+
+
+def run_predicate_driver(harness, driver, ovb, frames, predicate):
+    """Run the driver once with a private predicate and return its evidence."""
+    proc = subprocess.run(
+        [driver, "--replay", ovb, "200000000", "120000",
+         "--frames", str(frames), "--ovb", "--screen-predicate", predicate],
+        capture_output=True, text=True, timeout=120)
+    if proc.returncode != 0:
+        return None
+    return harness.parse_evidence(proc.stdout.encode())
+
+
+def check_predicate_true(harness, args, base):
+    """A stable, composed authored frame meets the registered predicate."""
+    predicate = write_predicate(base, "predicate-true.json", 1, 1)
+    evidence = run_predicate_driver(harness, args.driver, args.ovb, 2,
+                                    predicate)
+    if evidence is None:
+        return fail("replay-predicate-true: the driver exited non-zero")
+    if evidence.get("predicate_met") != 1:
+        return fail("replay-predicate-true: predicate_met")
+    if evidence.get("predicate_stable") != 1:
+        return fail("replay-predicate-true: predicate_stable")
+    print("pass replay-predicate-true")
+    return 0
+
+
+def check_predicate_false(harness, args, base):
+    """A short window or a frame before the minimum is predicate-false."""
+    short = write_predicate(base, "predicate-window.json", 1, 3)
+    evidence = run_predicate_driver(harness, args.driver, args.ovb, 2, short)
+    if evidence is None:
+        return fail("replay-predicate-false: the driver exited non-zero")
+    if evidence.get("predicate_met") != 0 or evidence.get("predicate_stable") != 0:
+        return fail("replay-predicate-false: the short window met the predicate")
+    early = write_predicate(base, "predicate-early.json", 3, 1)
+    evidence = run_predicate_driver(harness, args.driver, args.ovb, 2, early)
+    if evidence is None:
+        return fail("replay-predicate-false: the driver exited non-zero")
+    if evidence.get("predicate_met") != 0:
+        return fail("replay-predicate-false: a frame before the minimum met it")
+    print("pass replay-predicate-false")
+    return 0
+
+
+def check_predicate_provenance(harness, args, base):
+    """The authored container never enters RAM, so it cannot claim a screen."""
+    predicate = write_predicate(base, "predicate-provenance.json", 1, 1)
+    evidence = run_predicate_driver(harness, args.driver, args.ovb, 2,
+                                    predicate)
+    if evidence is None:
+        return fail("replay-predicate-provenance: the driver exited non-zero")
+    if evidence.get("ram_entered") != 0 or evidence.get("ram_returned") != 0:
+        return fail("replay-predicate-provenance: the container entered RAM")
+    if evidence.get("boot_before_predicate") != 0:
+        return fail("replay-predicate-provenance: provenance without RAM")
+    if evidence.get("game_screen") != 0:
+        return fail("replay-predicate-provenance: the driver claimed a screen")
+    # Forcing the claim is refused by the classifier.
+    claim = dict(evidence, game_screen=1)
+    try:
+        harness.classify(claim)
+    except harness.ReplayError as error:
+        if error.reason != "game-screen-without-provenance":
+            return fail("replay-predicate-provenance: %r" % error.reason)
+    else:
+        return fail("replay-predicate-provenance: accepted a screen claim")
+    print("pass replay-predicate-provenance")
+    return 0
+
+
+def check_screen_runs(harness, args, base, scratch):
+    """The screen harness appends two rows on agreement and none on disagreement."""
+    stub = os.path.join(scratch, "screen-driver.py")
+    with open(stub, "w", encoding="utf-8") as handle:
+        handle.write(SCREEN_STUB)
+    os.chmod(stub, 0o755)
+    disc_dir = os.path.join(scratch, "screen-disc")
+    os.makedirs(disc_dir)
+    with open(os.path.join(disc_dir, "disc.bin"), "wb") as handle:
+        handle.write(b"\0" * (2352 * 2))
+    cue = os.path.join(disc_dir, "disc.cue")
+    with open(cue, "w", encoding="utf-8") as handle:
+        handle.write('FILE "disc.bin" BINARY\n  TRACK 01 MODE1/2352\n'
+                     '    INDEX 01 00:00:00\n')
+    bios = os.path.join(scratch, "screen-bios.bin")
+    with open(bios, "wb") as handle:
+        handle.write(b"\0" * (1024 * 1024))
+    predicate = write_predicate(base, "predicate-screen.json", 2, 2)
+    floor = write_floor(base, "screen-floor.json", "refused", "not-attempted",
+                        "none", "admission-refused")
+    authority_dir = os.path.join(repo_root(), ".local", "authority")
+    os.makedirs(authority_dir, mode=0o700, exist_ok=True)
+    authority = os.path.join(
+        authority_dir,
+        "v0.6-replay-%s-%d.md" % (harness.MILESTONE_DATE, os.getpid()))
+    with open(cue, "rb") as handle:
+        cue_sha = hashlib.sha256(handle.read()).hexdigest()
+    with open(authority, "w", encoding="utf-8") as handle:
+        handle.write("date=%s\ncue=%s\ncue-sha256=%s\n"
+                     % (harness.MILESTONE_DATE, cue, cue_sha))
+    os.chmod(authority, 0o600)
+    try:
+        for disagree in (False, True):
+            counter = os.path.join(scratch, "screen-counter-%d" % disagree)
+            ledger = os.path.join(base, "screen-%d.jsonl" % disagree)
+            state = os.path.join(base, "screen-%d-state" % disagree)
+            env = os.environ.copy()
+            env["STUB_COUNTER"] = counter
+            if disagree:
+                env["STUB_DISAGREE"] = "1"
+            proc = run_harness([
+                "--driver", stub, "--disc", cue, "--bios", bios, "--private",
+                "--authority", authority, "--screen", "--runs", "2",
+                "--predicate", predicate, "--ledger", ledger,
+                "--floor", floor, "--state-dir", state,
+            ], env=env)
+            rows = harness.read_ledger(ledger)
+            if disagree:
+                if proc.returncode == 0:
+                    return fail("replay-screen-runs: a disagreement passed")
+                if rows:
+                    return fail("replay-screen-runs: a disagreement appended rows")
+                if "phase=failed" not in proc.stderr:
+                    return fail("replay-screen-runs: no phase=failed")
+            else:
+                if proc.returncode != 0:
+                    sys.stderr.write(proc.stderr)
+                    return fail("replay-screen-runs: the agreement failed")
+                if len(rows) != 2:
+                    return fail("replay-screen-runs: %d rows" % len(rows))
+                if any(row["frame"] != "game-screen" for row in rows):
+                    return fail("replay-screen-runs: not a game screen")
+    finally:
+        try:
+            os.remove(authority)
+        except OSError:
+            pass
+    print("pass replay-screen-runs")
+    return 0
+
+
+def run_screen(args, harness):
+    """The predicate, provenance and two-run screen cases."""
+    if not args.driver or not args.ovb:
+        return fail("replay-predicate-true: --driver and --ovb required")
+    base = os.path.join(repo_root(), ".local", "replay",
+                        "test-%d" % os.getpid())
+    scratch = tempfile.mkdtemp(prefix="ovadrive-replay-screen-")
+    try:
+        os.makedirs(base, mode=0o700, exist_ok=True)
+        status = 0
+        status |= check_predicate_true(harness, args, base)
+        status |= check_predicate_false(harness, args, base)
+        status |= check_predicate_provenance(harness, args, base)
+        status |= check_screen_runs(harness, args, base, scratch)
+        return status
+    finally:
+        shutil.rmtree(base, ignore_errors=True)
+        shutil.rmtree(scratch, ignore_errors=True)
+
+
 def main(argv):
     parser = argparse.ArgumentParser(add_help=True)
     parser.add_argument("--tracer", action="store_true")
@@ -161,6 +375,7 @@ def main(argv):
     parser.add_argument("--classifier", action="store_true")
     parser.add_argument("--ledger", action="store_true")
     parser.add_argument("--runs", action="store_true")
+    parser.add_argument("--screen", action="store_true")
     parser.add_argument("--driver")
     parser.add_argument("--ovb")
     parser.add_argument("--json-out")
@@ -171,7 +386,7 @@ def main(argv):
     # The default witness (no mode flag) is the tracer.
     default_tracer = (args.ovb and args.driver and not args.bounds
                       and not args.schema and not args.classifier
-                      and not args.ledger and not args.runs)
+                      and not args.ledger and not args.runs and not args.screen)
     if args.tracer or default_tracer:
         if not args.driver or not args.ovb:
             return fail("replay-tracer-authored: --driver and --ovb required")
@@ -186,6 +401,8 @@ def main(argv):
         status |= run_ledger(args, harness)
     if args.runs:
         status |= run_runs(args, harness)
+    if args.screen:
+        status |= run_screen(args, harness)
     return status
 
 
@@ -333,6 +550,10 @@ def run_schema(args, harness):
         "rank-admission": "<".join(harness.ADMISSION),
         "rank-boot": "<".join(harness.BOOT),
         "rank-frame": "<".join(harness.FRAME),
+        "predicate_schema": harness.PREDICATE_SCHEMA,
+        "predicate_keys": ",".join(harness.PREDICATE_KEYS),
+        "predicate_fields": ",".join(harness.PREDICATE_FIELDS),
+        "baseline": "|".join(harness.BASELINES),
     }
     for key, value in expected.items():
         if spec.get(key) != value:
@@ -478,25 +699,113 @@ def check_inconsistent(harness):
     return 0
 
 
-def check_no_game_screen(harness):
-    """A game-screen claim is refused and no positive row emits it."""
+def check_game_screen_predicate(harness):
+    """A game-screen claim needs the registered predicate and the provenance."""
+    # Without the predicate evidence a game-screen claim is refused.
     try:
-        harness.classify(data_read_evidence(game_screen=1))
+        harness.classify(data_read_evidence(game_screen=1, ram_entered=1,
+                                            ram_returned=1, frames=2,
+                                            frame_nonuniform=1))
     except harness.ReplayError as error:
         if error.reason != "game-screen-predicate-absent":
-            return fail("replay-classifier-no-game-screen: %r" % error.reason)
+            return fail("replay-classifier-game-screen-predicate: %r"
+                        % error.reason)
     else:
-        return fail("replay-classifier-no-game-screen: accepted a game screen")
-    # Every reachable positive frame is one of the three non-game values. A
-    # zero-frame run is a budget outcome, not a reached one.
-    for frames, nonuniform in ((0, 0), (1, 0), (1, 1)):
-        evidence = data_read_evidence(frames=frames, frame_nonuniform=nonuniform)
-        if frames == 0:
-            evidence["outcome"] = "budget-exhausted"
-        row = harness.classify(evidence)
-        if row["frame"] == "game-screen":
-            return fail("replay-classifier-no-game-screen: emitted game-screen")
-    print("pass replay-classifier-no-game-screen")
+        return fail("replay-classifier-game-screen-predicate: accepted no "
+                    "predicate")
+    # With the predicate, the stable window and the provenance it is a screen.
+    accepted = harness.classify(data_read_evidence(
+        ram_entered=1, ram_returned=1, frames=2, frame_nonuniform=1,
+        game_screen=1, predicate_met=1, predicate_stable=1,
+        predicate_frame=2, boot_before_predicate=1))
+    if accepted != expected_row("data-read", "returned", "game-screen", "none",
+                                "none", "1-99", "0"):
+        return fail("replay-classifier-game-screen-predicate: %r" % accepted)
+    # Each missing predicate or provenance bit is refused.
+    missing = [
+        {"predicate_stable": 0},
+        {"boot_before_predicate": 0},
+        {"predicate_met": 0},
+    ]
+    for override in missing:
+        evidence = data_read_evidence(
+            ram_entered=1, ram_returned=1, frames=2, frame_nonuniform=1,
+            game_screen=1, predicate_met=1, predicate_stable=1,
+            predicate_frame=2, boot_before_predicate=1)
+        evidence.update(override)
+        try:
+            harness.classify(evidence)
+        except harness.ReplayError as error:
+            if error.reason != "game-screen-without-provenance":
+                return fail("replay-classifier-game-screen-predicate: %r"
+                            % error.reason)
+        else:
+            return fail("replay-classifier-game-screen-predicate: accepted %r"
+                        % override)
+    # A uniform backdrop can never be a game screen.
+    try:
+        harness.classify(data_read_evidence(
+            ram_entered=1, ram_returned=1, frames=2, frame_nonuniform=0,
+            game_screen=1, predicate_met=1, predicate_stable=1,
+            predicate_frame=2, boot_before_predicate=1))
+    except harness.ReplayError as error:
+        if error.reason != "driver-protocol":
+            return fail("replay-classifier-game-screen-predicate: %r"
+                        % error.reason)
+    else:
+        return fail("replay-classifier-game-screen-predicate: accepted a "
+                    "uniform backdrop")
+    print("pass replay-classifier-game-screen-predicate")
+    return 0
+
+
+def baseline_evidence(**overrides):
+    """A complete baseline evidence dict with the given overrides."""
+    evidence = {
+        "admitted": 1,
+        "data_read": 0,
+        "ram_entered": 0,
+        "ram_returned": 0,
+        "frames": 2,
+        "frame_nonuniform": 0,
+        "drive_sectors": 0,
+        "outcome": "reached",
+        "baseline": "no-disc",
+        "predicate_met": 0,
+        "predicate_stable": 0,
+        "predicate_frame": 2,
+        "boot_before_predicate": 0,
+    }
+    evidence.update(overrides)
+    return evidence
+
+
+def check_baseline_refusals(harness):
+    """A baseline that meets the predicate or reads data is refused."""
+    # A baseline that meets the predicate defeats the screen claim.
+    try:
+        harness.classify_baseline(baseline_evidence(predicate_met=1))
+    except harness.ReplayError as error:
+        if error.reason != "baseline-predicate-true":
+            return fail("replay-baseline-true: %r" % error.reason)
+    else:
+        return fail("replay-baseline-true: accepted a true baseline")
+    print("pass replay-baseline-true")
+    # A data-read-failed baseline that read disc data is not a control.
+    try:
+        harness.classify_baseline(baseline_evidence(
+            baseline="data-read-failed", data_read=1))
+    except harness.ReplayError as error:
+        if error.reason != "baseline-mismatch":
+            return fail("replay-baseline-mismatch: %r" % error.reason)
+    else:
+        return fail("replay-baseline-mismatch: accepted a readable baseline")
+    print("pass replay-baseline-mismatch")
+    # A complete false baseline is accepted and keeps its private frame.
+    result = harness.classify_baseline(baseline_evidence())
+    if result["predicate_met"] != 0 or result["predicate_frame"] != 2:
+        return fail("replay-baseline-false: %r" % result)
+    print("pass replay-baseline-false")
     return 0
 
 
@@ -591,7 +900,8 @@ def run_classifier(args, harness):
     status = 0
     status |= check_closed_axes(harness)
     status |= check_inconsistent(harness)
-    status |= check_no_game_screen(harness)
+    status |= check_game_screen_predicate(harness)
+    status |= check_baseline_refusals(harness)
     status |= check_blocker_precedence(harness)
     status |= check_renderer_blocker(harness)
     return status

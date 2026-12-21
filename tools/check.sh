@@ -796,6 +796,9 @@ run_captured "$scratch/replay-ledger.tap" \
 run_captured "$scratch/replay-runs.tap" \
     python3 tests/staged_replay_witness.py --runs \
     --driver "$scratch/replay-driver" --ovb "$scratch/boot/ovaboot1.ovb"
+run_captured "$scratch/replay-screen.tap" \
+    python3 tests/staged_replay_witness.py --screen \
+    --driver "$scratch/replay-driver" --ovb "$scratch/boot/ovaboot1.ovb"
 run_captured "$scratch/replay-guard.tap" \
     sh tests/replay_guard_witness.sh "$scratch/replay-driver" \
     "$scratch/boot/ovaboot1.ovb"

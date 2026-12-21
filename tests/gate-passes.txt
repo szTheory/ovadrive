@@ -587,11 +587,15 @@ release-notes-missing-authored
 release-notes-missing-file
 release-notes-stale-version
 release-notes-stock-claim
+replay-baseline-false
+replay-baseline-mismatch
+replay-baseline-true
 replay-budget-exhausted
 replay-classifier-blocker-precedence
 replay-classifier-closed-axes
+replay-classifier-game-screen-predicate
 replay-classifier-inconsistent-boot
-replay-classifier-no-game-screen
+replay-classifier-renderer-blocker
 replay-cli-real-path
 replay-deadline-chain
 replay-deadline-kill
@@ -606,6 +610,9 @@ replay-ledger-deleted-max
 replay-ledger-hold
 replay-ledger-malformed
 replay-ledger-regression
+replay-predicate-false
+replay-predicate-provenance
+replay-predicate-true
 replay-private-scan-clean
 replay-private-scan-fail-closed
 replay-private-scan-planted-cue
@@ -616,6 +623,7 @@ replay-private-scan-planted-volume
 replay-runs-agree
 replay-runs-disagree
 replay-schema
+replay-screen-runs
 replay-stdout-overflow
 replay-tracer-authored
 request sense clears the pending sense

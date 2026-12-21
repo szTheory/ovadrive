@@ -21,6 +21,7 @@
 #include "ovadrive_sha256.h"
 #include "pcfx_disc.h"
 #include "pcfx_machine.h"
+#include "pcfx_video.h"
 
 #include <errno.h>
 #include <fcntl.h>
@@ -57,10 +58,22 @@ enum exit_status {
     EXIT_DATA_READ_FAILED = 5
 };
 
+/* The pre-registered screen predicate, read once from a private config. The
+ * values never leave this process except as a typed boolean and an exact
+ * private frame count the harness compares and never prints. */
+struct screen_predicate {
+    bool present;
+    uint32_t frame_min;
+    uint32_t stable_min;
+};
+
 struct run_spec {
     uint32_t attempts;
     uint32_t milliseconds;
     uint32_t frames;
+    struct screen_predicate predicate;
+    /* NULL for a screen run; "no-disc" or "data-read-failed" for a baseline. */
+    const char *baseline;
 };
 
 struct admission {
@@ -182,6 +195,100 @@ static bool parse_u32(const char *input, uint32_t *value)
         return false;
     }
     *value = (uint32_t)parsed;
+    return true;
+}
+
+/* Read the private predicate config once: exactly ``schema``, ``frame-min``
+ * and ``stable-min``, the schema token and two positive integers. A missing,
+ * malformed, extra-key or non-positive config is refused; the values are never
+ * printed. The harness validates the same file before the driver runs. */
+static bool read_predicate(const char *path, struct screen_predicate *predicate)
+{
+    enum { PREDICATE_MAX_BYTES = 256 };
+    char buffer[PREDICATE_MAX_BYTES + 1];
+    size_t offset = 0U;
+    size_t length;
+    bool have_schema = false;
+    bool have_frame_min = false;
+    bool have_stable_min = false;
+    int flags = O_RDONLY | O_NONBLOCK;
+    int fd;
+    char *cursor;
+
+    memset(predicate, 0, sizeof(*predicate));
+#if defined(O_NOFOLLOW)
+    flags |= O_NOFOLLOW;
+#endif
+    fd = open(path, flags);
+    if (fd < 0) {
+        return false;
+    }
+    while (offset < PREDICATE_MAX_BYTES) {
+        ssize_t count = read(fd, buffer + offset, PREDICATE_MAX_BYTES - offset);
+        if (count < 0) {
+            (void)close(fd);
+            return false;
+        }
+        if (count == 0) {
+            break;
+        }
+        offset += (size_t)count;
+    }
+    (void)close(fd);
+    buffer[offset] = '\0';
+    /* Reject a file larger than the bound rather than silently truncating it. */
+    if (offset == PREDICATE_MAX_BYTES) {
+        return false;
+    }
+    length = offset;
+    cursor = buffer;
+    while (length > 0U) {
+        char *line = cursor;
+        char *newline = strchr(cursor, '\n');
+        size_t line_length = newline == NULL ? length : (size_t)(newline - cursor);
+        char *equals;
+
+        if (newline == NULL) {
+            cursor += length;
+            length = 0U;
+        } else {
+            cursor = newline + 1;
+            length -= line_length + 1U;
+        }
+        if (line_length == 0U) {
+            continue;
+        }
+        line[line_length] = '\0';
+        equals = strchr(line, '=');
+        if (equals == NULL || equals == line) {
+            return false;
+        }
+        *equals = '\0';
+        if (strcmp(line, "schema") == 0) {
+            if (have_schema || strcmp(equals + 1, "ovadrive-screen-predicate/1") != 0) {
+                return false;
+            }
+            have_schema = true;
+        } else if (strcmp(line, "frame-min") == 0) {
+            if (have_frame_min || !parse_u32(equals + 1, &predicate->frame_min) ||
+                predicate->frame_min == 0U) {
+                return false;
+            }
+            have_frame_min = true;
+        } else if (strcmp(line, "stable-min") == 0) {
+            if (have_stable_min || !parse_u32(equals + 1, &predicate->stable_min) ||
+                predicate->stable_min == 0U) {
+                return false;
+            }
+            have_stable_min = true;
+        } else {
+            return false;
+        }
+    }
+    if (!have_schema || !have_frame_min || !have_stable_min) {
+        return false;
+    }
+    predicate->present = true;
     return true;
 }
 
@@ -328,30 +435,73 @@ static bool elapsed_ms_exceeded(const struct timespec *start, uint32_t limit)
     return elapsed_ns >= (int64_t)limit * INT64_C(1000000);
 }
 
+/* The observation block's enabled layers, in the pinned reporting order. */
+static void print_layers(const struct pcfx_video_observation *observation)
+{
+    printf("layers=vdc-a=%u,vdc-b=%u,bg0=%u,bg1=%u,bg2=%u,bg3=%u,rainbow=%u",
+           observation->vdc_enabled[0] ? 1U : 0U,
+           observation->vdc_enabled[1] ? 1U : 0U,
+           observation->bg_enabled[0] ? 1U : 0U,
+           observation->bg_enabled[1] ? 1U : 0U,
+           observation->bg_enabled[2] ? 1U : 0U,
+           observation->bg_enabled[3] ? 1U : 0U,
+           observation->rainbow_layer_enable ? 1U : 0U);
+}
+
+/* The renderer the composed frame exercised. A KING BG0 layer that composed a
+ * non-uniform frame is king-bg0; an enabled VDC or RAINBOW layer that left the
+ * frame a uniform backdrop is a renderer blocker; anything else is none. */
+static const char *renderer_name(const struct pcfx_video_observation *observation,
+                                 bool frame_nonuniform)
+{
+    if (observation->bg_enabled[0] && frame_nonuniform) {
+        return "king-bg0";
+    }
+    if ((observation->vdc_enabled[0] || observation->vdc_enabled[1]) &&
+        !frame_nonuniform) {
+        return "vdc";
+    }
+    if (observation->rainbow_layer_enable && !frame_nonuniform) {
+        return "rainbow";
+    }
+    return "none";
+}
+
 /* Reset the machine with the authored loader (container) or the verified BIOS,
- * load the admitted disc view, enable the frame seam and step until the frame
- * limit, the attempt budget or the runtime limit. Evidence is printed as a
- * fragment after the admission fields; the caller adds the newline. */
+ * optionally load the admitted disc view, enable the frame seam and observation
+ * block, and step until the frame limit, the attempt budget or the runtime
+ * limit. Evidence is printed as a fragment after the admission fields; the
+ * caller adds the newline. A baseline runs the BIOS with no disc data. */
 static int run_replay(struct ovadrive_media *media, const uint8_t *bios,
-                      const struct run_spec *spec)
+                      const struct run_spec *spec, bool load_disc)
 {
     struct pcfx_machine *machine;
     struct pcfx_video_frame_view view;
     struct timespec start;
     uint32_t *pixels;
+    uint32_t *previous;
     const uint8_t *rom;
     size_t rom_size;
     uint64_t last_counter = 0U;
     uint32_t attempts = 0U;
     uint32_t frames = 0U;
+    uint32_t stable_run = 0U;
+    uint32_t ram_entered_frame = 0U;
+    uint32_t ram_returned_frame = 0U;
+    bool have_previous = false;
+    bool last_nonuniform = false;
     bool ram_entered = false;
     bool ram_returned = false;
     bool frame_nonuniform = false;
     bool reached = false;
+    bool predicate_met = false;
+    bool predicate_stable = false;
+    bool boot_before_predicate = false;
+    bool game_screen = false;
     const char *outcome = "reached";
     int status = EXIT_REACHED;
 
-    if (media->loader != NULL && media->loader_size != 0U) {
+    if (load_disc && media->loader != NULL && media->loader_size != 0U) {
         rom = media->loader;
         rom_size = media->loader_size;
     } else {
@@ -361,13 +511,18 @@ static int run_replay(struct ovadrive_media *media, const uint8_t *bios,
 
     machine = malloc(sizeof(*machine));
     pixels = malloc((size_t)PCFX_VIDEO_FRAME_MAX_PIXELS * sizeof(*pixels));
-    if (machine == NULL || pixels == NULL) {
+    previous = malloc((size_t)PCFX_VIDEO_FRAME_MAX_PIXELS * sizeof(*previous));
+    if (machine == NULL || pixels == NULL || previous == NULL) {
         printf(" outcome=host-error reason=allocation");
         status = EXIT_HOST_ERROR;
         goto done;
     }
-    if (rom == NULL || !pcfx_machine_reset(machine, rom, rom_size) ||
-        !pcfx_machine_load_disc(machine, &media->view)) {
+    if (rom == NULL || !pcfx_machine_reset(machine, rom, rom_size)) {
+        printf(" outcome=host-error reason=setup");
+        status = EXIT_HOST_ERROR;
+        goto done;
+    }
+    if (load_disc && !pcfx_machine_load_disc(machine, &media->view)) {
         printf(" outcome=host-error reason=setup");
         status = EXIT_HOST_ERROR;
         goto done;
@@ -378,6 +533,7 @@ static int run_replay(struct ovadrive_media *media, const uint8_t *bios,
         goto done;
     }
     machine->video_frame.enabled = true;
+    machine->video_observation.enabled = true;
 
     while (attempts < spec->attempts) {
         if (elapsed_ms_exceeded(&start, spec->milliseconds)) {
@@ -391,9 +547,11 @@ static int run_replay(struct ovadrive_media *media, const uint8_t *bios,
         }
         if (!ram_entered && machine->pc < PCFX_RAM_SIZE) {
             ram_entered = true;
+            ram_entered_frame = frames;
         }
         if (ram_entered && !ram_returned && machine->pc >= PCFX_ROM_BASE) {
             ram_returned = true;
+            ram_returned_frame = frames;
         }
         if (machine->video_frame.counter != last_counter) {
             last_counter = machine->video_frame.counter;
@@ -405,9 +563,20 @@ static int run_replay(struct ovadrive_media *media, const uint8_t *bios,
                 goto done;
             }
             ++frames;
-            if (!frame_nonuniform && !frame_uniform(pixels, view.pixel_count)) {
+            last_nonuniform = !frame_uniform(pixels, view.pixel_count);
+            if (!frame_nonuniform && last_nonuniform) {
                 frame_nonuniform = true;
             }
+            /* The stability window counts consecutive identical composed
+             * frames; a different frame restarts it at one. */
+            if (have_previous &&
+                pcfx_video_frame_stable(previous, pixels, view.pixel_count)) {
+                ++stable_run;
+            } else {
+                stable_run = 1U;
+            }
+            have_previous = true;
+            memcpy(previous, pixels, view.pixel_count * sizeof(*pixels));
         }
         if (frames >= spec->frames) {
             reached = true;
@@ -422,10 +591,35 @@ static int run_replay(struct ovadrive_media *media, const uint8_t *bios,
         outcome = "budget-exhausted";
     }
 
+    /* The predicate is evaluated on the completed frames. It needs the frame
+     * bound, a stable window and a composed (non-uniform) frame; the boot
+     * provenance needs the RAM entry and return observed before that frame. */
+    if (spec->predicate.present) {
+        predicate_stable = stable_run >= spec->predicate.stable_min;
+        predicate_met = frames >= spec->predicate.frame_min &&
+                        predicate_stable && last_nonuniform;
+        boot_before_predicate = predicate_met && ram_entered && ram_returned &&
+                                ram_entered_frame < frames &&
+                                ram_returned_frame < frames;
+        game_screen = predicate_met && predicate_stable && boot_before_predicate;
+    }
+
     printf(" ram_entered=%d ram_returned=%d frames=%" PRIu32
            " frame_nonuniform=%d drive_sectors=%" PRIu32 " outcome=%s",
            ram_entered ? 1 : 0, ram_returned ? 1 : 0, frames,
            frame_nonuniform ? 1 : 0, machine->drive.sectors_served, outcome);
+    if (spec->baseline != NULL) {
+        printf(" baseline=%s data_read=0", spec->baseline);
+    }
+    if (spec->predicate.present) {
+        printf(" predicate_met=%d predicate_stable=%d predicate_frame=%" PRIu32
+               " boot_before_predicate=%d game_screen=%d",
+               predicate_met ? 1 : 0, predicate_stable ? 1 : 0, frames,
+               boot_before_predicate ? 1 : 0, game_screen ? 1 : 0);
+    }
+    printf(" renderer=%s ", renderer_name(&machine->video_observation,
+                                          last_nonuniform));
+    print_layers(&machine->video_observation);
     if (!reached && strcmp(outcome, "guest-stop") == 0) {
         print_guest_stop(&machine->stop);
         status = EXIT_GUEST_STOP;
@@ -435,6 +629,7 @@ static int run_replay(struct ovadrive_media *media, const uint8_t *bios,
     printf(" attempts=%" PRIu32, attempts);
 
 done:
+    free(previous);
     free(pixels);
     free(machine);
     return status;
@@ -447,16 +642,20 @@ static void watchdog(int signal_number)
     _Exit(EXIT_BUDGET);
 }
 
-/* Parse the replay tail: ATTEMPTS MS --frames N (--ovb | --bios BIOS). The
- * media path is always the first positional; --ovb means the media is an
- * authored container and --bios names the firmware for a cue. */
+/* Parse the replay tail: ATTEMPTS MS --frames N (--ovb | --bios BIOS)
+ * [--screen-predicate PATH] [--baseline no-disc|data-read-failed]. The media
+ * path is always the first positional; --ovb means the media is an authored
+ * container and --bios names the firmware for a cue. */
 static bool parse_replay(int argc, char **argv, struct run_spec *spec,
-                         bool *container, const char **bios)
+                         bool *container, const char **bios,
+                         const char **predicate_path)
 {
     bool have_frames = false;
 
     *container = false;
     *bios = NULL;
+    *predicate_path = NULL;
+    spec->baseline = NULL;
     if (argc < 7 || strcmp(argv[1], "--replay") != 0 ||
         !parse_u32(argv[3], &spec->attempts) || spec->attempts == 0U ||
         spec->attempts > MAX_ATTEMPTS ||
@@ -483,9 +682,26 @@ static bool parse_replay(int argc, char **argv, struct run_spec *spec,
                 return false;
             }
             *bios = argv[++i];
+        } else if (strcmp(argv[i], "--screen-predicate") == 0) {
+            if (*predicate_path != NULL || i + 1 >= argc) {
+                return false;
+            }
+            *predicate_path = argv[++i];
+        } else if (strcmp(argv[i], "--baseline") == 0) {
+            if (spec->baseline != NULL || i + 1 >= argc) {
+                return false;
+            }
+            spec->baseline = argv[++i];
+            if (strcmp(spec->baseline, "no-disc") != 0 &&
+                strcmp(spec->baseline, "data-read-failed") != 0) {
+                return false;
+            }
         } else {
             return false;
         }
+    }
+    if (spec->baseline != NULL && *container) {
+        return false;
     }
     return have_frames && (*container || *bios != NULL);
 }
@@ -499,13 +715,21 @@ int main(int argc, char **argv)
     uint8_t *bios_bytes = NULL;
     bool container = false;
     const char *bios_path = NULL;
+    const char *predicate_path = NULL;
     bool admit = argc == 3 && strcmp(argv[1], "--admit") == 0;
-    bool replay = parse_replay(argc, argv, &spec, &container, &bios_path);
+    bool replay = parse_replay(argc, argv, &spec, &container, &bios_path,
+                               &predicate_path);
     int status;
 
     if (!admit && !replay) {
         puts("outcome=host-error reason=usage");
         return EXIT_HOST_ERROR;
+    }
+    if (replay && predicate_path != NULL) {
+        if (!read_predicate(predicate_path, &spec.predicate)) {
+            puts("outcome=host-error reason=predicate");
+            return EXIT_HOST_ERROR;
+        }
     }
     if (sigemptyset(&action.sa_mask) != 0 ||
         sigaction(SIGALRM, &action, NULL) != 0) {
@@ -547,6 +771,29 @@ int main(int argc, char **argv)
         }
     }
 
+    /* A baseline runs the verified BIOS with no disc data. The no-disc
+     * baseline never opens the media; the data-read-failed baseline admits the
+     * cue to prove the media is authorized, then loads no disc data. */
+    if (spec.baseline != NULL) {
+        if (strcmp(spec.baseline, "data-read-failed") == 0) {
+            result = admit_media(argv[2], container, &media);
+            if (!result.admitted) {
+                print_admission(&result);
+                putchar('\n');
+                ovadrive_media_close(&media);
+                free(bios_bytes);
+                status = EXIT_REFUSED;
+                goto flush;
+            }
+        }
+        printf("admitted=1");
+        status = run_replay(&media, bios_bytes, &spec, false);
+        putchar('\n');
+        ovadrive_media_close(&media);
+        free(bios_bytes);
+        goto flush;
+    }
+
     result = admit_media(argv[2], container, &media);
     print_admission(&result);
     if (!result.admitted) {
@@ -564,7 +811,7 @@ int main(int argc, char **argv)
         goto flush;
     }
 
-    status = run_replay(&media, bios_bytes, &spec);
+    status = run_replay(&media, bios_bytes, &spec, true);
     putchar('\n');
     ovadrive_media_close(&media);
     free(bios_bytes);
