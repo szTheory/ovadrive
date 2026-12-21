@@ -40,6 +40,34 @@ sys.stdout.buffer.write(b"x" * (1024 * 1024))
 sys.stdout.buffer.flush()
 """
 
+# A stub driver that emits different evidence on its second invocation.
+DISAGREE_STUB = '''#!/usr/bin/env python3
+import os
+path = os.environ["STUB_COUNTER"]
+try:
+    count = int(open(path, encoding="utf-8").read().strip())
+except (OSError, ValueError):
+    count = 0
+with open(path, "w", encoding="utf-8") as handle:
+    handle.write(str(count + 1))
+base = ("admitted=1 data_read=1 ram_entered=0 ram_returned=0 frames=0 "
+        "frame_nonuniform=0 drive_sectors=0 attempts=1")
+if count == 0:
+    print(base + " outcome=reached")
+else:
+    print(base + " outcome=budget-exhausted")
+'''
+
+# A stub driver that records its argv and emits one data-read evidence line.
+RECORD_STUB = '''#!/usr/bin/env python3
+import os
+import sys
+with open(os.environ["STUB_ARGV"], "w", encoding="utf-8") as handle:
+    handle.write("\\n".join(sys.argv))
+print("admitted=1 data_read=1 ram_entered=0 ram_returned=0 frames=0 "
+      "frame_nonuniform=0 drive_sectors=0 outcome=reached attempts=1")
+'''
+
 
 def repo_root():
     return os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -122,6 +150,7 @@ def main(argv):
     parser.add_argument("--schema", action="store_true")
     parser.add_argument("--classifier", action="store_true")
     parser.add_argument("--ledger", action="store_true")
+    parser.add_argument("--runs", action="store_true")
     parser.add_argument("--driver")
     parser.add_argument("--ovb")
     parser.add_argument("--json-out")
@@ -129,10 +158,10 @@ def main(argv):
 
     harness = load_harness()
     status = 0
-    # The default witness (no bounds/schema/classifier/ledger flag) is the tracer.
+    # The default witness (no mode flag) is the tracer.
     default_tracer = (args.ovb and args.driver and not args.bounds
                       and not args.schema and not args.classifier
-                      and not args.ledger)
+                      and not args.ledger and not args.runs)
     if args.tracer or default_tracer:
         if not args.driver or not args.ovb:
             return fail("replay-tracer-authored: --driver and --ovb required")
@@ -145,6 +174,8 @@ def main(argv):
         status |= run_classifier(args, harness)
     if args.ledger:
         status |= run_ledger(args, harness)
+    if args.runs:
+        status |= run_runs(args, harness)
     return status
 
 
@@ -677,6 +708,157 @@ def run_ledger(args, harness):
         return status
     finally:
         shutil.rmtree(base, ignore_errors=True)
+
+
+def harness_path():
+    return os.path.join(repo_root(), "tools", "staged_replay.py")
+
+
+def run_harness(argv, env=None, timeout=120):
+    """Run the harness CLI as its own process with captured output."""
+    return subprocess.run(
+        [sys.executable, harness_path()] + argv,
+        capture_output=True, text=True, timeout=timeout, env=env)
+
+
+def check_runs_agree(harness, args, base):
+    """Two runs on the authored container agree and append two rows."""
+    floor = write_floor(base, "runs-floor.json", "refused", "not-attempted",
+                        "none", "admission-refused")
+    ledger = os.path.join(base, "runs-agree.jsonl")
+    state = os.path.join(base, "runs-agree-state")
+    proc = run_harness([
+        "--driver", args.driver, "--ovb", args.ovb, "--runs", "2",
+        "--frames", "1", "--ledger", ledger, "--floor", floor,
+        "--state-dir", state,
+    ])
+    if proc.returncode != 0:
+        sys.stderr.write(proc.stderr)
+        return fail("replay-runs-agree: harness exited %d" % proc.returncode)
+    rows = harness.read_ledger(ledger)
+    if len(rows) != 2:
+        return fail("replay-runs-agree: %d rows" % len(rows))
+    axes = ("admission", "boot", "frame", "stop", "blocker")
+    if any(rows[0][axis] != rows[1][axis] for axis in axes):
+        return fail("replay-runs-agree: the two rows disagree")
+    lines = [line for line in proc.stdout.splitlines() if line.strip()]
+    if len(lines) != 1:
+        return fail("replay-runs-agree: %d lines" % len(lines))
+    print("pass replay-runs-agree")
+    return 0
+
+
+def check_runs_disagree(harness, args, base, scratch):
+    """A second invocation with different evidence appends no row."""
+    stub = os.path.join(scratch, "disagree-driver.py")
+    counter = os.path.join(scratch, "disagree-counter")
+    with open(stub, "w", encoding="utf-8") as handle:
+        handle.write(DISAGREE_STUB)
+    os.chmod(stub, 0o755)
+    floor = write_floor(base, "disagree-floor.json", "refused",
+                        "not-attempted", "none", "admission-refused")
+    ledger = os.path.join(base, "runs-disagree.jsonl")
+    state = os.path.join(base, "runs-disagree-state")
+    env = os.environ.copy()
+    env["STUB_COUNTER"] = counter
+    proc = run_harness([
+        "--driver", stub, "--ovb", args.ovb, "--runs", "2", "--frames", "1",
+        "--ledger", ledger, "--floor", floor, "--state-dir", state,
+    ], env=env)
+    if proc.returncode != 2 or \
+            "reason=two-run-disagreement" not in proc.stderr:
+        return fail("replay-runs-disagree: %d %r"
+                    % (proc.returncode, proc.stderr))
+    if os.path.exists(ledger) and os.path.getsize(ledger) != 0:
+        return fail("replay-runs-disagree: a row was appended")
+    print("pass replay-runs-disagree")
+    return 0
+
+
+def check_cli_real_path(harness, args, base, scratch):
+    """The --disc --bios path passes the staged cue and the BIOS to the driver."""
+    stub = os.path.join(scratch, "record-driver.py")
+    argv_out = os.path.join(scratch, "recorded-argv")
+    with open(stub, "w", encoding="utf-8") as handle:
+        handle.write(RECORD_STUB)
+    os.chmod(stub, 0o755)
+    disc_dir = os.path.join(scratch, "disc")
+    os.makedirs(disc_dir)
+    with open(os.path.join(disc_dir, "disc.bin"), "wb") as handle:
+        handle.write(b"\0" * (2352 * 2))
+    cue = os.path.join(disc_dir, "disc.cue")
+    with open(cue, "w", encoding="utf-8") as handle:
+        handle.write('FILE "disc.bin" BINARY\n  TRACK 01 MODE1/2352\n'
+                     '    INDEX 01 00:00:00\n')
+    bios = os.path.join(scratch, "bios.bin")
+    with open(bios, "wb") as handle:
+        handle.write(b"\0" * (1024 * 1024))
+    authority_dir = os.path.join(repo_root(), ".local", "authority")
+    os.makedirs(authority_dir, mode=0o700, exist_ok=True)
+    authority = os.path.join(authority_dir,
+                             "v0.6-replay-test-%d.md" % os.getpid())
+    with open(authority, "w", encoding="utf-8") as handle:
+        handle.write("authored test record\n")
+    os.chmod(authority, 0o600)
+    floor = write_floor(base, "real-floor.json", "refused", "not-attempted",
+                        "none", "admission-refused")
+    ledger = os.path.join(base, "real-path.jsonl")
+    state = os.path.join(base, "real-path-state")
+    env = os.environ.copy()
+    env["CI"] = "1"
+    env["STUB_ARGV"] = argv_out
+    try:
+        proc = run_harness([
+            "--driver", stub, "--disc", cue, "--bios", bios, "--private",
+            "--authority", authority, "--runs", "1", "--frames", "1",
+            "--ledger", ledger, "--floor", floor, "--state-dir", state,
+        ], env=env)
+    finally:
+        try:
+            os.remove(authority)
+        except OSError:
+            pass
+    if proc.returncode != 0:
+        sys.stderr.write(proc.stderr)
+        return fail("replay-cli-real-path: harness exited %d"
+                    % proc.returncode)
+    try:
+        with open(argv_out, encoding="utf-8") as handle:
+            recorded = handle.read().splitlines()
+    except OSError:
+        return fail("replay-cli-real-path: no recorded argv")
+    if "--bios" not in recorded or bios not in recorded:
+        return fail("replay-cli-real-path: --bios was not passed")
+    if "--replay" not in recorded:
+        return fail("replay-cli-real-path: --replay was not passed")
+    media = recorded[recorded.index("--replay") + 1]
+    if not media.endswith("disc.cue") or "/.local/" not in media:
+        return fail("replay-cli-real-path: the cue was not staged under .local")
+    if bios in proc.stdout or disc_dir in proc.stdout:
+        return fail("replay-cli-real-path: the harness echoed a path")
+    if len([line for line in proc.stdout.splitlines() if line.strip()]) != 1:
+        return fail("replay-cli-real-path: not one JSON line")
+    print("pass replay-cli-real-path")
+    return 0
+
+
+def run_runs(args, harness):
+    """The two-run agreement/disagreement and real-path CLI cases."""
+    if not args.driver or not args.ovb:
+        return fail("replay-runs-agree: --driver and --ovb required")
+    base = os.path.join(repo_root(), ".local", "replay",
+                        "test-%d" % os.getpid())
+    scratch = tempfile.mkdtemp(prefix="ovadrive-replay-runs-")
+    try:
+        os.makedirs(base, mode=0o700, exist_ok=True)
+        status = 0
+        status |= check_runs_agree(harness, args, base)
+        status |= check_runs_disagree(harness, args, base, scratch)
+        status |= check_cli_real_path(harness, args, base, scratch)
+        return status
+    finally:
+        shutil.rmtree(base, ignore_errors=True)
+        shutil.rmtree(scratch, ignore_errors=True)
 
 
 if __name__ == "__main__":
