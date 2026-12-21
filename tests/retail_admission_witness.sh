@@ -1,11 +1,11 @@
 #!/bin/sh
 # The retail admission two-run witness. It builds the probe once into a
 # project-named scratch directory and proves the admission harness on synthetic
-# cues: a single-track MODE1/2352 cue is admitted and a two-track cue is refused
-# with refusal=disc-multitrack, each run twice with the two captures required to
-# agree byte-for-byte. It also proves the stop rule: a refused cue writes no
-# boot record while an admitted cue does. It never touches retail media and
-# prints no path.
+# cues: a single-track MODE1/2352 cue and a valid two-track cue are admitted,
+# and an audio-only cue is refused with refusal=disc-mode-audio, each run twice
+# with the two captures required to agree byte-for-byte. It also proves the stop
+# rule: a refused cue writes no boot record while an admitted cue does. It never
+# touches retail media and prints no path.
 set -eu
 
 root=$(git rev-parse --show-toplevel)
@@ -91,23 +91,40 @@ grep -qxF 'outcome=admitted' "$scratch/single-1.txt" ||
 grep -Eq '^sectors=[0-9][0-9]*$' "$scratch/single-1.txt" ||
     fail 'The admitted record is missing a sectors= line.'
 
-# A synthetic two-track cue whose first track is data. The second TRACK line is
-# the expected typed refusal.
-mkdir "$scratch/multi"
-write_sector "$scratch/multi/disc.bin"
-printf 'FILE "disc.bin" BINARY\nTRACK 01 MODE1/2352\nINDEX 01 00:00:00\nTRACK 02 AUDIO\nINDEX 01 00:10:00\n' \
-    >"$scratch/multi/disc.cue"
+# A synthetic two-track cue: an audio track and a data track in separate files.
+# The first data track is selected and the cue is admitted.
+mkdir "$scratch/two"
+write_sector "$scratch/two/audio.bin"
+write_sector "$scratch/two/data.bin"
+printf 'FILE "audio.bin" BINARY\nTRACK 01 AUDIO\nINDEX 01 00:00:00\nFILE "data.bin" BINARY\nTRACK 02 MODE1/2352\nINDEX 01 00:00:00\n' \
+    >"$scratch/two/disc.cue"
 
-two_run multi "$scratch/multi/disc.cue" 1
-grep -qxF 'probe=retail' "$scratch/multi-1.txt" ||
-    fail 'The refused record is missing probe=retail.'
-grep -qxF 'rung=none' "$scratch/multi-1.txt" ||
-    fail 'The refused record is missing rung=none.'
-grep -qxF 'outcome=rejected-admission' "$scratch/multi-1.txt" ||
-    fail 'The refused record is missing outcome=rejected-admission.'
-grep -qxF 'refusal=disc-multitrack' "$scratch/multi-1.txt" ||
-    fail 'The two-track cue did not report refusal=disc-multitrack.'
+two_run two "$scratch/two/disc.cue" 0
+grep -qxF 'probe=retail' "$scratch/two-1.txt" ||
+    fail 'The two-track record is missing probe=retail.'
+grep -qxF 'rung=loads' "$scratch/two-1.txt" ||
+    fail 'The two-track record is missing rung=loads.'
+grep -qxF 'outcome=admitted' "$scratch/two-1.txt" ||
+    fail 'The two-track record is missing outcome=admitted.'
+grep -Eq '^sectors=[0-9][0-9]*$' "$scratch/two-1.txt" ||
+    fail 'The two-track record is missing a sectors= line.'
 printf 'pass retail-admit-two-run\n'
+
+# A synthetic audio-only cue is refused with the typed disc-mode-audio token.
+mkdir "$scratch/audio-only"
+write_sector "$scratch/audio-only/disc.bin"
+printf 'FILE "disc.bin" BINARY\nTRACK 01 AUDIO\nINDEX 01 00:00:00\n' \
+    >"$scratch/audio-only/disc.cue"
+
+two_run audio-only "$scratch/audio-only/disc.cue" 1
+grep -qxF 'probe=retail' "$scratch/audio-only-1.txt" ||
+    fail 'The audio-only record is missing probe=retail.'
+grep -qxF 'rung=none' "$scratch/audio-only-1.txt" ||
+    fail 'The audio-only record is missing rung=none.'
+grep -qxF 'outcome=rejected-admission' "$scratch/audio-only-1.txt" ||
+    fail 'The audio-only record is missing outcome=rejected-admission.'
+grep -qxF 'refusal=disc-mode-audio' "$scratch/audio-only-1.txt" ||
+    fail 'The audio-only cue did not report refusal=disc-mode-audio.'
 
 # The stop rule: a boot record is written only after outcome=admitted. Prove
 # the positive control first, so the negative control is not vacuous, then a
@@ -133,7 +150,7 @@ admit_and_boot "$scratch/single/disc.cue" ||
     fail 'The admitted cue wrote no boot record, so the control is vacuous.'
 
 rm -f "$boot_record"
-if admit_and_boot "$scratch/multi/disc.cue"; then
+if admit_and_boot "$scratch/audio-only/disc.cue"; then
     fail 'A refused cue wrote a boot record.'
 fi
 [ ! -e "$boot_record" ] ||

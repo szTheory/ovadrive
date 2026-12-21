@@ -61,6 +61,7 @@ IN.H reads a port at opcode 0x39
 IN.H zero-extends and masks bit 0
 IN.W reads two halfwords, low first
 INDEX 01 00:02:00 applies the 150-sector pregap once
+INDEX 02 and INDEX 03 are accepted and ignored
 INQUIRY serves its full 36 bytes
 JAL links r31 and jumps
 JMP clears target bit 0 and keeps registers and flags
@@ -177,8 +178,10 @@ a KING memory word write stores two halfwords
 a MODE1/2048 cue is refused with a typed token
 a Mode 1 user byte 2 bit 5 is accepted
 a Mode 2 Form 2 sector is refused
+a POSTGAP advances the next data track's absolute start
 a RAINBOW port write is counted
 a RAM store is not counted
+a TRACK before any FILE is malformed
 a bare .bin path is refused
 a bare .bin path is refused path-free
 a borrowed case with one flag flipped is rejected
@@ -226,7 +229,6 @@ a load sign-extends its displacement
 a long display window ends on the next frame or never
 a looping channel returns to its start and flags each end
 a magic-less 1 MiB image is refused and keeps the seam session
-a malformed line is refused
 a masked pad scan interrupt is not taken
 a masked timer interrupt is not taken
 a microprogram with no BAT fetch declines
@@ -248,6 +250,7 @@ a port read into r0 still reads the port
 a pregap cue reports and enforces the logical leadout
 a press shows in its own call, and a late host is caught
 a priority write while unmasked is counted
+a quoted FILE name with a space admits
 a quoted FILE token admits
 a read of each retained BG0 register returns zero and keeps it
 a refused ATN write reports ATN
@@ -260,7 +263,6 @@ a request raised during HALT wakes with no clock change
 a reset after a cue load reloads the disc view and frames
 a seam disabled after composition refuses and writes nothing
 a seam left disabled never validates across a frame boundary
-a second TRACK line is refused as multi-track
 a second cold reset clears every BG0 field and both priorities
 a second cold reset clears the KING and BG observation
 a second cold reset clears the composed frame block
@@ -271,6 +273,7 @@ a second held write ends the transfers at once
 a second machine reset leaves the first unchanged
 a select-0 write keeps all 16 bits and still derives the raster
 a select-1 write masks the palette offset to nine bits
+a shared FILE maps the data track past the audio sectors
 a single mutated boot-header byte fails the boot magic
 a single mutated pixel fails the full-frame comparison
 a skewed CG fetch order declines
@@ -282,6 +285,7 @@ a stopped instruction advances no time
 a symlink .bin is refused
 a timer interrupt enters its handler and RETI returns
 a truncated CDB does not dispatch
+a two-data-track cue selects the first and refuses the second
 a two-sector READ drains fully through 0x0B to GOOD
 a video memory copy takes 4 video clocks a halfword
 a video register with no storage is counted
@@ -323,6 +327,8 @@ an attached port device owns the status read
 an attached port device owns the video controller ports
 an attached port device owns the video status read
 an attached port device takes precedence
+an audio-only cue is refused with disc-mode-audio
+an audio-then-data two-FILE cue reads its data track at LBA 50
 an eligible BG0 state composes the converted tile colour
 an eligible mode-5 non-BAT state composes the 16M colour
 an empty cue is refused
@@ -332,18 +338,21 @@ an enabled copy wakes HALT and an unreachable one stops
 an endless mode-5 bitmap repeats across the whole frame
 an endless sub-base mismatch declines
 an event enable stops before the status could change
+an explicit PREGAP with INDEX 01 00:00:00 admits at LBA 0
 an over-long FILE token is refused
 an over-long line is refused
 an unacknowledged request is taken again after RETI
 an unhandled port read reports its opcode
 an unkept KING register is counted
 an unkept encoder register is counted
+an unknown directive is refused with disc-unknown-directive
 an unknown drive command reports 0x05/0x20
 an unknown opcode reports 0x05/0x20
 an unmapped load stops with its own cause
 an unmasked pad scan interrupt is taken
 an unmasked vertical blank interrupt is taken and a masked one is not
 an unmodeled drive command reports 0x05/0x20
+an unreadable stat-only audio file still admits
 an untouched drive reads its idle values
 an unwritten CG base is not scanned as a default-0 window
 analysis
@@ -567,10 +576,11 @@ reset replays guest and output deterministically
 reset returns the picture mode to zero
 reset selects encoder register zero
 restarting loads a full period
-retail-admit-multitrack
+retail-admit-audio-only
 retail-admit-no-boot-on-refusal
 retail-admit-positive
 retail-admit-two-run
+retail-admit-two-track
 retail-notes-planted
 retail-private-scan-clean
 retail-private-scan-planted
@@ -623,6 +633,7 @@ the affine master enable declines
 the backdrop is entry 0, not the distinct entry 1
 the backup memory control port takes writes
 the bg3 budget of VCE bits 10-13 and a distinct window latch bg3
+the checked-in refusal token list matches the enum
 the container view reads LBA 2 program bytes directly
 the core advertises cue|ovb|ovd|ovm with fullpath flags
 the core injects the polled pad word on the cue and ovb routes
@@ -655,6 +666,7 @@ the kept encoder priority register 0x09 is not counted
 the last KING memory index keeps the upper bits
 the lines read at register 4 and by byte
 the mapped pad changes the diagnostic frame only when held
+the metadata allowlist is ignored before FILE and inside a track
 the next wrap advances the counter to 2 and stays valid
 the odd field follows two interlaced frame starts
 the one mirrored unused halfword loads zero; neighbours, other widths and stores stop

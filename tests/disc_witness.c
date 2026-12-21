@@ -1124,6 +1124,53 @@ static void test_tokens_path_free(void)
                 passed ? NULL : "a refusal token was empty or held a slash");
 }
 
+/* The checked-in token list is the parser's public contract: one token per
+ * line, in enum order, no blank line and no slash. */
+static void test_token_list(void)
+{
+    FILE *file = fopen("tests/disc-refusal-tokens.txt", "r");
+    char line[128];
+    int value = (int)PCFX_DISC_OK;
+    bool passed = true;
+    const char *detail = NULL;
+
+    if (file == NULL) {
+        report_test("the checked-in refusal token list matches the enum",
+                    false, "tests/disc-refusal-tokens.txt could not be read");
+        return;
+    }
+    while (fgets(line, sizeof(line), file) != NULL) {
+        size_t length = strlen(line);
+
+        if (length > 0U && line[length - 1U] == '\n') {
+            line[--length] = '\0';
+        }
+        if (value > (int)PCFX_DISC_REFUSED_NULL) {
+            passed = false;
+            detail = "the list has more lines than the enum";
+            break;
+        }
+        if (length == 0U || strchr(line, '/') != NULL) {
+            passed = false;
+            detail = "a token line is blank or holds a slash";
+        }
+        if (strcmp(line,
+                   pcfx_disc_refusal_token(
+                       (enum pcfx_disc_refusal)value)) != 0) {
+            passed = false;
+            detail = "a token line differs from the enum token";
+        }
+        ++value;
+    }
+    (void)fclose(file);
+    if (value != (int)PCFX_DISC_REFUSED_NULL + 1) {
+        passed = false;
+        detail = "the list's line count differs from the enum";
+    }
+    report_test("the checked-in refusal token list matches the enum", passed,
+                detail);
+}
+
 int main(int argc, char **argv)
 {
     char root[4096];
@@ -1169,6 +1216,7 @@ int main(int argc, char **argv)
         test_mutation_control(root);
         test_null_view(root);
         test_tokens_path_free();
+        test_token_list();
         remove_tree(root);
     }
     if (!quiet || failures != 0U) {

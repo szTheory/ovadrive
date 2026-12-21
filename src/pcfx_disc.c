@@ -79,7 +79,6 @@ const char *pcfx_disc_refusal_token(enum pcfx_disc_refusal reason)
     case PCFX_DISC_REFUSED_MODE_2336: return "disc-mode-2336";
     case PCFX_DISC_REFUSED_MODE_2324: return "disc-mode-2324";
     case PCFX_DISC_REFUSED_MODE_AUDIO: return "disc-mode-audio";
-    case PCFX_DISC_REFUSED_MULTITRACK: return "disc-multitrack";
     case PCFX_DISC_REFUSED_NO_INDEX: return "disc-no-index";
     case PCFX_DISC_REFUSED_FORM2: return "disc-form2";
     case PCFX_DISC_REFUSED_MODE_MISMATCH: return "disc-mode-mismatch";
@@ -91,6 +90,8 @@ const char *pcfx_disc_refusal_token(enum pcfx_disc_refusal reason)
     case PCFX_DISC_REFUSED_NOT_2352: return "disc-not-2352-multiple";
     case PCFX_DISC_REFUSED_NOT_CUE: return "disc-not-cue";
     case PCFX_DISC_REFUSED_UNKNOWN_DIRECTIVE: return "disc-unknown-directive";
+    case PCFX_DISC_REFUSED_READ_BELOW_TRACK: return "disc-read-below-track";
+    case PCFX_DISC_REFUSED_READ_PAST_TRACK: return "disc-read-past-track";
     case PCFX_DISC_REFUSED_NULL: return "disc-null";
     }
     return "disc-malformed";

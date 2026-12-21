@@ -33,12 +33,13 @@ refusal=<typed token>
 
 `sectors` is the physical sector count of the admitted image, a derived count
 and not a byte. `refusal` is one of the typed, path-free tokens in
-[media-admission.md](media-admission.md); the expected first blocker for a
-well-formed multi-track retail cue is `disc-multitrack`. Any argument shape
-other than `--retail-admit <cue>` prints `outcome=host-error reason=usage` and
-exits with the host-error status. A syntactically valid three-argument call
-whose second argument is not a `.cue` path is treated as the cue path and
-refused with the typed media token `disc-not-cue`, not the usage line.
+[media-admission.md](media-admission.md); Phase 21 admits the retail-shaped
+grammar, so an unknown directive is the typed `disc-unknown-directive` and an
+audio-only cue is `disc-mode-audio`. Any argument shape other than
+`--retail-admit <cue>` prints `outcome=host-error reason=usage` and exits with
+the host-error status. A syntactically valid three-argument call whose second
+argument is not a `.cue` path is treated as the cue path and refused with the
+typed media token `disc-not-cue`, not the usage line.
 
 ## Rung ladder
 
@@ -100,14 +101,15 @@ image writes no record. The record may name the title because it is private; no
 tracked file may.
 
 The stop rule follows from the record: admission runs first, and a typed
-refusal ends the probe for that run. The recorded outcome of this phase is the
-typed fact: the authorized cue was refused before the multi-track check with
+refusal ends the probe for that run. The v0.5 record is historical: the
+authorized cue was then refused before the multi-track check with
 `disc-malformed` (an unrecognized first directive), `highest-rung=none`,
-`phase=explicitly-partial`. The smallest proposed fix is to tolerate comment
-and metadata directives (`REM`, `CATALOG`, `TITLE`, `PERFORMER`) before the
-first `TRACK`; it is not implemented, and the refusal is not retried as a boot
-run. `disc-multitrack` remains the generic expected token for a well-formed
-multi-track cue, not this phase's recorded outcome.
+`phase=explicitly-partial`. Phase 21 admits the retail-shaped grammar (quoted
+spaced `FILE` names, metadata before the first `FILE`, multiple `FILE` entries,
+track numbers beyond `01`, `INDEX 00` and a second `TRACK`), so that v0.5
+`disc-malformed` outcome no longer describes the parser. The v0.5 token
+`disc-multitrack` is retired; an unknown directive is now refused with
+`disc-unknown-directive`. The refusal is not retried as a boot run.
 
 ## Private evidence
 

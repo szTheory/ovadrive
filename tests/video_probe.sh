@@ -551,7 +551,7 @@ check 1 'outcome=rejected-admission reason=wrong-identity' "$production" \
     --layer-run "$positive" 200000000 120000
 check 1 'outcome=rejected-admission reason=missing' "$layer_run" \
     --layer-run "$positive" 200000000 120000 --disc "$scratch/missing.cue"
-check 1 'outcome=rejected-admission reason=disc-malformed' "$layer_run" \
+check 1 'outcome=rejected-admission reason=disc-unknown-directive' "$layer_run" \
     --layer-run "$positive" 200000000 120000 --disc "$scratch/bad.cue"
 check 5 'outcome=host-error reason=usage' "$layer_run" \
     --layer-run "$positive" 0 5000

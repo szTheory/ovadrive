@@ -1,18 +1,21 @@
 # Media Admission
 
-**Status:** implemented by Phase 19 plan 19-01.
+**Status:** implemented by Phase 19 plan 19-01; the retail-shaped cue grammar
+and the absolute data-track coordinate are implemented by Phase 21 plan 21-01.
 
 This document records the disc-admission contract: which `.cue` files are
-admitted, which are refused and with which typed token, how a logical LBA maps
-to raw bytes, and where the boot header lives. It is the reference every later
-consumer of the media path (SCSI, FIFO, authored boot, retail probe) reads
+admitted, which are refused and with which typed token, how an absolute LBA
+maps to raw bytes, and where the boot header lives. It is the reference every
+later consumer of the media path (SCSI, FIFO, authored boot, retail probe) reads
 through.
 
 ## What this establishes
 
-- One `.cue/.bin` pair is admitted as a raw-2352 image.
-- One function, `pcfx_disc_read_logical_sector(lba, out2048)`, maps a 0-based
-  logical LBA to its 2048 user bytes.
+- A retail-shaped `.cue` with multiple `FILE` entries and tracks is admitted as
+  a raw-2352 image, and its first data track is selected by track number.
+- One function, `pcfx_disc_read_logical_sector(lba, out2048)`, maps an absolute
+  LBA to its 2048 user bytes through the selected data track's start and
+  user-sector count.
 - Every refusal is a typed, path-free token. No refusal contains a `/`, a host
   path, a digest, a firmware byte or a guest value.
 - The parser is bounded, path-contained, open-once and sanitizer-clean.
@@ -20,7 +23,9 @@ through.
 ## What this does not claim
 
 - No ISO-9660 filesystem and no directory traversal.
-- No retail media, no audio track playback, no multi-track cue.
+- No retail media and no audio track playback. A multi-track cue is admitted,
+  but only its first data track is mapped; audio tracks are not reported or
+  played.
 - No firmware admission (that is the core's BIOS path, not this module).
 - No EDC/ECC validation in the boundary; the reference validates raw sectors at
   read time (see "EDC rule").
@@ -45,31 +50,52 @@ descriptor and refuses any path that is not a `.cue`. The machine borrows the
 `struct pcfx_disc_view`; it never opens a file.
 
 The view records the host-owned `fd`, the image size, the image offset (zero
-for a plain single-track cue), the physical `sector_count`, the cue's
-`INDEX 01` file sector, the raw mode and `present`. All zero, with `fd == -1`,
-is "no disc".
+for a cue), the physical `sector_count`, the selected data track's
+`index01_file_sector`, its absolute `track_start_lba`, its
+`track_user_sectors`, the raw mode and `present`. All zero, with `fd == -1`, is
+"no disc".
 
 ## Accepted cue subset
 
-The parser admits exactly one track with one index:
+The parser admits a retail-shaped mixed-mode cue: one or more `FILE` entries,
+tracks numbered `1`..`N` without a gap, and the selected first data track
+(`MODE1/2352` or `MODE2/2352`) mapped at its absolute start:
 
 ```cue
-FILE "disc.bin" BINARY
-TRACK 01 MODE1/2352
+CATALOG 1234567890123
+FILE "audio disc.bin" BINARY
+TRACK 01 AUDIO
+INDEX 00 00:00:00
+INDEX 01 00:02:00
+FILE "data disc.bin" BINARY
+TRACK 02 MODE1/2352
 INDEX 01 00:00:00
 ```
 
-- `FILE <token> BINARY` exactly once. The token may be quoted
-  (`FILE "disc.bin" BINARY`, the standard form) or unquoted (`FILE disc.bin
-  BINARY`). Both forms get the same containment rules.
-- `TRACK 01 MODE1/2352` or `TRACK 01 MODE2/2352` exactly once.
-- `INDEX 01 mm:ss:ff` exactly once.
+- `FILE <token> BINARY`. The token may be quoted (`FILE "data disc.bin"
+  BINARY`, the standard form) and a quoted token may contain spaces, or it may
+  be unquoted. Both forms get the same containment rules. There may be up to
+  eight `FILE` entries, and a track belongs to the most recent one.
+- `TRACK <nn> AUDIO|MODE1/2352|MODE2/2352`. Tracks are numbered `01`..`NN`
+  without a gap. `AUDIO` is an admitted track mode; it is refused only when the
+  whole cue has no data track. There may be up to thirty-two tracks.
+- `INDEX 00|01|02+ <mm:ss:ff>`. `INDEX 00` and `INDEX 01` participate in the
+  mapping; a higher index is accepted and ignored. A duplicate `INDEX 00` or
+  `INDEX 01`, an index before a track, an `INDEX 00` after `INDEX 01`, or an
+  `INDEX 00` past its `INDEX 01` is refused.
+- `PREGAP <mm:ss:ff>` and `POSTGAP <mm:ss:ff>`. A track may carry one of each;
+  a track with both `INDEX 00` and `PREGAP` is refused.
+- The metadata directives `CATALOG`, `REM`, `TITLE`, `PERFORMER`, `SONGWRITER`,
+  `ISRC`, `CDTEXTFILE` and `FLAGS`, matched on the first word by prefix and
+  case-insensitively; the rest of the line is ignored. They may appear before
+  the first `FILE` or inside a track.
 - Blank lines are ignored.
-- Every other directive, line or token shape is refused.
+- Every other directive is refused with `disc-unknown-directive`.
+- A cue with no data track is refused with `disc-mode-audio`.
 
 ### FILE containment
 
-The `.bin` token is a single path component resolved under the cue's own
+Every `FILE` token is a single path component resolved under the cue's own
 directory. The parser refuses, before building any path:
 
 - an absolute prefix (`/`),
@@ -79,10 +105,12 @@ directory. The parser refuses, before building any path:
 - a wildcard (`*`, `?`, `[`, `]`),
 - an empty token.
 
-After resolution it refuses a symlink and any non-regular file, then opens the
-file once with `O_NONBLOCK` (and `O_NOFOLLOW` where available) and confirms with
-`fstat` that the opened object is a regular file of positive size and a whole
-multiple of 2352 bytes.
+After resolution it refuses a symlink and any non-regular file. The selected
+data track's file is opened once with `O_NONBLOCK` (and `O_NOFOLLOW` where
+available) and confirmed with `fstat` to be a regular file of positive size and
+a whole multiple of 2352 bytes. Every other referenced file is stat-only: it
+must be a regular, positive, 2352-multiple file with no symlink, and it is
+never opened, read or played.
 
 ## Refusal tokens
 
@@ -95,34 +123,47 @@ a `/`.
 | `unreadable` | The `.cue` could not be read or fstat'd. |
 | `not-regular` | The `.cue` is not a regular file. |
 | `disc-oversized` | The `.cue` is larger than 64 KiB, or the image larger than 2^32 sectors. |
-| `disc-empty` | The `.cue` is empty, or the `.bin` is empty. |
-| `disc-malformed` | A missing/doubled FILE or TRACK, a bad MSF, or an unknown directive. |
+| `disc-empty` | The `.cue` is empty, or a referenced file is empty. |
+| `disc-malformed` | A missing or doubled `FILE`, a `TRACK` without a `FILE`, a bad MSF, or an invalid track/index/pregap shape. |
 | `disc-line` | A cue line is longer than 512 bytes. |
 | `disc-token` | A cue token is longer than 256 bytes. |
 | `disc-mode` | An unrecognised track mode. |
 | `disc-mode-2048` | `MODE1/2048` or `MODE2/2048`. |
 | `disc-mode-2336` | `MODE2/2336`. |
 | `disc-mode-2324` | `MODE2/2324`. |
-| `disc-mode-audio` | `AUDIO`. |
-| `disc-multitrack` | A second `TRACK` line. |
-| `disc-no-index` | No `INDEX 01` line. |
+| `disc-mode-audio` | The cue has no data track (audio-only). |
+| `disc-no-index` | A track with no `INDEX 01`. |
 | `disc-form2` | A Mode 2 sector whose raw offset 18 bit 5 is set. |
 | `disc-mode-mismatch` | The image's raw mode byte at offset 15 differs from the track mode. |
 | `disc-path` | An unsafe `FILE` token (absolute, `..`, separator, wildcard, colon, empty). |
-| `disc-symlink` | The resolved `.bin` is a symlink. |
-| `disc-bin-missing` | The resolved `.bin` is absent. |
-| `disc-bin-unreadable` | The resolved `.bin` could not be opened or read. |
-| `disc-bin-not-regular` | The resolved `.bin` is not a regular file. |
+| `disc-symlink` | A resolved file is a symlink. |
+| `disc-bin-missing` | A resolved file is absent. |
+| `disc-bin-unreadable` | A resolved file could not be opened or read. |
+| `disc-bin-not-regular` | A resolved file is not a regular file. |
 | `disc-not-2352-multiple` | The image size is not a multiple of 2352. |
 | `disc-not-cue` | The adapter was given a path that is not a `.cue`. |
+| `disc-unknown-directive` | An unrecognised directive line. |
+| `disc-read-below-track` | A read below the data track's absolute start. |
+| `disc-read-past-track` | A read at or past the data track's start plus user sectors. |
 | `disc-null` | A null argument. |
+
+The checked-in `tests/disc-refusal-tokens.txt` lists one token per line in enum
+order, and the disc witness compares it to `pcfx_disc_refusal_token` for every
+enum value.
 
 ## Pregap and user-data offsets
 
-- A logical LBA 0 is MSF `00:02:00`; the 150-sector pregap is implicit.
+- `track_start_lba` is the selected data track's absolute start LBA and
+  `track_user_sectors` its user-sector count.
+- A read computes `file_sector = index01_file_sector + (lba - track_start_lba)`
+  with checked arithmetic. A read below `track_start_lba`, or at or past
+  `track_start_lba + track_user_sectors`, is refused with
+  `disc-read-below-track` or `disc-read-past-track` and serves no bytes.
+- Track 1 starts at 0 and its pregap sits before LBA 0. A later track's start is
+  the previous track's user sectors plus its postgap plus this track's own
+  pregap (`INDEX 01 - INDEX 00`, or `PREGAP`, never both).
 - The cue's `INDEX 01` is a **file offset**, not a logical LBA. The parser
-  computes `index01_file_sector` from the MSF and the boundary maps
-  `file_sector = index01_file_sector + lba`. The 150 is never added twice.
+  computes `index01_file_sector` from the MSF; the 150 is never added twice.
   - `INDEX 01 00:00:00` gives `index01_file_sector = 0`.
   - `INDEX 01 00:02:00` gives `index01_file_sector = 150`.
 - User data is at raw offset **16** for Mode 1 and raw offset **24** for Mode 2
@@ -133,7 +174,7 @@ a `/`.
   **only when the track mode is 2**, so a Mode 1 user byte 2 with bit 5 set is
   ordinary user data and is accepted. (The boot magic itself has `-` at user
   byte 2, whose bit 5 is set.)
-- Arithmetic is checked: `file_sector <= (image_size - 2352) / 2352` and
+- Arithmetic is checked: the file sector stays inside the image and
   `offset <= image_size - 2352`; the boundary `pread`s exactly 2352 bytes per
   sector from the one open descriptor. The whole image is never loaded.
 
@@ -169,9 +210,12 @@ generator must compute a valid EDC.
 
 ## Limits
 
-- One track, one mode, one index. Multi-track and audio cues are refused.
+- Up to eight `FILE` entries and thirty-two tracks. The first data track by
+  number is selected; an audio-only cue is refused and later tracks are not
+  reported or played.
 - The `.cue` is bounded to 64 KiB, a line to 512 bytes and a token to 256 bytes.
-- The image must be a regular file whose size is a positive multiple of 2352.
+- Every referenced image must be a regular file whose size is a positive
+  multiple of 2352.
 - The parser is single-threaded and called once per load. Two simultaneous loads
   on one adapter are not a supported contract; the descriptor is owned by one
   adapter instance and closed on unload. If concurrent loads are needed later,

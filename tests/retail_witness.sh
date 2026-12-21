@@ -1,9 +1,9 @@
 #!/bin/sh
 # The retail admission witness. It builds the probe once into a project-named
 # scratch directory and proves the redacted admission rung on synthetic cues:
-# a single-track MODE1/2352 image is admitted and a two-track cue is refused
-# with the typed token, and neither record carries a path. It never touches
-# retail media and prints no path.
+# a single-track MODE1/2352 image and a valid two-track cue are admitted, and an
+# audio-only cue is refused with the typed token, and no record carries a path.
+# It never touches retail media and prints no path.
 # Usage: tests/retail_witness.sh [--sanitized]
 set -eu
 
@@ -104,28 +104,52 @@ if grep -q '/' "$scratch/single.out"; then
 fi
 printf 'pass retail-admit-positive\n'
 
-mkdir "$scratch/multi"
-write_sector "$scratch/multi/disc.bin"
-printf 'FILE "disc.bin" BINARY\nTRACK 01 MODE1/2352\nINDEX 01 00:00:00\nTRACK 02 AUDIO\nINDEX 01 00:10:00\n' \
-    >"$scratch/multi/disc.cue"
+mkdir "$scratch/two-track"
+write_sector "$scratch/two-track/audio.bin"
+write_sector "$scratch/two-track/data.bin"
+printf 'FILE "audio.bin" BINARY\nTRACK 01 AUDIO\nINDEX 01 00:00:00\nFILE "data.bin" BINARY\nTRACK 02 MODE1/2352\nINDEX 01 00:00:00\n' \
+    >"$scratch/two-track/disc.cue"
 
-multi_status=0
-capture "$scratch/multi.out" --retail-admit "$scratch/multi/disc.cue" ||
-    multi_status=$?
-[ "$multi_status" -eq 1 ] ||
-    fail 'The two-track cue was not refused with the refusal status.'
-grep -qxF 'probe=retail' "$scratch/multi.out" ||
-    fail 'The refused record is missing probe=retail.'
-grep -qxF 'rung=none' "$scratch/multi.out" ||
-    fail 'The refused record is missing rung=none.'
-grep -qxF 'outcome=rejected-admission' "$scratch/multi.out" ||
-    fail 'The refused record is missing outcome=rejected-admission.'
-grep -qxF 'refusal=disc-multitrack' "$scratch/multi.out" ||
-    fail 'The two-track cue did not report refusal=disc-multitrack.'
-if grep -q '/' "$scratch/multi.out"; then
-    fail 'The refused record carries a path.'
+two_status=0
+capture "$scratch/two-track.out" --retail-admit "$scratch/two-track/disc.cue" ||
+    two_status=$?
+[ "$two_status" -eq 0 ] ||
+    fail 'The valid two-track cue was not admitted.'
+grep -qxF 'probe=retail' "$scratch/two-track.out" ||
+    fail 'The two-track record is missing probe=retail.'
+grep -qxF 'rung=loads' "$scratch/two-track.out" ||
+    fail 'The two-track record is missing rung=loads.'
+grep -qxF 'outcome=admitted' "$scratch/two-track.out" ||
+    fail 'The two-track record is missing outcome=admitted.'
+grep -Eq '^sectors=[0-9][0-9]*$' "$scratch/two-track.out" ||
+    fail 'The two-track record is missing a sectors= line.'
+if grep -q '/' "$scratch/two-track.out"; then
+    fail 'The two-track record carries a path.'
 fi
-printf 'pass retail-admit-multitrack\n'
+printf 'pass retail-admit-two-track\n'
+
+mkdir "$scratch/audio-only"
+write_sector "$scratch/audio-only/disc.bin"
+printf 'FILE "disc.bin" BINARY\nTRACK 01 AUDIO\nINDEX 01 00:00:00\n' \
+    >"$scratch/audio-only/disc.cue"
+
+audio_status=0
+capture "$scratch/audio-only.out" --retail-admit "$scratch/audio-only/disc.cue" ||
+    audio_status=$?
+[ "$audio_status" -eq 1 ] ||
+    fail 'The audio-only cue was not refused with the refusal status.'
+grep -qxF 'probe=retail' "$scratch/audio-only.out" ||
+    fail 'The audio-only record is missing probe=retail.'
+grep -qxF 'rung=none' "$scratch/audio-only.out" ||
+    fail 'The audio-only record is missing rung=none.'
+grep -qxF 'outcome=rejected-admission' "$scratch/audio-only.out" ||
+    fail 'The audio-only record is missing outcome=rejected-admission.'
+grep -qxF 'refusal=disc-mode-audio' "$scratch/audio-only.out" ||
+    fail 'The audio-only cue did not report refusal=disc-mode-audio.'
+if grep -q '/' "$scratch/audio-only.out"; then
+    fail 'The audio-only record carries a path.'
+fi
+printf 'pass retail-admit-audio-only\n'
 
 # The sentinel case: the token is in the scratch directory name, the cue's FILE
 # token and the image's user bytes. The admitted record must carry none of it.
