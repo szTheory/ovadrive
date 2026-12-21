@@ -587,6 +587,7 @@ release-notes-missing-authored
 release-notes-missing-file
 release-notes-stale-version
 release-notes-stock-claim
+replay-budget-exhausted
 replay-classifier-blocker-precedence
 replay-classifier-closed-axes
 replay-classifier-inconsistent-boot
@@ -599,6 +600,7 @@ replay-guard-local-containment
 replay-guard-mode
 replay-guard-no-authority
 replay-guard-symlink
+replay-guard-undated-record
 replay-ledger-advance
 replay-ledger-deleted-max
 replay-ledger-hold

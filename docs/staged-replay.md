@@ -81,6 +81,7 @@ rung. An unknown evidence key, including `rung`, is a `driver-protocol` error.
 | a game-screen claim without a data read | refused as `inconsistent-frame-without-data-read` |
 | a return without an entry | refused as `inconsistent-return-without-entry` |
 | an unknown outcome | refused as `inconsistent-outcome` |
+| a reached run with zero composed frames | refused as `reached-without-frame` |
 | `game_screen=1` with a data read | refused as `game-screen-predicate-absent` |
 | `outcome=budget-exhausted` | `stop=deadline` |
 | a drive refusal on an unmapped I/O port | `stop=drive-refused` |
@@ -92,7 +93,11 @@ The blocker precedence is pinned: a stop maps to its own blocker first, then
 `boot-not-entered`, `frame-not-composed`, `bios-menu-not-reached` and
 `screen-predicate-absent`. `frame=game-screen` is unreachable in this phase
 because the Phase 23 predicate does not exist, and a game-screen claim is
-refused.
+refused. `frame-not-composed` stays a pinned value but is unreachable: a reached
+run must have a frame, and a zero-frame budget or guest stop maps to its own
+blocker first. An attempt or runtime budget that ends the run without the frame
+limit is reported as `outcome=budget-exhausted` (exit 4), never as a reached
+run, so a timed-out run cannot record a boot/frame-derived blocker.
 
 ## Deadline chain
 
@@ -111,9 +116,30 @@ staged files and the ledger are mode `0600`. A state directory outside
 `.local/`, a symlink, a non-regular file, an unsafe cue `FILE` token and a
 platform without `O_NOFOLLOW` are refused with typed, path-free reasons. In CI
 a real-disc (`--disc`) run is refused without `--private` (`ci-without-private`)
-and refused without a dated regular `0600` record under `.local/authority/`
-(`no-authority`). The authored `--ovb` synthetic path is public and needs no
-private flag.
+and refused without a valid dated record under `.local/authority/`
+(`no-authority`). The record must be a regular `0600` file whose name carries
+the milestone date, whose `date` field equals that date, and whose `cue`
+basename or `cue-sha256` matches the run's disc; an undated record, a record
+for another disc, or a record with a group/other permission bit is refused. The
+authored `--ovb` synthetic path is public and needs no private flag.
+
+### Authority record
+
+The private authority record is a plain `key=value` file under
+`.local/authority/`, named `v0.6-replay-<milestone-date>.md` (a unique suffix
+before `.md` is allowed for tests). It holds:
+
+| Key | Meaning |
+|-----|---------|
+| `date` | The milestone date; it must equal the current milestone date. |
+| `title` | The authorized title (private). |
+| `cue` | The cue path (private); its basename or its digest authorizes the disc. |
+| `cue-sha256` | The cue file's SHA-256 (private). |
+| `volume-label` | Optional volume label (private). |
+
+The record also carries free-form prose lines. Only `date`, `cue` and
+`cue-sha256` gate a run; `title` and `volume-label` feed the privacy scan. The
+harness reads the record `O_NOFOLLOW` and never echoes it.
 
 ## CLI
 
@@ -198,9 +224,12 @@ media and no firmware.
 - `replay-runs-agree`, `replay-runs-disagree`, `replay-cli-real-path`: the
   two-run agreement appends two rows, a disagreement appends none, and the
   `--disc --bios` path passes the staged cue and the BIOS to the driver.
+- `replay-budget-exhausted`: a one-attempt run reports `outcome=budget-exhausted`
+  and exit 4, and classifies as `stop=deadline`, never a reached run.
 
 The guard witness (`tests/replay_guard_witness.sh`) covers containment, the
-symlink refusal, the CI flag and the dated record. The privacy scan
+symlink refusal, the CI flag, the dated record and an undated-record refusal
+(`replay-guard-undated-record`). The privacy scan
 (`tests/replay_private_scan.sh`) covers the five sentinel classes and a
 fail-closed control. The `replay` stage of `tools/check.sh` runs the tracer,
 the bounds, the schema, the classifier, the ledger, the two-run and CLI cases

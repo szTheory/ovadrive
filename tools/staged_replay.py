@@ -19,6 +19,7 @@ kills the whole child process group on a deadline or an overflow.
 
 import argparse
 import errno
+import hashlib
 import json
 import os
 import select
@@ -35,6 +36,9 @@ SCHEMA = "ovadrive-replay/1"
 DEFAULT_DEADLINE_MS = 150000
 STDOUT_LIMIT = 65536
 MIN_PRODUCTION_DEADLINE_MS = 130000  # a production deadline must exceed this
+
+# The current milestone date the authority record must carry.
+MILESTONE_DATE = "2026-12-21"
 
 # The closed enums (must match tests/replay-schema.txt exactly).
 ADMISSION = ["refused", "cue-admitted", "data-read"]
@@ -213,6 +217,10 @@ def classify(evidence):
         else:
             row["stop"] = "guest-fault"
     elif outcome == "reached":
+        # A reached run must have composed at least one frame; a zero-frame
+        # "reached" is a driver inconsistency, never a boot/frame claim.
+        if frames == 0:
+            raise ReplayError("reached-without-frame")
         row["stop"] = "screen-not-reached"
     else:
         raise ReplayError("inconsistent-outcome")
@@ -300,13 +308,12 @@ def check_regression(floor, rows, row):
     """Raise rung-regressed when a run is below the floor or the ledger maximum.
 
     The floor is tracked separately, so deleting the highest ledger row cannot
-    lower the claim: a run below the floor still fails.
+    lower the claim: a run below the floor still fails. The maximum of the floor
+    and the ledger already covers the floor, so one check suffices.
     """
     for axis, enum in RANKED_AXES:
         highest = max([floor[axis]] + [entry[axis] for entry in rows],
                       key=lambda value: _rank(enum, value))
-        if _rank(enum, row[axis]) < _rank(enum, floor[axis]):
-            raise ReplayError("rung-regressed")
         if _rank(enum, row[axis]) < _rank(enum, highest):
             raise ReplayError("rung-regressed")
 
@@ -350,10 +357,15 @@ def parse_evidence(data):
 
 
 def _kill_group(pid):
-    """SIGKILL the process group whose id is ``pid`` (start_new_session)."""
+    """SIGKILL the process group whose id is ``pid`` (start_new_session).
+
+    A missing group is ``ProcessLookupError``; on macOS a group whose only
+    member is a reaped-to-be zombie leader reports ``EPERM``. Both mean there is
+    nothing left to signal.
+    """
     try:
         os.killpg(pid, signal.SIGKILL)
-    except ProcessLookupError:
+    except (ProcessLookupError, PermissionError):
         pass
 
 
@@ -400,12 +412,21 @@ def run_bounded_child(argv, deadline_ms, stdout_limit):
             if error is not None:
                 break
         if error is None:
-            proc.wait()
+            # Kill the group while the leader is still unreaped: its pid (and
+            # thus the pgid) cannot be reused until it is reaped, so this cannot
+            # signal an unrelated group. A child that closed its pipes but kept
+            # running is killed here. Then reap with the remaining deadline so a
+            # stuck wait cannot outlast the chain.
             _kill_group(pgid)
+            remaining = max(deadline - time.monotonic(), 0.0)
+            try:
+                proc.wait(timeout=remaining)
+            except subprocess.TimeoutExpired:
+                _kill_group(pgid)
+                proc.wait()
         else:
             _kill_group(pgid)
             proc.wait()
-            _kill_group(pgid)
     finally:
         for stream in (proc.stdout, proc.stderr):
             try:
@@ -488,13 +509,45 @@ def ensure_local(path):
     return resolved
 
 
-def validate_authority(repo, path):
-    """Require a dated v0.6 replay record under ``<repo>/.local/authority/``.
+def _record_fields(data):
+    """Parse a private authority record's ``key=value`` lines into a dict."""
+    fields = {}
+    for line in data.decode("utf-8", "replace").splitlines():
+        if "=" in line:
+            key, value = line.split("=", 1)
+            fields[key.strip()] = value.strip()
+    return fields
 
-    The record must be a regular file with no group or other permission bits.
-    Every refusal is the path-free ``no-authority`` token.
+
+def _sha256_file(path):
+    """SHA-256 of one regular file, opened ``O_NOFOLLOW`` and never a FIFO."""
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    except OSError as error:
+        raise ReplayError("symlink" if error.errno == errno.ELOOP else "staging")
+    try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            raise ReplayError("staging")
+        hasher = hashlib.sha256()
+        while True:
+            chunk = os.read(fd, 65536)
+            if not chunk:
+                break
+            hasher.update(chunk)
+        return hasher.hexdigest()
+    finally:
+        os.close(fd)
+
+
+def validate_authority(repo, path, disc):
+    """Require the dated v0.6 replay record for this disc before ``--disc``.
+
+    The record must be a dated regular file with no group or other permission
+    bits under ``<repo>/.local/authority/``; its ``date`` must be the current
+    milestone date and its ``cue`` basename or ``cue-sha256`` must match the
+    run's disc. Every refusal is the path-free ``no-authority`` token.
     """
-    if not path:
+    if not path or not disc:
         raise ReplayError("no-authority")
     local = os.path.realpath(os.path.join(os.path.realpath(repo), ".local"))
     authority_dir = os.path.join(local, "authority")
@@ -505,7 +558,8 @@ def validate_authority(repo, path):
     if os.path.dirname(resolved) != authority_dir:
         raise ReplayError("no-authority")
     name = os.path.basename(resolved)
-    if not (name.startswith("v0.6-replay-") and name.endswith(".md")):
+    if not (name.startswith("v0.6-replay-" + MILESTONE_DATE)
+            and name.endswith(".md")):
         raise ReplayError("no-authority")
     try:
         info = os.lstat(resolved)
@@ -513,12 +567,29 @@ def validate_authority(repo, path):
         raise ReplayError("no-authority")
     if not stat.S_ISREG(info.st_mode) or (info.st_mode & 0o077):
         raise ReplayError("no-authority")
+    try:
+        fields = _record_fields(_read_regular(resolved))
+    except ReplayError:
+        raise ReplayError("no-authority")
+    record_cue = fields.get("cue", "")
+    record_sha = fields.get("cue-sha256", "")
+    if fields.get("date") != MILESTONE_DATE or not record_cue or not record_sha:
+        raise ReplayError("no-authority")
+    # The run's disc must be the record's disc: same basename or same digest.
+    if os.path.basename(disc) == os.path.basename(record_cue):
+        return
+    try:
+        digest = _sha256_file(disc)
+    except ReplayError:
+        raise ReplayError("no-authority")
+    if digest != record_sha:
+        raise ReplayError("no-authority")
 
 
 def _read_regular(path):
-    """Read one regular file with ``O_NOFOLLOW``; never follow a link."""
+    """Read one regular file with ``O_NOFOLLOW``; never follow a link or a FIFO."""
     try:
-        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW)
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
     except OSError as error:
         raise ReplayError("symlink" if error.errno == errno.ELOOP else "staging")
     try:
@@ -542,7 +613,7 @@ def read_ledger(path):
     the whole ledger as ``ledger-malformed`` and is never skipped or repaired.
     """
     try:
-        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW)
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
     except FileNotFoundError:
         return []
     except OSError as error:
@@ -598,19 +669,45 @@ def read_floor(floor_path):
     return floor
 
 
+def _write_all(fd, data):
+    """Write every byte, looping over a short ``os.write`` and typing a failure."""
+    view = memoryview(data)
+    while view:
+        try:
+            written = os.write(fd, view)
+        except OSError:
+            raise ReplayError("staging")
+        if written <= 0:
+            raise ReplayError("staging")
+        view = view[written:]
+
+
+def _make_private_dir(path):
+    """Create ``path`` if missing and force it to mode 0700, typed on failure."""
+    try:
+        os.makedirs(path, mode=0o700, exist_ok=True)
+        os.chmod(path, 0o700)
+    except OSError:
+        raise ReplayError("staging")
+    return path
+
+
 def append_row(path, row):
     """Append exactly one validated row to the private append-only ledger."""
     _validate_row(row)
     ledger_path = ensure_local(path)
-    os.makedirs(os.path.dirname(ledger_path), mode=0o700, exist_ok=True)
+    _make_private_dir(os.path.dirname(ledger_path))
     line = json.dumps(row, sort_keys=True, separators=(",", ":")).encode("utf-8")
-    fd = os.open(
-        ledger_path,
-        os.O_WRONLY | os.O_CREAT | os.O_APPEND | os.O_NOFOLLOW,
-        0o600,
-    )
     try:
-        os.write(fd, line + b"\n")
+        fd = os.open(
+            ledger_path,
+            os.O_WRONLY | os.O_CREAT | os.O_APPEND | os.O_NOFOLLOW,
+            0o600,
+        )
+    except OSError:
+        raise ReplayError("staging")
+    try:
+        _write_all(fd, line + b"\n")
     finally:
         os.close(fd)
 
@@ -652,27 +749,37 @@ def cue_file_tokens(text):
 
 
 def _copy_regular(source, destination):
-    """Copy one regular file with ``O_NOFOLLOW`` at both ends, into ``.local``."""
+    """Copy one regular file with ``O_NOFOLLOW`` at both ends, into ``.local``.
+
+    The source is opened ``O_NONBLOCK`` and fstat'd before any read, so a FIFO
+    or device cannot hang the harness; a non-regular source is refused typed.
+    """
     destination = ensure_local(destination)
     try:
-        source_fd = os.open(source, os.O_RDONLY | os.O_NOFOLLOW)
+        source_fd = os.open(source, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
     except OSError as error:
         raise ReplayError("symlink" if error.errno == errno.ELOOP else "staging")
     try:
         info = os.fstat(source_fd)
         if not stat.S_ISREG(info.st_mode):
             raise ReplayError("staging")
-        dest_fd = os.open(
-            destination,
-            os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW,
-            0o600,
-        )
+        try:
+            dest_fd = os.open(
+                destination,
+                os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW,
+                0o600,
+            )
+        except OSError:
+            raise ReplayError("staging")
         try:
             while True:
-                chunk = os.read(source_fd, 65536)
+                try:
+                    chunk = os.read(source_fd, 65536)
+                except OSError:
+                    raise ReplayError("staging")
                 if not chunk:
                     break
-                os.write(dest_fd, chunk)
+                _write_all(dest_fd, chunk)
         finally:
             os.close(dest_fd)
     finally:
@@ -705,7 +812,7 @@ def stage_disc(cue_path, stage_dir):
 def build_driver(repo, state_dir):
     """Build tools/replay-driver.c with the shared core into <state>/bin/."""
     bin_dir = ensure_local(os.path.join(state_dir, "bin"))
-    os.makedirs(bin_dir, mode=0o700, exist_ok=True)
+    _make_private_dir(bin_dir)
     output = ensure_local(os.path.join(bin_dir, "replay-driver"))
     compiler = os.environ.get("CC", "cc")
     argv = [
@@ -776,12 +883,14 @@ def main(argv):
         return 2
 
     repo = repo_root()
-    if os.environ.get("CI") and args.disc and not args.private:
+    # CI is present when the variable exists, regardless of its value: `CI=`
+    # must not bypass the private-run refusal.
+    if "CI" in os.environ and args.disc and not args.private:
         sys.stderr.write("replay=error reason=ci-without-private\n")
         return 2
     if args.disc and args.private:
         try:
-            validate_authority(repo, args.authority)
+            validate_authority(repo, args.authority, args.disc)
         except ReplayError as error:
             sys.stderr.write("replay=error reason=%s\n" % error.reason)
             return 2
@@ -791,7 +900,7 @@ def main(argv):
     try:
         state_dir = ensure_local(args.state_dir
                                  or os.path.join(repo, ".local", "replay"))
-        os.makedirs(state_dir, mode=0o700, exist_ok=True)
+        _make_private_dir(state_dir)
         floor_path = args.floor or os.path.join(repo, "tests", "rung-floor.json")
         floor = read_floor(floor_path)
         ledger_path = ensure_local(
@@ -799,7 +908,7 @@ def main(argv):
         existing = read_ledger(ledger_path)
         run_id = "run-%d-%d" % (os.getpid(), time.time_ns())
         stage_dir = ensure_local(os.path.join(state_dir, "staged", run_id))
-        os.makedirs(stage_dir, mode=0o700, exist_ok=True)
+        _make_private_dir(stage_dir)
 
         if args.ovb:
             media_path = stage_ovb(args.ovb, stage_dir)
@@ -831,6 +940,11 @@ def main(argv):
         return 0
     except ReplayError as error:
         sys.stderr.write("replay=error reason=%s\n" % error.reason)
+        return 1
+    except OSError:
+        # A staging or filesystem error must be typed, never a traceback with a
+        # path in it.
+        sys.stderr.write("replay=error reason=staging\n")
         return 1
     finally:
         if stage_dir is not None:

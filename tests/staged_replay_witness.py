@@ -9,6 +9,7 @@ constants.
 """
 
 import argparse
+import hashlib
 import json
 import os
 import shutil
@@ -50,12 +51,14 @@ except (OSError, ValueError):
     count = 0
 with open(path, "w", encoding="utf-8") as handle:
     handle.write(str(count + 1))
-base = ("admitted=1 data_read=1 ram_entered=0 ram_returned=0 frames=0 "
+base = ("admitted=1 data_read=1 ram_entered=0 ram_returned=0 frames=1 "
         "frame_nonuniform=0 drive_sectors=0 attempts=1")
 if count == 0:
     print(base + " outcome=reached")
 else:
-    print(base + " outcome=budget-exhausted")
+    print("admitted=1 data_read=1 ram_entered=0 ram_returned=0 frames=0 "
+          "frame_nonuniform=0 drive_sectors=0 outcome=budget-exhausted "
+          "attempts=1")
 '''
 
 # A stub driver that records its argv and emits one data-read evidence line.
@@ -64,7 +67,7 @@ import os
 import sys
 with open(os.environ["STUB_ARGV"], "w", encoding="utf-8") as handle:
     handle.write("\\n".join(sys.argv))
-print("admitted=1 data_read=1 ram_entered=0 ram_returned=0 frames=0 "
+print("admitted=1 data_read=1 ram_entered=0 ram_returned=0 frames=1 "
       "frame_nonuniform=0 drive_sectors=0 outcome=reached attempts=1")
 '''
 
@@ -454,6 +457,9 @@ def check_inconsistent(harness):
          "inconsistent-boot-without-data-read"),
         (data_read_evidence(ram_returned=1),
          "inconsistent-return-without-entry"),
+        # A reached run with no composed frame is a driver inconsistency.
+        (data_read_evidence(),
+         "reached-without-frame"),
         (data_read_evidence(outcome="mystery"), "inconsistent-outcome"),
         ({"admitted": 2, "data_read": 0}, "driver-protocol"),
         (data_read_evidence(rung="first-scene"), "driver-protocol"),
@@ -481,10 +487,13 @@ def check_no_game_screen(harness):
             return fail("replay-classifier-no-game-screen: %r" % error.reason)
     else:
         return fail("replay-classifier-no-game-screen: accepted a game screen")
-    # Every reachable positive frame is one of the three non-game values.
+    # Every reachable positive frame is one of the three non-game values. A
+    # zero-frame run is a budget outcome, not a reached one.
     for frames, nonuniform in ((0, 0), (1, 0), (1, 1)):
-        row = harness.classify(data_read_evidence(frames=frames,
-                                                  frame_nonuniform=nonuniform))
+        evidence = data_read_evidence(frames=frames, frame_nonuniform=nonuniform)
+        if frames == 0:
+            evidence["outcome"] = "budget-exhausted"
+        row = harness.classify(evidence)
         if row["frame"] == "game-screen":
             return fail("replay-classifier-no-game-screen: emitted game-screen")
     print("pass replay-classifier-no-game-screen")
@@ -513,7 +522,9 @@ def check_blocker_precedence(harness):
                             fault="unsupported-opcode"),
          "guest-fault"),
         (data_read_evidence(frames=1, frame_nonuniform=1), "boot-not-entered"),
-        (data_read_evidence(ram_entered=1), "frame-not-composed"),
+        # frame-not-composed stays a pinned enum value but is unreachable now:
+        # a reached run must have a frame, and a zero-frame budget or guest stop
+        # maps to its own blocker first.
         (data_read_evidence(ram_entered=1, frames=1), "bios-menu-not-reached"),
         (data_read_evidence(ram_entered=1, frames=1, frame_nonuniform=1),
          "screen-predicate-absent"),
@@ -802,10 +813,14 @@ def check_cli_real_path(harness, args, base, scratch):
         handle.write(b"\0" * (1024 * 1024))
     authority_dir = os.path.join(repo_root(), ".local", "authority")
     os.makedirs(authority_dir, mode=0o700, exist_ok=True)
-    authority = os.path.join(authority_dir,
-                             "v0.6-replay-test-%d.md" % os.getpid())
+    authority = os.path.join(
+        authority_dir,
+        "v0.6-replay-%s-%d.md" % (harness.MILESTONE_DATE, os.getpid()))
+    with open(cue, "rb") as handle:
+        cue_sha = hashlib.sha256(handle.read()).hexdigest()
     with open(authority, "w", encoding="utf-8") as handle:
-        handle.write("authored test record\n")
+        handle.write("date=%s\ncue=%s\ncue-sha256=%s\n"
+                     % (harness.MILESTONE_DATE, cue, cue_sha))
     os.chmod(authority, 0o600)
     floor = write_floor(base, "real-floor.json", "refused", "not-attempted",
                         "none", "admission-refused")
@@ -849,6 +864,23 @@ def check_cli_real_path(harness, args, base, scratch):
     return 0
 
 
+def check_budget_exhausted(harness, args):
+    """An attempt-budget run reports budget-exhausted, exits 4, and is a stop."""
+    proc = subprocess.run(
+        [args.driver, "--replay", args.ovb, "1", "120000",
+         "--frames", "1", "--ovb"],
+        capture_output=True, text=True)
+    if proc.returncode != 4:
+        return fail("replay-budget-exhausted: exit %d" % proc.returncode)
+    if "outcome=budget-exhausted" not in proc.stdout:
+        return fail("replay-budget-exhausted: outcome")
+    row = harness.classify(harness.parse_evidence(proc.stdout.encode()))
+    if row["stop"] != "deadline" or row["blocker"] != "deadline":
+        return fail("replay-budget-exhausted: %r" % row)
+    print("pass replay-budget-exhausted")
+    return 0
+
+
 def run_runs(args, harness):
     """The two-run agreement/disagreement and real-path CLI cases."""
     if not args.driver or not args.ovb:
@@ -861,6 +893,7 @@ def run_runs(args, harness):
         status = 0
         status |= check_runs_agree(harness, args, base)
         status |= check_runs_disagree(harness, args, base, scratch)
+        status |= check_budget_exhausted(harness, args)
         status |= check_cli_real_path(harness, args, base, scratch)
         return status
     finally:

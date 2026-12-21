@@ -27,17 +27,27 @@ local_replay=$repo/.local/replay
 auth_dir=$repo/.local/authority
 mkdir -p "$local_replay" "$auth_dir"
 link_name=$local_replay/guard-link-$$
-auth_name=$auth_dir/v0.6-replay-test-$$.md
+auth_name=$auth_dir/v0.6-replay-2026-12-21-$$.md
+auth_undated=$auth_dir/v0.6-replay-test-$$.md
 state_ci=$local_replay/guard-ci-$$
 state_auth=$local_replay/guard-auth-$$
 state_mode=$local_replay/guard-mode-$$
 floor_refused=$local_replay/guard-floor-$$
 floor_authored=$local_replay/guard-floor-authored-$$
 cleanup() {
-    rm -rf "$scratch" "$link_name" "$auth_name" "$floor_refused" \
-        "$floor_authored" "$state_ci" "$state_auth" "$state_mode"
+    rm -rf "$scratch" "$link_name" "$auth_name" "$auth_undated" \
+        "$floor_refused" "$floor_authored" "$state_ci" "$state_auth" \
+        "$state_mode"
 }
 trap cleanup EXIT HUP INT TERM
+
+sha256_of() {
+    if command -v sha256sum >/dev/null 2>&1; then
+        sha256sum "$1" | awk '{print $1}'
+    else
+        shasum -a 256 "$1" | awk '{print $1}'
+    fi
+}
 
 mode_of() {
     case $(uname -s) in
@@ -171,8 +181,22 @@ printf 'pass replay-guard-no-authority\n'
 # not mask the authority gate under test.
 printf '{"schema":"ovadrive-rung-floor/1","admission":"refused","boot":"not-attempted","frame":"none","blocker":"admission-refused"}\n' \
     >"$floor_refused"
-printf 'authored guard record\n' >"$auth_name"
+cue_sha=$(sha256_of "$scratch/disc/disc.cue")
+printf 'date=2026-12-21\ncue=%s\ncue-sha256=%s\n' \
+    "$scratch/disc/disc.cue" "$cue_sha" >"$auth_name"
 chmod 600 "$auth_name"
+
+# An undated record (a name without the milestone date) is refused even with
+# matching fields: the date is part of the grant.
+printf 'date=2026-12-21\ncue=%s\ncue-sha256=%s\n' \
+    "$scratch/disc/disc.cue" "$cue_sha" >"$auth_undated"
+chmod 600 "$auth_undated"
+expect_refusal undated-record no-authority \
+    env CI=1 "$python" "$harness" --driver "$driver" \
+    --disc "$scratch/disc/disc.cue" --bios "$absent_bios" --private \
+    --authority "$auth_undated" --state-dir "$state_ci"
+printf 'pass replay-guard-undated-record\n'
+
 expect_one_line ci-authority \
     env CI=1 "$python" "$harness" --driver "$driver" \
     --disc "$scratch/disc/disc.cue" --bios "$absent_bios" --private \

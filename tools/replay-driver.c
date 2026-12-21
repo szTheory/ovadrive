@@ -120,10 +120,21 @@ static const char *read_firmware(const char *path, uint8_t bytes[PCFX_ROM_SIZE])
     size_t offset = 0;
     uint8_t extra_byte;
     const char *refusal = NULL;
-    int fd = open(path, O_RDONLY | O_NONBLOCK);
+    int flags = O_RDONLY | O_NONBLOCK;
+#if defined(O_NOFOLLOW)
+    /* Never follow a symlink to the BIOS: the read must be the named file. */
+    flags |= O_NOFOLLOW;
+#endif
+    int fd = open(path, flags);
 
     if (fd < 0) {
-        return errno == ENOENT ? "missing" : "unreadable";
+        if (errno == ENOENT) {
+            return "missing";
+        }
+        if (errno == ELOOP) {
+            return "symlink";
+        }
+        return "unreadable";
     }
     if (fstat(fd, &info) != 0) {
         refusal = "unreadable";
@@ -402,6 +413,13 @@ static int run_replay(struct ovadrive_media *media, const uint8_t *bios,
             reached = true;
             break;
         }
+    }
+
+    /* An attempt or runtime budget that ends the loop without the frame limit
+     * is a budget outcome, never a reached one: a timed-out run must not record
+     * a boot/frame-derived blocker. */
+    if (!reached && strcmp(outcome, "reached") == 0) {
+        outcome = "budget-exhausted";
     }
 
     printf(" ram_entered=%d ram_returned=%d frames=%" PRIu32

@@ -37,6 +37,15 @@ scan_record() {
     done
     scan_repo=$2
     scan_baseline=${3:-$2}
+    # The generic skip is meaningful only against a distinct baseline tree. When
+    # the baseline is the scanned tree itself (the real private scan), every
+    # disc-specific component is scanned directly: a component that leaked into
+    # the tracked tree must fail, not be skipped as generic.
+    if [ -n "${3:-}" ] && [ "$scan_baseline" != "$scan_repo" ]; then
+        scan_skip_generic=1
+    else
+        scan_skip_generic=0
+    fi
     scan_title=$(read_field "$1" title)
     scan_cue=$(read_field "$1" cue)
     scan_digest=$(read_field "$1" cue-sha256)
@@ -70,8 +79,9 @@ scan_record() {
         case $scan_part in
             '' | . | .local | replay | staged | authority) continue ;;
         esac
-        if (cd "$scan_baseline" && git grep -F -q -e "$scan_part" -- .) \
-            2>/dev/null; then
+        if [ "$scan_skip_generic" -eq 1 ] &&
+            (cd "$scan_baseline" && git grep -F -q -e "$scan_part" -- .) \
+                2>/dev/null; then
             printf 'replay-private-scan=skipped-generic field=path\n' >&2
             continue
         fi
