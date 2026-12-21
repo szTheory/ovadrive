@@ -1126,7 +1126,8 @@ def _run_input(args, media_path, mode_flag, driver, floor, existing):
     axes. The verdict is counts-and-booleans only.
     """
     extra = ["--input", "%s@%d" % (args.input, args.input_frame)]
-    evidence = _run_once(driver, media_path, mode_flag, args, extra=extra)
+    evidence = _run_once(driver, media_path, mode_flag, args,
+                         frames=args.input_frame, extra=extra)
     row = classify(evidence)
     check_regression(floor, existing, row)
     flip = _flag(evidence, "input_flip")
@@ -1145,9 +1146,10 @@ def _run_input_cases(args, media_path, mode_flag, driver, floor, existing):
 
     Two runs with the named token must both report ``input_flip=1``; two runs
     with no input must report ``input_flip=0`` and an identical record; a
-    different button must report ``input_flip=0``. A failure prints
-    ``input=no-flip reason=<token>`` and exits non-zero; no ledger row is
-    appended for any case.
+    different button must report ``input_flip=0``. Every case runs, so a
+    no-flip result still records both negative controls. A failure prints
+    ``input=no-flip`` with the three typed control booleans and exits non-zero;
+    no ledger row is appended for any case.
     """
     token = args.input
     other = args.other_input or ("down" if token != "down" else "up")
@@ -1158,37 +1160,41 @@ def _run_input_cases(args, media_path, mode_flag, driver, floor, existing):
     input_extra = ["--input", "%s@%d" % (token, frame)]
     other_extra = ["--input", "%s@%d" % (other, frame)]
 
+    input_flips = []
     for _ in range(2):
-        evidence = _run_once(driver, media_path, mode_flag, args,
+        evidence = _run_once(driver, media_path, mode_flag, args, frames=frame,
                              extra=input_extra)
         row = classify(evidence)
         check_regression(floor, existing, row)
-        if _flag(evidence, "input_flip") != 1:
-            sys.stderr.write("input=no-flip reason=input-no-flip\n")
-            return 1
+        input_flips.append(_flag(evidence, "input_flip"))
 
     no_input = []
+    no_input_flips = []
     for _ in range(2):
-        evidence = _run_once(driver, media_path, mode_flag, args)
+        evidence = _run_once(driver, media_path, mode_flag, args, frames=frame)
         row = classify(evidence)
         check_regression(floor, existing, row)
-        if _flag(evidence, "input_flip"):
-            sys.stderr.write("input=no-flip reason=no-input-flip\n")
-            return 1
+        no_input_flips.append(_flag(evidence, "input_flip"))
         no_input.append(json.dumps(row, sort_keys=True, separators=(",", ":")))
-    if no_input[0] != no_input[1]:
-        sys.stderr.write("input=no-flip reason=no-input-differ\n")
-        return 1
 
-    evidence = _run_once(driver, media_path, mode_flag, args, extra=other_extra)
+    evidence = _run_once(driver, media_path, mode_flag, args, frames=frame,
+                         extra=other_extra)
     row = classify(evidence)
     check_regression(floor, existing, row)
-    if _flag(evidence, "input_flip"):
-        sys.stderr.write("input=no-flip reason=different-button-flip\n")
-        return 1
+    different_flip = _flag(evidence, "input_flip")
 
-    sys.stdout.write("input=flip button=%s\n" % token)
-    return 0
+    input_ok = input_flips == [1, 1]
+    no_input_ok = no_input_flips == [0, 0] and no_input[0] == no_input[1]
+    different_ok = different_flip == 0
+    if input_ok and no_input_ok and different_ok:
+        sys.stdout.write("input=flip button=%s\n" % token)
+        return 0
+    sys.stderr.write(
+        "input=no-flip input-runs-flip=%d no-input-identical=%d "
+        "different-no-flip=%d\n"
+        % (1 if input_ok else 0, 1 if no_input_ok else 0,
+           1 if different_ok else 0))
+    return 1
 
 
 def main(argv):

@@ -199,6 +199,34 @@ input-date=2026-12-21
 The authored `--ovb` path needs no authority. A private input run names
 exactly one token; any other token is refused.
 
+### Input attempt
+
+The 2026-12-21 named-input attempt ran under the dated authority extension. The
+result is `input=no-flip`: two input runs with the named token did not flip the
+frame, while both negative controls held. The record is counts and booleans
+only:
+
+```text
+input=no-flip
+input-button=up
+input-runs=1-99
+input-runs-flip=0
+no-input-identical=1
+different-no-flip=1
+```
+
+The input frame is the fixed private frame the public witness proved
+responsive; it stays only in the private config. No input claim is made, and
+the input result does not advance the floor.
+
+### Deferred decisions
+
+The phase close records two deferred decisions. The BIOS menu trace is
+`deferred`: no recorded blocker names it, and the first blocker is the absent
+screen predicate. Deck work is `not-authorized`: this phase names no specific
+player-facing result, so no Deck time is requested. A partial close waits for
+the Phase 24 release, a counts-only record and the dated descope decision.
+
 ## Deadline chain
 
 The chain is driver budget <= `120000` ms < driver watchdog `130` s < harness
@@ -286,7 +314,7 @@ or repaired. The ledger maximum is computed component-wise over `admission`,
 The tracked `tests/rung-floor.json` is the durable public claim:
 
 ```json
-{"schema":"ovadrive-rung-floor/1","admission":"data-read","boot":"returned","frame":"backdrop","blocker":"bios-menu-not-reached"}
+{"schema":"ovadrive-rung-floor/1","admission":"data-read","boot":"returned","frame":"bios-menu","blocker":"screen-predicate-absent"}
 ```
 
 It has exactly the keys `schema`, `admission`, `boot`, `frame` and `blocker`;
@@ -303,11 +331,16 @@ highest ledger row cannot lower the claim: a run below the floor still fails.
 ## Current claim
 
 As of 2026-12-21 the authorized staged disc (disc-id `bee8f033e486839a`) reaches
-`admission=data-read`, `boot=returned` and `frame=backdrop`; the first remaining
-blocker is `bios-menu-not-reached`. Two independent runs agreed on `admission`,
-`boot`, `frame`, `stop` and `blocker`, and the tracked floor records the same
-axes. The disc-id is the only disc identifier a tracked or planning file carries;
-the title, path and digest stay only in the private authority record.
+`admission=data-read`, `boot=returned` and `frame=bios-menu`; the first
+remaining blocker is `screen-predicate-absent`. Two independent screen runs
+agreed on the axes and the predicate result, and the tracked floor records the
+same axes. The floor was advanced from the pre-run `frame=backdrop` claim so a
+later run that regresses to the backdrop fails `rung-regressed` instead of
+passing silently. The screen attempt appended no ledger row because the screen
+harness appends rows only on a game-screen claim; the tracked floor is the
+durable record. The disc-id is the only disc identifier a tracked or planning
+file carries; the title, path and digest stay only in the private authority
+record.
 
 ### Screen attempt
 

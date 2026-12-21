@@ -569,6 +569,8 @@ def check_input_flip(harness, args, container, frame):
     with open(os.path.join(repo_root(), ".local", "replay", "input-frame"),
               "w", encoding="utf-8") as handle:
         handle.write("input-frame=%d\ninput-button=%s\n" % (frame, token))
+    os.chmod(os.path.join(repo_root(), ".local", "replay", "input-frame"),
+             0o600)
     print("pass replay-input-flip")
     return 0
 
