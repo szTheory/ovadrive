@@ -212,6 +212,10 @@ jobs:
           digest=$(printf '%s\n' "$out" |
             grep -E '^publish=verified digest=[0-9a-f]+$' |
             sed 's/.*digest=//' || true)
+          if [ "$DRY_RUN" != true ] && [ -z "$digest" ]; then
+            printf 'publish=missing-digest\n' >&2
+            exit 1
+          fi
           printf 'archive_digest=%s\n' "$digest" >>"$GITHUB_OUTPUT"
       - name: Upload the published bytes
         if: needs.resolve.outputs.dry_run != 'true'
