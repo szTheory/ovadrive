@@ -121,6 +121,10 @@ version_define="-DOVADRIVE_VERSION=\"$version\""
 stage_begin public-tree
 tools/check-public-tree.sh --index
 tools/check-public-tree.sh --history HEAD
+# The tracked branch policy is validated offline, so a weak ruleset fails the
+# gate without any GitHub access.
+sh tools/check-ruleset.sh .github/rulesets/main.json
+pass ruleset-policy
 
 # Planted failures: the index check must reject a private path, and pass without.
 public_check=$PWD/tools/check-public-tree.sh

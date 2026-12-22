@@ -64,6 +64,7 @@ trap 'exit 143' TERM
 stage_begin public-tree
 tools/check-public-tree.sh --index
 tools/check-public-tree.sh --history HEAD
+sh tools/check-ruleset.sh .github/rulesets/main.json
 stage_end
 
 stage_begin version

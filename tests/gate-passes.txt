@@ -659,6 +659,7 @@ retail-private-scan-clean
 retail-private-scan-planted
 retail-sentinel-notes
 retail-sentinel-record
+ruleset-policy
 sanitized-boot
 sanitized-core-media
 sanitized-data-disc
