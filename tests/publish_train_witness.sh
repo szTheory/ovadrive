@@ -23,6 +23,10 @@ pass() { printf 'pass %s\n' "$1"; }
 
 archive=$(sh tools/archive-name.sh)
 sha=0123456789abcdef0123456789abcdef01234567
+# The version axis the publish script runs reads the real tree's VERSION,
+# RELEASE-NOTES.md and CHANGELOG.md, so the witness tag must track VERSION
+# rather than pin the version it happened to be written against.
+tag="v$(sed -n '1p' VERSION)"
 
 # A stand-in asset set with a matching checksum and evidence.
 assets=$scratch/assets
@@ -119,7 +123,7 @@ run_publish() {
     expected=${5:-$digest}
     run_status=0
     run_output=$(env ACTION="${1:-publish}" RELEASE_ID=11 \
-        RELEASE_STATE="$2" TAG=v0.6.0 GITHUB_SHA="$sha" DRY_RUN="$3" \
+        RELEASE_STATE="$2" TAG="$tag" GITHUB_SHA="$sha" DRY_RUN="$3" \
         GH="$stub" REPO=example.invalid/ovadrive STUB_DIR="$stub_dir" \
         STUB_LOG="$stub_log" STUB_ATTEST="${4:-ok}" \
         ASSET_DIR="$assets" NOTES_FILE="$notes" \
@@ -151,7 +155,7 @@ expect_sequence() {
 # --- a draft is published by id, then re-downloaded and verified ----------
 scenario draft
 populate_assets
-write_release "{\"draft\":true,\"prerelease\":false,\"tag_name\":\"v0.6.0\",\"target_commitish\":\"$sha\"}"
+write_release "{\"draft\":true,\"prerelease\":false,\"tag_name\":\"$tag\",\"target_commitish\":\"$sha\"}"
 write_assets '[]'
 run_publish publish draft false
 [ "$run_status" -eq 0 ] || fail "draft publish failed: $run_output"
@@ -173,8 +177,8 @@ grep -q '"prerelease": true' "$stub_dir/patch.json" ||
     fail "patch is not prerelease=true"
 grep -q '"make_latest": "false"' "$stub_dir/patch.json" ||
     fail "patch make_latest is not the string false"
-grep -q '"name": "Ovadrive v0.6.0"' "$stub_dir/patch.json" ||
-    fail "patch name is not Ovadrive v0.6.0"
+grep -q "\"name\": \"Ovadrive $tag\"" "$stub_dir/patch.json" ||
+    fail "patch name is not Ovadrive $tag"
 grep -q 'Authored release notes.' "$stub_dir/patch.json" ||
     fail "patch body is not the notes file"
 if grep -q -- 'release create\|release upload\|release edit\|--clobber' "$stub_log"; then
@@ -185,7 +189,7 @@ pass publish-train-draft
 # --- a published prerelease re-run skips uploads and promotes ------------
 scenario prerelease
 populate_assets
-write_release "{\"draft\":false,\"prerelease\":true,\"tag_name\":\"v0.6.0\",\"target_commitish\":\"$sha\"}"
+write_release "{\"draft\":false,\"prerelease\":true,\"tag_name\":\"$tag\",\"target_commitish\":\"$sha\"}"
 write_assets "$(cat "$stub_dir/assets-after.json")"
 run_publish publish published-prerelease false
 [ "$run_status" -eq 0 ] || fail "prerelease publish failed: $run_output"
@@ -224,7 +228,7 @@ pass publish-train-prerelease
 # --- a published latest re-run writes nothing ----------------------------
 scenario latest
 populate_assets
-write_release "{\"draft\":false,\"prerelease\":false,\"tag_name\":\"v0.6.0\",\"target_commitish\":\"$sha\"}"
+write_release "{\"draft\":false,\"prerelease\":false,\"tag_name\":\"$tag\",\"target_commitish\":\"$sha\"}"
 write_assets "$(cat "$stub_dir/assets-after.json")"
 run_publish publish published-latest false
 [ "$run_status" -eq 0 ] || fail "latest re-run failed: $run_output"
@@ -240,7 +244,7 @@ pass publish-train-latest
 scenario asset-exists
 populate_assets
 printf 'different bytes\n' >"$stub_dir/assets/101"
-write_release "{\"draft\":true,\"prerelease\":false,\"tag_name\":\"v0.6.0\",\"target_commitish\":\"$sha\"}"
+write_release "{\"draft\":true,\"prerelease\":false,\"tag_name\":\"$tag\",\"target_commitish\":\"$sha\"}"
 write_assets "[{\"id\":101,\"name\":\"$archive\"}]"
 run_publish publish draft false
 [ "$run_status" -eq 1 ] || fail "asset-exists did not refuse"
@@ -257,7 +261,7 @@ pass publish-train-asset-exists
 # --- a failed attestation refuses and no promote follows -----------------
 scenario attestation-failed
 populate_assets
-write_release "{\"draft\":false,\"prerelease\":true,\"tag_name\":\"v0.6.0\",\"target_commitish\":\"$sha\"}"
+write_release "{\"draft\":false,\"prerelease\":true,\"tag_name\":\"$tag\",\"target_commitish\":\"$sha\"}"
 write_assets "$(cat "$stub_dir/assets-after.json")"
 run_publish publish published-prerelease false fail
 [ "$run_status" -eq 1 ] || fail "attestation failure did not refuse"
@@ -271,7 +275,7 @@ pass publish-train-attestation-failed
 # --- a changed digest at promote refuses and makes no write --------------
 scenario digest-changed
 populate_assets
-write_release "{\"draft\":false,\"prerelease\":true,\"tag_name\":\"v0.6.0\",\"target_commitish\":\"$sha\"}"
+write_release "{\"draft\":false,\"prerelease\":true,\"tag_name\":\"$tag\",\"target_commitish\":\"$sha\"}"
 write_assets "$(cat "$stub_dir/assets-after.json")"
 wrong=ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff
 run_publish promote published-prerelease false ok "$wrong"
@@ -286,7 +290,7 @@ pass publish-train-digest-changed
 # --- a dry run reads and validates but writes nothing --------------------
 scenario dry-run
 populate_assets
-write_release "{\"draft\":true,\"prerelease\":false,\"tag_name\":\"v0.6.0\",\"target_commitish\":\"$sha\"}"
+write_release "{\"draft\":true,\"prerelease\":false,\"tag_name\":\"$tag\",\"target_commitish\":\"$sha\"}"
 write_assets '[]'
 run_publish publish draft true
 [ "$run_status" -eq 0 ] || fail "dry run failed: $run_output"
