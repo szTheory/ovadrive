@@ -144,6 +144,12 @@ for workflow in "$workflows"/*.yml; do
     fi
     for job in $(list_jobs "$workflow"); do
         block=$(job_block "$workflow" "$job")
+        # GitHub rejects timeout-minutes on a job that calls a reusable
+        # workflow, so those callers are exempt: their timeout belongs on the
+        # reusable workflow's own jobs.
+        if printf '%s\n' "$block" | grep -Eq '^    uses:'; then
+            continue
+        fi
         if ! printf '%s\n' "$block" |
             grep -Eq '^    timeout-minutes:[[:space:]]*[0-9]+[[:space:]]*$'; then
             rule missing-timeout

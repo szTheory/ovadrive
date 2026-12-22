@@ -42,12 +42,10 @@ jobs:
 
   platforms:
     uses: ./.github/workflows/platforms.yml
-    timeout-minutes: 20
 
   retroarch:
     needs: linux
     uses: ./.github/workflows/retroarch.yml
-    timeout-minutes: 20
     with:
       artifact: release-preview
 

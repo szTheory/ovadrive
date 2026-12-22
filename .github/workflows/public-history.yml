@@ -28,7 +28,6 @@ jobs:
 
   retroarch:
     uses: ./.github/workflows/retroarch.yml
-    timeout-minutes: 15
 
   # A pull request must carry a Conventional-Commit title so the release history
   # stays parseable. A push to main has no pull-request title, so the job is a

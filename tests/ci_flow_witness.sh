@@ -112,9 +112,13 @@ esac
 pass ci-automerge-exact-head
 
 # Every job in the aggregator and the release workflow carries a measured bound.
+# A reusable-workflow caller cannot carry timeout-minutes (GitHub rejects it);
+# its timeout belongs on the reusable workflow's own jobs.
 for file in "$aggregator" "$release"; do
     for job in $(list_jobs "$file"); do
-        job_block "$file" "$job" | grep -Eq '^    timeout-minutes: [0-9]+$' ||
+        block=$(job_block "$file" "$job")
+        printf '%s\n' "$block" | grep -Eq '^    uses:' && continue
+        printf '%s\n' "$block" | grep -Eq '^    timeout-minutes: [0-9]+$' ||
             fail "the job $job in ${file##*/} has no timeout-minutes"
     done
 done
