@@ -594,6 +594,7 @@ raster interrupt state is per instance and reset to zero
 read address bit 31 picks the KING memory page
 register 05 reports ACK and a phase match
 rejected ROM admission preserves an active instance
+release-config-minimal
 release-notes
 release-notes-missing-authored
 release-notes-missing-file

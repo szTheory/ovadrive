@@ -134,6 +134,10 @@ sh tools/check-ci-required.sh
 # The pull-request flow: the title pattern, the push no-op and the exact-head
 # auto-merge wiring, with no GitHub access.
 run_captured "$scratch/ci-flow.tap" sh tests/ci_flow_witness.sh
+# The release-please config is minimal, seeded at 0.5.0 and pinned, validated
+# offline so a stray extra-files, a second package or a moving action fails.
+sh tools/check-release-config.sh
+pass release-config-minimal
 
 # Planted failures: the index check must reject a private path, and pass without.
 public_check=$PWD/tools/check-public-tree.sh

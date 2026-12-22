@@ -66,6 +66,7 @@ tools/check-public-tree.sh --index
 tools/check-public-tree.sh --history HEAD
 sh tools/check-ruleset.sh .github/rulesets/main.json
 sh tools/check-ci-required.sh
+sh tools/check-release-config.sh
 stage_end
 
 stage_begin version

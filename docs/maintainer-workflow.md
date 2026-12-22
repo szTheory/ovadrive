@@ -170,7 +170,36 @@ The marker covers the `needs` rule only: its jobs still need timeouts, and its
 existing `paths` filter is allowed because the path-filter rule is scoped to the
 aggregator's own trigger.
 
-`tools/machine-speed.c` times the machine on an authored instruction loop and
+## Release-please
+
+`release-please-config.json` is a minimal manifest config with exactly one
+package, `.`: `release-type: simple`, `version-file: VERSION`,
+`include-v-in-tag: true`, `draft: true` and `force-tag-creation: true`. It
+carries no `extra-files`, because the `.info` template and the `-D` version
+define are generated at build time and must not be rewritten by the release
+pull request. The top-level `bootstrap-sha` is the `v0.5.1` commit
+(`71cd59965086eb3bb9832dcdbb116d960697d4d1`), so the v0.6 work is in range.
+
+`.release-please-manifest.json` is seeded at `0.5.0`, so the first
+release-please version is `0.6.0`. `.github/workflows/release-please.yml` runs
+on every push to `main`, opens or updates exactly one release pull request, and
+does not publish; the release stays draft until the maintainer verifies the
+bytes and promotes it. It is the only release mechanism.
+
+The workflow pins `googleapis/release-please-action` to the reviewed v4.4.1
+release commit `5c625bfb5d1ff62eadeeb3772007f7f66fdcf071`, never a tag or
+branch. The action is Apache-2.0; its update cost is a version bump when a new
+v4 release lands, reviewed as one pinned-SHA change. This phase adds one pinned
+GitHub Action, not a package-manager dependency; the rest of the release tooling
+is POSIX shell and Python 3 standard library.
+
+`tools/check-release-config.sh` validates the config, manifest and workflow
+offline in both gates, so a second package, a wrong key, a stray `extra-files`,
+a non-0.5.0 seed, a moving action or an unpinned trigger fails before any GitHub
+call. `tests/release_flow_witness.sh` plants one defect per rule and asserts the
+typed `release-config-rule=<name>` that fired.
+
+
 prints how many times real time it ran: build it with `-std=c11 -O2 -Isrc`
 beside the three machine sources and run `machine-speed MILLISECONDS`, in guest
 time. Packaging runs it and records the line with the host load. It is not a
