@@ -143,6 +143,33 @@ head ref starts with `release-please--branches--main`, and it merges with
 different commit. It is not a required check, so it stays out of
 `required.needs`.
 
+`tools/check-ci-required.sh` lints the aggregator so the one-required-check
+invariant cannot drift. It runs in both gates and is typed: a violation prints
+`ci-rule=<name>` and exits 1. The rules are:
+
+- the `required` job exists, uses `if: always()`, and its run fails on any
+  non-`success` need (`ci-rule=non-success-need`);
+- every aggregator job joins `required.needs` unless a job-level
+  `# ci-required-exempt: <reason>` comment sits immediately above its key
+  (`ci-rule=missing-need`);
+- a non-aggregator workflow that triggers on `pull_request` carries a
+  workflow-level `# ci-required-exempt: <reason>` marker at column 0, because
+  its jobs are intentionally not in the aggregator's `needs`
+  (`ci-rule=missing-need`);
+- `continue-on-error: true` never appears on the required path, except a step
+  carrying the `ci-attestation-retry` marker (`ci-rule=continue-on-error`);
+- every job in every `pull_request` workflow has `timeout-minutes`
+  (`ci-rule=missing-timeout`);
+- the aggregator's own `pull_request` trigger has no `paths` or `paths-ignore`
+  (`ci-rule=path-filter`).
+
+The `platforms.yml` workflow carries
+`# ci-required-exempt: platform-gate-runs-weekly-and-before-release` because it
+is a scheduled and reusable workflow, not a pull-request job in the aggregator.
+The marker covers the `needs` rule only: its jobs still need timeouts, and its
+existing `paths` filter is allowed because the path-filter rule is scoped to the
+aggregator's own trigger.
+
 `tools/machine-speed.c` times the machine on an authored instruction loop and
 prints how many times real time it ran: build it with `-std=c11 -O2 -Isrc`
 beside the three machine sources and run `machine-speed MILLISECONDS`, in guest

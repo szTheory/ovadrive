@@ -1,5 +1,6 @@
 name: Platforms
 
+# ci-required-exempt: platform-gate-runs-weekly-and-before-release
 # macOS and Windows are not required on pull requests. They run weekly when
 # main has changed, on demand, when this workflow changes, and before release.
 on:

@@ -382,6 +382,14 @@ byte accesses to controller and timer ports stop
 byte and halfword stores outside RAM stop
 capacity 0 and one short refuse, the exact capacity succeeds
 ci-automerge-exact-head
+ci-lint-clean
+ci-lint-continue-on-error
+ci-lint-exempt-marker
+ci-lint-missing-need
+ci-lint-missing-timeout
+ci-lint-non-success-need
+ci-lint-path-filter
+ci-lint-unmarked-job
 ci-title-accepts-conventional
 ci-title-push-noop
 ci-title-rejects-non-conventional

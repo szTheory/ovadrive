@@ -118,3 +118,116 @@ for file in "$aggregator" "$release"; do
             fail "the job $job in ${file##*/} has no timeout-minutes"
     done
 done
+
+# ---- tools/check-ci-required.sh planted controls ----
+
+# make_lint_tree NAME: a scratch root with a clean copy of the pull-request
+# workflows, so a planted defect is the only difference.
+make_lint_tree() {
+    tree=$scratch/lint-$1
+    rm -rf "$tree"
+    mkdir -p "$tree/.github/workflows"
+    cp "$aggregator" "$tree/.github/workflows/public-history.yml"
+    cp "$workflows/platforms.yml" "$tree/.github/workflows/platforms.yml"
+    printf '%s' "$tree"
+}
+
+# mutate_aggregator TREE MODE: write one planted defect into the aggregator copy.
+mutate_aggregator() {
+    python3 -I - "$aggregator" "$1/.github/workflows/public-history.yml" "$2" <<'PY'
+import sys
+
+src, dst, mode = sys.argv[1], sys.argv[2], sys.argv[3]
+t = open(src).read()
+if mode == "missing-need":
+    needle = "    needs: [private-paths, retroarch, title]\n"
+    assert needle in t, needle
+    t = t.replace(needle, "    needs: [private-paths, retroarch]\n", 1)
+elif mode == "non-success-need":
+    needle = '            test "$result" = success\n'
+    assert needle in t, needle
+    t = t.replace(needle, '            test "$result" = success || :\n', 1)
+elif mode == "continue-on-error":
+    needle = "        run: |\n          for result in $RESULTS"
+    assert needle in t, needle
+    t = t.replace(needle, "        continue-on-error: true\n" + needle, 1)
+elif mode == "missing-timeout":
+    needle = "  title:\n    runs-on: ubuntu-latest\n    timeout-minutes: 5\n"
+    assert needle in t, needle
+    t = t.replace(needle, "  title:\n    runs-on: ubuntu-latest\n", 1)
+elif mode == "path-filter":
+    needle = "  pull_request:\n"
+    assert needle in t, needle
+    t = t.replace(needle, "  pull_request:\n    paths:\n      - docs/**\n", 1)
+elif mode == "unmarked-job":
+    t = t.rstrip("\n") + (
+        "\n\n  extra-job:\n    runs-on: ubuntu-latest\n"
+        "    timeout-minutes: 5\n    steps:\n      - run: 'true'\n"
+    )
+else:
+    raise SystemExit("unknown mutation: " + mode)
+open(dst, "w").write(t)
+PY
+}
+
+run_lint() {
+    lint_status=0
+    lint_out=$(sh "$lint" "$1" 2>&1) || lint_status=$?
+}
+
+expect_clean() {
+    run_lint "$1"
+    [ "$lint_status" -eq 0 ] || fail "the lint rejected a clean tree ($2): $lint_out"
+}
+
+expect_rule() {
+    run_lint "$1"
+    [ "$lint_status" -eq 1 ] ||
+        fail "the lint status was $lint_status for $2, want 1: $lint_out"
+    printf '%s\n' "$lint_out" | grep -qx "ci-rule=$2" ||
+        fail "the lint did not report ci-rule=$2: $lint_out"
+}
+
+# The real tree passes, and the aggregator lint runs with no ROOT argument too.
+expect_clean "$root" "real tree"
+pass ci-lint-clean
+
+tree=$(make_lint_tree missing-need)
+mutate_aggregator "$tree" missing-need
+expect_rule "$tree" missing-need
+pass ci-lint-missing-need
+
+tree=$(make_lint_tree non-success)
+mutate_aggregator "$tree" non-success-need
+expect_rule "$tree" non-success-need
+pass ci-lint-non-success-need
+
+tree=$(make_lint_tree continue-on-error)
+mutate_aggregator "$tree" continue-on-error
+expect_rule "$tree" continue-on-error
+pass ci-lint-continue-on-error
+
+tree=$(make_lint_tree missing-timeout)
+mutate_aggregator "$tree" missing-timeout
+expect_rule "$tree" missing-timeout
+pass ci-lint-missing-timeout
+
+tree=$(make_lint_tree path-filter)
+mutate_aggregator "$tree" path-filter
+expect_rule "$tree" path-filter
+pass ci-lint-path-filter
+
+# platforms.yml is exempt by its workflow-level marker: the real copy passes and
+# a copy with the marker removed fails the needs rule.
+tree=$(make_lint_tree exempt-marker)
+grep -v '^# ci-required-exempt: platform-gate-runs-weekly-and-before-release$' \
+    "$workflows/platforms.yml" >"$tree/.github/workflows/platforms.yml"
+expect_rule "$tree" missing-need
+pass ci-lint-exempt-marker
+
+# A new job that joins neither needs nor a marker still fails.
+tree=$(make_lint_tree unmarked-job)
+mutate_aggregator "$tree" unmarked-job
+expect_rule "$tree" missing-need
+pass ci-lint-unmarked-job
+
