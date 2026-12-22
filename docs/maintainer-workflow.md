@@ -124,6 +124,25 @@ two-parent merge commits, and the stacked phases keep their history, so the
 landing pull request is merged with a merge commit. The ruleset does not enable
 squash or rebase.
 
+## Pull-request title and release auto-merge
+
+A pull request must carry a Conventional-Commit title. The `title` job in
+`public-history.yml` accepts the types `feat`, `fix`, `docs`, `style`,
+`refactor`, `perf`, `test`, `build`, `ci`, `chore` and `revert`, an optional
+parenthesized scope, an optional `!` and a colon, a space and a non-empty
+subject. The job is listed in the `required` aggregator's `needs`, so the one
+required context covers it. On a push to `main` there is no pull-request title,
+so the job prints a no-op and exits 0 rather than reporting `skipped`; a
+`skipped` need would fail the aggregator.
+
+A release pull request auto-merges only after the required check passes on its
+exact head SHA. The `release-automerge` job runs only for a pull request whose
+head ref starts with `release-please--branches--main`, and it merges with
+`gh pr merge --auto --merge --match-head-commit "<head sha>" "<number>"`. The
+`--match-head-commit` pins the SHA that passed; a moving ref cannot merge a
+different commit. It is not a required check, so it stays out of
+`required.needs`.
+
 `tools/machine-speed.c` times the machine on an authored instruction loop and
 prints how many times real time it ran: build it with `-std=c11 -O2 -Isrc`
 beside the three machine sources and run `machine-speed MILLISECONDS`, in guest

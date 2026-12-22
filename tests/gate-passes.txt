@@ -381,6 +381,10 @@ byte KING reads with nothing to report stop
 byte accesses to controller and timer ports stop
 byte and halfword stores outside RAM stop
 capacity 0 and one short refuse, the exact capacity succeeds
+ci-automerge-exact-head
+ci-title-accepts-conventional
+ci-title-push-noop
+ci-title-rejects-non-conventional
 clearing the host bg0 mask composes the layer
 cold reset clears and disables the frame block
 cold reset clears and disables the observation block

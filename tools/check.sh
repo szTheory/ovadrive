@@ -128,6 +128,9 @@ pass ruleset-policy
 # The apply script is exercised only against a stub gh: create, idempotent
 # update, both refusals and the typed drift check, with no live call.
 run_captured "$scratch/ruleset-witness.tap" sh tests/ruleset_witness.sh
+# The pull-request flow: the title pattern, the push no-op and the exact-head
+# auto-merge wiring, with no GitHub access.
+run_captured "$scratch/ci-flow.tap" sh tests/ci_flow_witness.sh
 
 # Planted failures: the index check must reject a private path, and pass without.
 public_check=$PWD/tools/check-public-tree.sh
