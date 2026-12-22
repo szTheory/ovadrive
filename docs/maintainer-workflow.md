@@ -252,10 +252,15 @@ The source-only clone contains everything needed to run the source gate.
 
 The publish job runs `tools/publish-release.sh`, which checks the downloaded
 checksum and evidence before anything else and refuses a missing notes file.
-The release body is the tracked `RELEASE-NOTES.md`, passed to `gh release
-create` as the notes-file argument, so the published wording is the reviewed
-file rather than generated notes. The workflow's `dry_run` input defaults to
-true and creates nothing; clear it, on `main`, to create the draft. The v0.4
+When release-please has already created the draft, the job uploads the three
+assets to it, sets the reviewed body and title, and promotes it to a
+prerelease that is not latest; when no release exists it creates the draft.
+A published release is refused (`publish=release-already-published`) and is
+never replaced, because a defect is a new version. The body is the tracked
+`RELEASE-NOTES.md`, so the published wording is the reviewed file rather than
+generated notes. The workflow's `dry_run` input defaults to true, writes
+nothing and reports `publish=dry-run draft=present` or `draft=absent`; clear
+it, on `main`, to publish. The v0.4
 rehearsal run and its close state are recorded in
 [docs/release-rehearsal.md](release-rehearsal.md); read the run's job durations
 with the `gh api .../jobs` recipe above rather than duplicating it here. The

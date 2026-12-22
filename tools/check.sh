@@ -1035,7 +1035,10 @@ done
 stage_end
 
 # The release publish step, with a stub in place of gh. The token and repository
-# are invalid so a broken script cannot create a release from any machine.
+# are invalid so a broken script cannot create a release from any machine. The
+# stub answers `release view` from STUB_VIEW so the draft-aware path is proven
+# without a live release: a draft to fill, a published release to refuse and no
+# release to create.
 stage_begin publish
 (
     good=$scratch/publish/good
@@ -1055,61 +1058,105 @@ stage_begin publish
     # tag that matches it, before any release write.
     printf '## [%s](https://example.invalid) (2026-12-21)\n' "$version" \
         >"$scratch/publish/changelog.md"
-    printf '%s\n' '#!/bin/sh' 'printf "%s\n" "$*" >>"$STUB_LOG"' \
-        >"$scratch/publish/gh"
+    cat >"$scratch/publish/gh" <<'STUB'
+#!/bin/sh
+printf '%s\n' "$*" >>"$STUB_LOG"
+if [ "$1" = release ] && [ "$2" = view ]; then
+    case ${STUB_VIEW:-absent} in
+        draft) printf '%s\n' '{"databaseId":7,"isDraft":true}' ;;
+        published) printf '%s\n' '{"databaseId":7,"isDraft":false}' ;;
+        *) printf '%s\n' 'release not found' >&2; exit 1 ;;
+    esac
+fi
+exit 0
+STUB
     chmod +x "$scratch/publish/gh"
     export GH="$scratch/publish/gh" STUB_LOG="$scratch/publish/stub.log" \
         GH_TOKEN=invalid GITHUB_REPOSITORY=example.invalid/none \
         GITHUB_SHA=abc123 TAG="v$version" \
         CHANGELOG_FILE="$scratch/publish/changelog.md"
 
-    # publish_case NAME DRY_RUN REF MESSAGE DIRECTORY [NOTES_FILE]
+    viewline="release view v$version --repo example.invalid/none --json databaseId,isDraft"
+    createline="release create v$version --repo example.invalid/none --target abc123 --draft --prerelease --title Ovadrive v$version --notes-file RELEASE-NOTES.md $good/$asset $good/$asset.sha256 $good/$asset.evidence.txt"
+    uploadline="release upload v$version $good/$asset $good/$asset.sha256 $good/$asset.evidence.txt --repo example.invalid/none --clobber"
+    editline="release edit v$version --repo example.invalid/none --title Ovadrive v$version --notes-file RELEASE-NOTES.md --draft=false --prerelease --latest=false"
+
+    # expect_log NAME EXPECTED: the stub saw exactly the expected commands.
+    expect_log() {
+        [ "$(cat "$STUB_LOG")" = "$2" ] || {
+            printf 'Publish control failed: %s log:\n%s\n' "$1" \
+                "$(cat "$STUB_LOG")" >&2
+            exit 1
+        }
+    }
+
+    # publish_case NAME DRY_RUN REF VIEW MESSAGE DIRECTORY [NOTES_FILE]
     publish_case() {
         rm -f "$STUB_LOG"
+        : >"$STUB_LOG"
         status=0
-        got=$(DRY_RUN=$2 GITHUB_REF=$3 NOTES_FILE=${6:-RELEASE-NOTES.md} sh tools/publish-release.sh "$5") ||
-            status=$?
+        got=$(DRY_RUN=$2 GITHUB_REF=$3 STUB_VIEW=$4 \
+            NOTES_FILE=${7:-RELEASE-NOTES.md} \
+            sh tools/publish-release.sh "$6") || status=$?
         want=1
-        case $4 in publish=dry-run | '') want=0 ;; esac
-        if [ "$status" -ne "$want" ] || [ "$got" != "$4" ] ||
-            { [ -n "$4" ] && [ -e "$STUB_LOG" ]; }; then
+        case $5 in publish=dry-run* | '') want=0 ;; esac
+        if [ "$status" -ne "$want" ] || [ "$got" != "$5" ]; then
             printf 'Publish control failed: %s (%s)\n' "$1" "$got" >&2
             exit 1
         fi
         pass "publish-$1"
     }
     main=refs/heads/main
-    publish_case dry-run true refs/heads/topic publish=dry-run "$good"
-    publish_case other-ref false refs/heads/topic publish=refused-ref "$good"
-    publish_case empty-dry-run '' "$main" publish=bad-dry-run "$good"
-    publish_case odd-dry-run yes "$main" publish=bad-dry-run "$good"
-    publish_case main false "$main" '' "$good"
-    expected="release create $TAG --repo example.invalid/none --target abc123 --draft --prerelease --title Ovadrive $TAG --notes-file RELEASE-NOTES.md $good/$asset $good/$asset.sha256 $good/$asset.evidence.txt"
-    [ "$(cat "$STUB_LOG")" = "$expected" ] || {
-        printf '%s\n' 'Publish control failed: wrong release command.' >&2
-        exit 1
-    }
+    publish_case dry-run true refs/heads/topic draft \
+        'publish=dry-run draft=present' "$good"
+    expect_log dry-run "$viewline"
+    publish_case dry-run-absent true "$main" absent \
+        'publish=dry-run draft=absent' "$good"
+    expect_log dry-run-absent "$viewline"
+    publish_case other-ref false refs/heads/topic absent publish=refused-ref "$good"
+    expect_log other-ref ''
+    publish_case empty-dry-run '' "$main" absent publish=bad-dry-run "$good"
+    expect_log empty-dry-run ''
+    publish_case odd-dry-run yes "$main" absent publish=bad-dry-run "$good"
+    expect_log odd-dry-run ''
+    publish_case main false "$main" absent '' "$good"
+    expect_log main "$viewline
+$createline"
+    publish_case existing-draft false "$main" draft '' "$good"
+    expect_log existing-draft "$viewline
+$uploadline
+$editline"
+    publish_case published-refused false "$main" published \
+        publish=release-already-published "$good"
+    expect_log published-refused "$viewline"
+    publish_case draft-absent false "$main" absent '' "$good"
+    expect_log draft-absent "$viewline
+$createline"
 
     # A tag that does not match VERSION is refused before any release command.
     rm -f "$STUB_LOG"
+    : >"$STUB_LOG"
     axis_status=0
-    axis_out=$(TAG=v9.9.9 DRY_RUN=false GITHUB_REF=$main \
+    axis_out=$(TAG=v9.9.9 DRY_RUN=false GITHUB_REF=$main STUB_VIEW=absent \
         sh tools/publish-release.sh "$good" 2>&1) || axis_status=$?
     if [ "$axis_status" -ne 1 ] ||
         ! printf '%s\n' "$axis_out" | grep -qx 'version-axis=tag' ||
-        [ -e "$STUB_LOG" ]; then
+        [ -s "$STUB_LOG" ]; then
         printf 'Publish control failed: axis mismatch (%s)\n' "$axis_out" >&2
         exit 1
     fi
     pass publish-axis-refused
 
-    # publish_defect MESSAGE SHELL-COMMAND, run in a copy of the good set
+    # publish_defect MESSAGE SHELL-COMMAND, run in a copy of the good set. Every
+    # asset and notes defect refuses before the release view, so the stub is
+    # never called.
     publish_defect() {
         bad=$scratch/publish/bad
         rm -rf "$bad"
         cp -R "$good" "$bad"
         (cd "$bad" && eval "$2")
-        publish_case "$1" false "$main" "publish=$1" "$bad"
+        publish_case "$1" false "$main" absent "publish=$1" "$bad"
+        expect_log "$1" ''
     }
     publish_defect missing-archive "rm $asset"
     publish_defect missing-checksum "rm $asset.sha256"
@@ -1123,8 +1170,9 @@ stage_begin publish
         "printf 'Source revision: def456\nArchive SHA-256: $digest\n' >$asset.evidence.txt"
     # A missing notes file refuses with every asset check passing, so the
     # tracked release body cannot be silently replaced by an absent path.
-    publish_case missing-notes false "$main" publish=missing-notes "$good" \
+    publish_case missing-notes false "$main" absent publish=missing-notes "$good" \
         "$scratch/publish/absent-notes.md"
+    expect_log missing-notes ''
 )
 stage_end
 fi
