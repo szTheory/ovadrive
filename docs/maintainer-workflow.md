@@ -199,6 +199,29 @@ a non-0.5.0 seed, a moving action or an unpinned trigger fails before any GitHub
 call. `tests/release_flow_witness.sh` plants one defect per rule and asserts the
 typed `release-config-rule=<name>` that fired.
 
+## One version axis
+
+`tools/version.sh` is the single source of the version grammar
+(`MAJOR.MINOR[.PATCH]`), the `-DOVADRIVE_VERSION` define and the reader. Every
+caller sources it; the canonical gate's `version-source-single` check fails if
+the grammar or the define literal appears in any other tracked shell script. The
+build, the package and the checks all read the same `VERSION` line, so there is
+no second place to edit.
+
+`tools/check-version-axis.sh` proves the axis agrees: the tag equals
+`v$VERSION`, `RELEASE-NOTES.md` names `VERSION`, and the top `CHANGELOG.md`
+heading equals `VERSION`. Each violation prints `version-axis=<rule>` and exits
+1. Before the release PR the changelog does not exist yet, so a missing changelog
+is a typed skip (`version-axis=skipped no-changelog`) in the gate; at publish it
+is a failure (`--require-changelog`), because the release PR creates the heading.
+
+`tools/publish-release.sh` runs the axis check with the current tag and
+`--require-changelog` before any release write, so a tag, notes or changelog
+mismatch is refused before `gh release create`. The release title is the fixed
+form `Ovadrive $TAG` and the body is the reviewed `RELEASE-NOTES.md`. The live
+`0.6.0` `VERSION`, `CHANGELOG.md` and notes values are produced by the release
+PR, not pre-set by this phase.
+
 
 prints how many times real time it ran: build it with `-std=c11 -O2 -Isrc`
 beside the three machine sources and run `machine-speed MILLISECONDS`, in guest

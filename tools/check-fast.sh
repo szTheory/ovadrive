@@ -71,6 +71,7 @@ stage_end
 
 stage_begin version
 sh tools/check-version.sh "$PWD"
+sh tools/check-version-axis.sh
 stage_end
 
 stage_begin release-notes

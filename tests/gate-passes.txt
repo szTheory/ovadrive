@@ -574,6 +574,7 @@ priorities are ignored unless every source is masked
 public-tree-local-rejected
 public-tree-ordinary
 public-tree-planning-rejected
+publish-axis-refused
 publish-checksum-names-other-file
 publish-digest-mismatch
 publish-dry-run
@@ -594,7 +595,23 @@ raster interrupt state is per instance and reset to zero
 read address bit 31 picks the KING memory page
 register 05 reports ACK and a phase match
 rejected ROM admission preserves an active instance
+release-config-bootstrap-sha
+release-config-clean
+release-config-draft
+release-config-extra-files
+release-config-force-tag-creation
+release-config-include-v-in-tag
+release-config-json
+release-config-manifest
 release-config-minimal
+release-config-packages
+release-config-release-type
+release-config-version-file
+release-config-workflow-jobs
+release-config-workflow-permissions
+release-config-workflow-pin
+release-config-workflow-timeout
+release-config-workflow-trigger
 release-notes
 release-notes-missing-authored
 release-notes-missing-file
@@ -855,6 +872,14 @@ vbrecomp sub: no borrow, equal
 vbrecomp sub: signed overflow
 vbrecomp xor: to zero
 vbrecomp xori: zero-extended imm16
+version-axis
+version-axis-changelog
+version-axis-clean
+version-axis-notes
+version-axis-publish-refused
+version-axis-skip
+version-axis-tag
+version-axis-title
 version-core-guard
 version-injected-version
 version-installed-literal

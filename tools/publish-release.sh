@@ -7,6 +7,8 @@
 # sets it to exercise the missing-notes refusal. The release workflow runs this.
 set -eu
 
+script_dir=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
+
 refuse() {
     printf 'publish=%s\n' "$1"
     exit 1
@@ -36,6 +38,11 @@ grep -qx "Source revision: ${GITHUB_SHA:?}" "$dir/$evidence" ||
 
 notes=${NOTES_FILE:-RELEASE-NOTES.md}
 [ -f "$notes" ] && [ -s "$notes" ] || refuse missing-notes
+
+# One version axis: the tag, VERSION, the changelog and the notes must agree
+# before any release write. CHANGELOG_FILE is inherited when the caller sets it.
+ROOT=$(CDPATH= cd -- "$script_dir/.." && pwd) \
+    sh "$script_dir/check-version-axis.sh" --tag "${TAG:?}" --require-changelog
 
 case ${DRY_RUN:-} in
     true)

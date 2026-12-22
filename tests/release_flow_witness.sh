@@ -10,6 +10,8 @@ set -eu
 
 root=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 validator=$root/tools/check-release-config.sh
+axis=$root/tools/check-version-axis.sh
+publish=$root/tools/publish-release.sh
 scratch=$(mktemp -d "${TMPDIR:-/tmp}/ovadrive-release-flow-witness.XXXXXX")
 trap 'rm -rf "$scratch"' EXIT HUP INT TERM
 
@@ -126,3 +128,107 @@ for mode in json packages release-type version-file include-v-in-tag draft \
     expect_rule "$tree" "$mode"
     pass "release-config-$mode"
 done
+
+# ---- tools/check-version-axis.sh ----
+
+version=$(sed -n '1p' "$root/VERSION")
+axis_tree=$scratch/axis
+mkdir -p "$axis_tree"
+cp "$root/VERSION" "$root/RELEASE-NOTES.md" "$axis_tree/"
+printf '## [%s](https://example.invalid) (2026-12-21)\n' "$version" \
+    >"$axis_tree/CHANGELOG.md"
+
+# A matching tag, notes and changelog pass.
+if ! (cd "$axis_tree" && sh "$axis" --tag "v$version") \
+    >"$scratch/axis.log" 2>&1; then
+    cat "$scratch/axis.log" >&2
+    fail "the axis check rejected a matching tag, notes and changelog"
+fi
+pass version-axis-clean
+
+# A tag other than v$VERSION fails version-axis=tag.
+axis_status=0
+axis_out=$(cd "$axis_tree" && sh "$axis" --tag v9.9.9 2>&1) || axis_status=$?
+if [ "$axis_status" -ne 1 ] ||
+    ! printf '%s\n' "$axis_out" | grep -qx 'version-axis=tag'; then
+    fail "the axis check did not report version-axis=tag: $axis_out"
+fi
+pass version-axis-tag
+
+# A notes file that does not name VERSION fails version-axis=notes.
+printf '# Release notes\nNo version here.\n' >"$axis_tree/RELEASE-NOTES.md"
+axis_status=0
+axis_out=$(cd "$axis_tree" && sh "$axis" --tag "v$version" 2>&1) || axis_status=$?
+if [ "$axis_status" -ne 1 ] ||
+    ! printf '%s\n' "$axis_out" | grep -qx 'version-axis=notes'; then
+    fail "the axis check did not report version-axis=notes: $axis_out"
+fi
+pass version-axis-notes
+cp "$root/RELEASE-NOTES.md" "$axis_tree/RELEASE-NOTES.md"
+
+# A top changelog heading that is not VERSION fails version-axis=changelog.
+printf '## [9.9.9](https://example.invalid) (2026-12-21)\n' >"$axis_tree/CHANGELOG.md"
+axis_status=0
+axis_out=$(cd "$axis_tree" && sh "$axis" --tag "v$version" 2>&1) || axis_status=$?
+if [ "$axis_status" -ne 1 ] ||
+    ! printf '%s\n' "$axis_out" | grep -qx 'version-axis=changelog'; then
+    fail "the axis check did not report version-axis=changelog: $axis_out"
+fi
+pass version-axis-changelog
+
+# A missing changelog is a typed skip before the release PR and a failure at
+# publish (--require-changelog).
+rm "$axis_tree/CHANGELOG.md"
+axis_status=0
+axis_out=$(cd "$axis_tree" && sh "$axis" --tag "v$version" 2>&1) || axis_status=$?
+if [ "$axis_status" -ne 0 ] ||
+    ! printf '%s\n' "$axis_out" | grep -qx 'version-axis=skipped no-changelog'; then
+    fail "the axis check did not skip a missing changelog: $axis_out"
+fi
+axis_status=0
+axis_out=$(cd "$axis_tree" && sh "$axis" --tag "v$version" \
+    --require-changelog 2>&1) || axis_status=$?
+if [ "$axis_status" -ne 1 ] ||
+    ! printf '%s\n' "$axis_out" | grep -qx 'version-axis=changelog'; then
+    fail "the axis check did not fail a missing changelog at publish: $axis_out"
+fi
+pass version-axis-skip
+
+# The publish script runs the axis check before any release call.
+pub=$scratch/publish
+mkdir -p "$pub/good"
+asset=ovadrive-preview-linux-x86_64.tar.gz
+printf 'authored stand-in archive\n' >"$pub/good/$asset"
+if command -v sha256sum >/dev/null 2>&1; then
+    digest=$(sha256sum "$pub/good/$asset")
+else
+    digest=$(shasum -a 256 "$pub/good/$asset")
+fi
+digest=${digest%% *}
+printf '%s  %s\n' "$digest" "$asset" >"$pub/good/$asset.sha256"
+printf 'Source revision: abc123\nArchive SHA-256: %s\n' "$digest" \
+    >"$pub/good/$asset.evidence.txt"
+printf '## [%s](https://example.invalid) (2026-12-21)\n' "$version" \
+    >"$pub/changelog.md"
+printf '%s\n' '#!/bin/sh' 'printf "%s\n" "$*" >>"$STUB_LOG"' >"$pub/gh"
+chmod +x "$pub/gh"
+: >"$pub/stub.log"
+pub_status=0
+pub_out=$(GH="$pub/gh" STUB_LOG="$pub/stub.log" GH_TOKEN=invalid \
+    GITHUB_REPOSITORY=example.invalid/none GITHUB_SHA=abc123 \
+    GITHUB_REF=refs/heads/main DRY_RUN=false TAG=v9.9.9 \
+    CHANGELOG_FILE="$pub/changelog.md" \
+    sh "$publish" "$pub/good" 2>&1) || pub_status=$?
+if [ "$pub_status" -ne 1 ] ||
+    ! printf '%s\n' "$pub_out" | grep -qx 'version-axis=tag'; then
+    fail "publish did not refuse a tag mismatch: $pub_out"
+fi
+[ ! -s "$pub/stub.log" ] || fail "publish called gh before the axis check"
+pass version-axis-publish-refused
+
+# The release title is the fixed form and the body is the reviewed notes file.
+grep -Fq 'Ovadrive $TAG' "$publish" ||
+    fail "the release title is not the fixed form Ovadrive \$TAG"
+grep -Fq -- '--notes-file "$notes"' "$publish" ||
+    fail "the release body is not the reviewed notes file"
+pass version-axis-title

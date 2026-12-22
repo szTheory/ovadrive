@@ -1051,12 +1051,17 @@ stage_begin publish
     printf '%s  %s\n' "$digest" "$asset" >"$good/$asset.sha256"
     printf 'Source revision: abc123\nArchive SHA-256: %s\n' "$digest" \
         >"$good/$asset.evidence.txt"
+    # The axis check needs a changelog whose top heading matches VERSION, and a
+    # tag that matches it, before any release write.
+    printf '## [%s](https://example.invalid) (2026-12-21)\n' "$version" \
+        >"$scratch/publish/changelog.md"
     printf '%s\n' '#!/bin/sh' 'printf "%s\n" "$*" >>"$STUB_LOG"' \
         >"$scratch/publish/gh"
     chmod +x "$scratch/publish/gh"
     export GH="$scratch/publish/gh" STUB_LOG="$scratch/publish/stub.log" \
         GH_TOKEN=invalid GITHUB_REPOSITORY=example.invalid/none \
-        GITHUB_SHA=abc123 TAG=v0.0-test
+        GITHUB_SHA=abc123 TAG="v$version" \
+        CHANGELOG_FILE="$scratch/publish/changelog.md"
 
     # publish_case NAME DRY_RUN REF MESSAGE DIRECTORY [NOTES_FILE]
     publish_case() {
@@ -1079,11 +1084,24 @@ stage_begin publish
     publish_case empty-dry-run '' "$main" publish=bad-dry-run "$good"
     publish_case odd-dry-run yes "$main" publish=bad-dry-run "$good"
     publish_case main false "$main" '' "$good"
-    expected="release create v0.0-test --repo example.invalid/none --target abc123 --draft --prerelease --title Ovadrive v0.0-test --notes-file RELEASE-NOTES.md $good/$asset $good/$asset.sha256 $good/$asset.evidence.txt"
+    expected="release create $TAG --repo example.invalid/none --target abc123 --draft --prerelease --title Ovadrive $TAG --notes-file RELEASE-NOTES.md $good/$asset $good/$asset.sha256 $good/$asset.evidence.txt"
     [ "$(cat "$STUB_LOG")" = "$expected" ] || {
         printf '%s\n' 'Publish control failed: wrong release command.' >&2
         exit 1
     }
+
+    # A tag that does not match VERSION is refused before any release command.
+    rm -f "$STUB_LOG"
+    axis_status=0
+    axis_out=$(TAG=v9.9.9 DRY_RUN=false GITHUB_REF=$main \
+        sh tools/publish-release.sh "$good" 2>&1) || axis_status=$?
+    if [ "$axis_status" -ne 1 ] ||
+        ! printf '%s\n' "$axis_out" | grep -qx 'version-axis=tag' ||
+        [ -e "$STUB_LOG" ]; then
+        printf 'Publish control failed: axis mismatch (%s)\n' "$axis_out" >&2
+        exit 1
+    fi
+    pass publish-axis-refused
 
     # publish_defect MESSAGE SHELL-COMMAND, run in a copy of the good set
     publish_defect() {
@@ -1377,6 +1395,12 @@ hits=$(grep -l -F -- "$version_regex_core" \
 }
 pass version-source-single
 
+# The one version axis: tag, VERSION, the changelog heading and the notes must
+# agree. The real tree has no changelog yet, so this is a typed skip before the
+# release PR; publish mode requires the heading.
+sh tools/check-version-axis.sh
+pass version-axis
+
 # version_copy TREE: a fresh scratch copy of the files the rules read.
 version_copy() {
     version_copy_tree=$1
@@ -1500,6 +1524,10 @@ if ! "$scratch/libretro-witness-planted" >"$scratch/planted-witness.log" 2>&1; t
     exit 1
 fi
 pass version-planted-define
+
+# The release-flow witness: the config validator and the version axis, each
+# with one planted defect per typed rule. Its pass names reach the recorded set.
+run_captured "$scratch/release-flow.tap" sh tests/release_flow_witness.sh
 stage_end
 
 # The tracked release body states authored content only, names the package
