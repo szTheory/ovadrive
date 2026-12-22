@@ -1,0 +1,12 @@
+{
+  "packages": {
+    ".": {
+      "release-type": "simple",
+      "version-file": "VERSION",
+      "include-v-in-tag": true,
+      "draft": true,
+      "force-tag-creation": true
+    }
+  },
+  "bootstrap-sha": "71cd59965086eb3bb9832dcdbb116d960697d4d1"
+}

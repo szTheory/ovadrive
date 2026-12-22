@@ -64,10 +64,14 @@ trap 'exit 143' TERM
 stage_begin public-tree
 tools/check-public-tree.sh --index
 tools/check-public-tree.sh --history HEAD
+sh tools/check-ruleset.sh .github/rulesets/main.json
+sh tools/check-ci-required.sh
+sh tools/check-release-config.sh
 stage_end
 
 stage_begin version
 sh tools/check-version.sh "$PWD"
+sh tools/check-version-axis.sh
 stage_end
 
 stage_begin release-notes
@@ -83,12 +87,10 @@ stage_end
 # The version define is validated once, before it reaches the compiler flag,
 # exactly as the canonical gate does it.
 stage_begin c-syntax
-version=$(sed -n '1p' VERSION)
-printf '%s\n' "$version" | grep -Eq '^[0-9]+\.[0-9]+(\.[0-9]+)?$' || {
-    printf '%s\n' 'VERSION must hold MAJOR.MINOR[.PATCH] for OVADRIVE_VERSION.' >&2
-    exit 1
-}
-version_define="-DOVADRIVE_VERSION=\"$version\""
+. tools/version.sh
+version=$(version_read "$PWD")
+version_require "$PWD"
+version_define=$(version_define_word "$PWD")
 # tools/*.c, tests/installed_preview.c and the four POSIX-only witnesses use
 # POSIX headers and APIs; on Windows they are outside the portable syntax
 # check, as in the canonical gate. The witnesses are never run on Windows
@@ -102,7 +104,7 @@ for source in $(git ls-files '*.c'); do
         case $source in
             tools/*.c | tests/installed_preview.c | tests/disc_witness.c | \
                 tests/core_media_witness.c | tests/boot_witness.c | \
-                tests/scsi_witness.c) continue ;;
+                tests/scsi_witness.c | tests/disc_matrix_witness.c) continue ;;
         esac
     fi
     "${CC:-cc}" -std=c11 -fsyntax-only -Wall -Wextra -Wpedantic -Werror \

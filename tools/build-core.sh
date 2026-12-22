@@ -61,16 +61,18 @@ if ! command -v "$cc_command" >/dev/null 2>&1; then
     build_rule compiler
 fi
 
-# One tracked version source. Read only when the file is present so a missing
-# VERSION reaches the rule below instead of aborting inside sed under set -eu.
+# One tracked version source: the grammar and the OVADRIVE_VERSION define are
+# built by tools/version.sh. Read only when the file is present so a missing
+# VERSION reaches the rule below instead of aborting under set -eu.
+. tools/version.sh
 version=
 if [ -r VERSION ]; then
-    version=$(sed -n '1p' VERSION)
+    version=$(version_read "$root")
 fi
 printf '%s\n' "$version" |
-    grep -Eq '^[0-9]+\.[0-9]+(\.[0-9]+)?$' ||
+    grep -Eq "$ovadrive_version_regex" ||
     build_rule version
-version_define="-DOVADRIVE_VERSION=\"$version\""
+version_define=$(version_define_word "$root")
 
 # The one core source list. A missing member fails closed before any compile.
 core_sources='src/pcfx_machine.c src/pcfx_adpcm.c src/pcfx_video.c src/pcfx_disc.c src/ovadrive_media.c src/ovadrive_sha256.c src/pcfx_diagnostic.c src/ovadrive_libretro.c'

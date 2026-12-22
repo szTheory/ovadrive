@@ -444,15 +444,19 @@ static bool drive_has_disc(const struct pcfx_machine *machine)
     return machine->disc.present && machine->disc.fd >= 0;
 }
 
-/* The logical leadout: the physical file sectors from INDEX 01 to the end. The
- * admission check keeps index01 below sector_count, so a live disc always has
- * at least one logical sector. */
+/* The absolute leadout: the data track's start LBA plus its user-sector count,
+ * in the same coordinate system the boundary read uses. A view with no
+ * user-sector count, or a sum past the 32-bit LBA space, has no reachable
+ * sector and returns zero, which every caller refuses. */
 static uint32_t drive_leadout(const struct pcfx_machine *machine)
 {
-    if (machine->disc.index01_file_sector >= machine->disc.sector_count) {
+    uint64_t leadout = (uint64_t)machine->disc.track_start_lba +
+                       (uint64_t)machine->disc.track_user_sectors;
+
+    if (machine->disc.track_user_sectors == 0U || leadout > UINT32_MAX) {
         return 0U;
     }
-    return machine->disc.sector_count - machine->disc.index01_file_sector;
+    return (uint32_t)leadout;
 }
 
 /* Drops a READ's in-flight state: the response cursor, the FIFO cursor and the
@@ -493,11 +497,43 @@ static void drive_begin_data_in(struct pcfx_drive *drive)
     drive_request(drive);
 }
 
-/* Loads one logical sector into the FIFO, the only sector the DMA drains. */
-static bool drive_read_sector(struct pcfx_machine *machine, uint32_t lba)
+/* Maps a typed boundary-read refusal to the drive's sense. A corrupt or
+ * unreadable sector is a medium error (0x03/0x16), the reference's header-read
+ * error, distinct from an address outside the data track, which keeps the
+ * existing end-of-volume refusal (0x05/0x25). The status carries no public
+ * token and no guest value. */
+static void drive_report_read_failure(struct pcfx_drive *drive,
+                                      enum pcfx_disc_refusal reason)
+{
+    switch (reason) {
+    case PCFX_DISC_REFUSED_SYNC_MISMATCH:
+    case PCFX_DISC_REFUSED_MODE_MISMATCH:
+    case PCFX_DISC_REFUSED_FORM2:
+    case PCFX_DISC_REFUSED_BIN_UNREADABLE:
+        drive_check_condition(drive, PCFX_SENSE_MEDIUM_ERROR,
+                              PCFX_NSE_HEADER_READ_ERROR);
+        break;
+    default:
+        drive_check_condition(drive, PCFX_SENSE_ILLEGAL_REQUEST,
+                              PCFX_NSE_END_OF_VOLUME);
+        break;
+    }
+}
+
+/* Loads one logical sector into the FIFO, the only sector the DMA drains. The
+ * typed refusal is returned so the drive can report a distinct sense. */
+static bool drive_read_sector(struct pcfx_machine *machine,
+                              uint32_t lba,
+                              enum pcfx_disc_refusal *reason)
 {
     struct pcfx_drive *drive = &machine->drive;
-    if (!pcfx_disc_read_logical_sector(&machine->disc, lba, drive->fifo)) {
+    enum pcfx_disc_refusal local_reason = PCFX_DISC_OK;
+
+    if (reason == NULL) {
+        reason = &local_reason;
+    }
+    if (!pcfx_disc_read_logical_sector_checked(&machine->disc, lba,
+                                               drive->fifo, reason)) {
         return false;
     }
     drive->fifo_position = 0U;
@@ -506,14 +542,18 @@ static bool drive_read_sector(struct pcfx_machine *machine, uint32_t lba)
     return true;
 }
 
-/* Refills the FIFO and the DATA_IN response with the next sector of a READ. */
+/* Refills the FIFO and the DATA_IN response with the next sector of a READ. A
+ * failed read reports its own typed sense before returning false. */
 static bool drive_refill(struct pcfx_machine *machine)
 {
     struct pcfx_drive *drive = &machine->drive;
+    enum pcfx_disc_refusal reason = PCFX_DISC_OK;
+
     if (!drive->read_active || drive->remaining_sectors == 0U) {
         return false;
     }
-    if (!drive_read_sector(machine, drive->next_lba)) {
+    if (!drive_read_sector(machine, drive->next_lba, &reason)) {
+        drive_report_read_failure(drive, reason);
         return false;
     }
     ++drive->next_lba;
@@ -537,33 +577,51 @@ static uint32_t drive_be32(const uint8_t *bytes)
            ((uint32_t)bytes[2] << 8) | (uint32_t)bytes[3];
 }
 
-/* Converts an LBA to the reference's BCD minute, second and frame. */
-static void drive_lba_to_msf(uint32_t lba,
+/* Converts an LBA to the reference's BCD minute, second and frame. The
+ * reference's 150-sector offset is added in the 32-bit LBA space, so an LBA
+ * that would wrap is refused rather than converted. */
+static bool drive_lba_to_msf(uint32_t lba,
                              uint8_t *minute,
                              uint8_t *second,
                              uint8_t *frame)
 {
-    uint32_t aba = lba + 150U;
-    uint32_t m = aba / (75U * 60U);
-    uint32_t s = (aba - m * 75U * 60U) / 75U;
-    uint32_t f = aba - m * 75U * 60U - s * 75U;
+    uint32_t aba;
+    uint32_t m;
+    uint32_t s;
+    uint32_t f;
+
+    if (lba > UINT32_MAX - 150U) {
+        return false;
+    }
+    aba = lba + 150U;
+    m = aba / (75U * 60U);
+    s = (aba - m * 75U * 60U) / 75U;
+    f = aba - m * 75U * 60U - s * 75U;
     *minute = (uint8_t)(((m / 10U) << 4) | (m % 10U));
     *second = (uint8_t)(((s / 10U) << 4) | (s % 10U));
     *frame = (uint8_t)(((f / 10U) << 4) | (f % 10U));
+    return true;
 }
 
-/* READ(6)/READ(10): bound the count by the logical leadout, load the first
- * sector and leave the rest for drive_refill. A read past the leadout is an
- * end-of-volume error even with a zero count; READ(10) sc==0 exactly at the
- * leadout is the reference's medium error. */
+/* READ(6)/READ(10): refuse an LBA below the data track's absolute start, bound
+ * the count by the absolute leadout, load the first sector and leave the rest
+ * for drive_refill. A read past the leadout is an end-of-volume error even with
+ * a zero count; READ(10) sc==0 exactly at the leadout is the reference's medium
+ * error. */
 static bool drive_start_read(struct pcfx_machine *machine,
                              uint32_t lba,
                              uint32_t count)
 {
     struct pcfx_drive *drive = &machine->drive;
+    enum pcfx_disc_refusal reason = PCFX_DISC_OK;
     uint32_t leadout;
     if (!drive_has_disc(machine)) {
         drive_check_condition(drive, PCFX_SENSE_NOT_READY, PCFX_NSE_NO_DISC);
+        return true;
+    }
+    if (lba < machine->disc.track_start_lba) {
+        drive_check_condition(drive, PCFX_SENSE_ILLEGAL_REQUEST,
+                              PCFX_NSE_END_OF_VOLUME);
         return true;
     }
     leadout = drive_leadout(machine);
@@ -589,9 +647,8 @@ static bool drive_start_read(struct pcfx_machine *machine,
     if (count > leadout - lba) {
         count = leadout - lba;
     }
-    if (!drive_read_sector(machine, lba)) {
-        drive_check_condition(drive, PCFX_SENSE_ILLEGAL_REQUEST,
-                              PCFX_NSE_END_OF_VOLUME);
+    if (!drive_read_sector(machine, lba, &reason)) {
+        drive_report_read_failure(drive, reason);
         return true;
     }
     drive->next_lba = lba + 1U;
@@ -603,7 +660,8 @@ static bool drive_start_read(struct pcfx_machine *machine,
     return true;
 }
 
-/* SEEK(6)/SEEK(10): a no-op that refuses an LBA at or past the leadout. */
+/* SEEK(6)/SEEK(10): a no-op that refuses an LBA below the data track's absolute
+ * start or at/past its absolute leadout. */
 static bool drive_seek(struct pcfx_machine *machine, uint32_t lba)
 {
     struct pcfx_drive *drive = &machine->drive;
@@ -611,7 +669,8 @@ static bool drive_seek(struct pcfx_machine *machine, uint32_t lba)
         drive_check_condition(drive, PCFX_SENSE_NOT_READY, PCFX_NSE_NO_DISC);
         return true;
     }
-    if (lba >= drive_leadout(machine)) {
+    if (lba < machine->disc.track_start_lba ||
+        lba >= drive_leadout(machine)) {
         drive_check_condition(drive, PCFX_SENSE_ILLEGAL_REQUEST,
                               PCFX_NSE_END_OF_VOLUME);
         return true;
@@ -620,7 +679,7 @@ static bool drive_seek(struct pcfx_machine *machine, uint32_t lba)
     return true;
 }
 
-/* READ TOC for the one data track and its leadout. */
+/* READ TOC for the one data track and its leadout, both at absolute LBAs. */
 static bool drive_read_toc(struct pcfx_machine *machine)
 {
     struct pcfx_drive *drive = &machine->drive;
@@ -660,7 +719,8 @@ static bool drive_read_toc(struct pcfx_machine *machine)
     real = 4U;
     for (track = starting; track <= last + 1U; ++track) {
         bool leadout = track == last + 1U;
-        uint32_t lba = leadout ? drive_leadout(machine) : 0U;
+        uint32_t lba = leadout ? drive_leadout(machine)
+                               : machine->disc.track_start_lba;
         uint8_t *sub = &out[real];
         sub[0] = 0U;
         sub[1] = (uint8_t)(0x04U | (1U << 4)); /* data track, ADR 1 */
@@ -670,7 +730,11 @@ static bool drive_read_toc(struct pcfx_machine *machine)
             uint8_t minute;
             uint8_t second;
             uint8_t frame;
-            drive_lba_to_msf(lba, &minute, &second, &frame);
+            if (!drive_lba_to_msf(lba, &minute, &second, &frame)) {
+                drive_check_condition(drive, PCFX_SENSE_ILLEGAL_REQUEST,
+                                      PCFX_NSE_INVALID_PARAMETER);
+                return true;
+            }
             sub[4] = 0U;
             sub[5] = minute;
             sub[6] = second;
@@ -848,7 +912,8 @@ static bool drive_dispatch(struct pcfx_machine *machine)
             drive_report_status(drive, 0U);
             return true;
         }
-        if (lba >= drive_leadout(machine)) {
+        if (lba < machine->disc.track_start_lba ||
+            lba >= drive_leadout(machine)) {
             drive_check_condition(drive, PCFX_SENSE_ILLEGAL_REQUEST,
                                   PCFX_NSE_INVALID_PARAMETER);
             return true;
@@ -859,7 +924,11 @@ static bool drive_dispatch(struct pcfx_machine *machine)
             uint8_t minute;
             uint8_t second;
             uint8_t frame;
-            drive_lba_to_msf(lba, &minute, &second, &frame);
+            if (!drive_lba_to_msf(lba, &minute, &second, &frame)) {
+                drive_check_condition(drive, PCFX_SENSE_ILLEGAL_REQUEST,
+                                      PCFX_NSE_INVALID_PARAMETER);
+                return true;
+            }
             drive->response[4] = 0U;
             drive->response[5] = minute;
             drive->response[6] = second;
@@ -971,10 +1040,7 @@ static bool drive_advance(struct pcfx_machine *machine)
     case PCFX_DRIVE_DATA_IN:
         if (drive->response_position >= drive->response_length) {
             if (drive->read_active && drive->remaining_sectors > 0U) {
-                if (!drive_refill(machine)) {
-                    drive_check_condition(drive, PCFX_SENSE_ILLEGAL_REQUEST,
-                                          PCFX_NSE_END_OF_VOLUME);
-                }
+                (void)drive_refill(machine);
             } else {
                 drive->read_active = false;
                 drive_report_status(drive, 0U); /* good */
@@ -1774,8 +1840,6 @@ static void machine_dma_start(struct pcfx_machine *machine)
              * complete the READ. */
             if (drive->read_active && drive->remaining_sectors > 0U) {
                 if (!drive_refill(machine)) {
-                    drive_check_condition(drive, PCFX_SENSE_ILLEGAL_REQUEST,
-                                          PCFX_NSE_END_OF_VOLUME);
                     break;
                 }
                 drive->response_position = drive->fifo_position;
@@ -1792,8 +1856,6 @@ static void machine_dma_start(struct pcfx_machine *machine)
         if (drive->response_position >= drive->response_length) {
             if (drive->read_active && drive->remaining_sectors > 0U) {
                 if (!drive_refill(machine)) {
-                    drive_check_condition(drive, PCFX_SENSE_ILLEGAL_REQUEST,
-                                          PCFX_NSE_END_OF_VOLUME);
                     break;
                 }
                 drive->response_position = drive->fifo_position;

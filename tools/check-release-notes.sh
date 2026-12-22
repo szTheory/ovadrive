@@ -5,8 +5,13 @@ set -eu
 # "notes-rule=<name>" to stderr and exits 1, so a planted control can assert
 # both the failure and which rule fired. An optional ROOT argument lets the
 # gate run the same rules against a scratch tree.
+# The version grammar lives in one place. Resolve this script's directory
+# before changing into ROOT, then source the helper by absolute path so a
+# scratch ROOT needs no copy of it.
+script_dir=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 root=${1:-$(git rev-parse --show-toplevel)}
 cd "$root"
+. "$script_dir/version.sh"
 
 rule() {
     printf 'notes-rule=%s\n' "$1" >&2
@@ -31,8 +36,8 @@ grep -qi 'authored content only' RELEASE-NOTES.md || rule notes-authored
 # is start-of-line or one character outside [0-9A-Za-z.], so a v-prefixed or
 # digit-adjacent mention of an earlier version cannot satisfy it; the trailing
 # boundary excludes a digit or dot, so 0.1 cannot match inside 0.1.1.
-version=$(sed -n '1p' VERSION 2>/dev/null) || rule notes-version
-printf '%s\n' "$version" | grep -Eq '^[0-9]+\.[0-9]+(\.[0-9]+)?$' ||
+version=$(version_read "$root")
+printf '%s\n' "$version" | grep -Eq "$ovadrive_version_regex" ||
     rule notes-version
 escaped=$(printf '%s' "$version" | sed 's/\./\\./g')
 grep -Eq "(^|[^0-9A-Za-z.])${escaped}([^0-9.]|\$)" RELEASE-NOTES.md ||

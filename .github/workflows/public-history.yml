@@ -29,11 +29,29 @@ jobs:
   retroarch:
     uses: ./.github/workflows/retroarch.yml
 
+  # A pull request must carry a Conventional-Commit title so the release history
+  # stays parseable. A push to main has no pull-request title, so the job is a
+  # no-op there and still reports success for the aggregator.
+  title:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Require a Conventional Commit title on pull requests
+        env:
+          EVENT: ${{ github.event_name }}
+          TITLE: ${{ github.event.pull_request.title }}
+        run: |
+          if [ "$EVENT" != pull_request ]; then
+            printf '%s\n' 'title-check=noop not-a-pull-request'
+            exit 0
+          fi
+          printf '%s\n' "$TITLE" | grep -Eq -- '^(feat|fix|docs|style|refactor|perf|test|build|ci|chore|revert)(\([^()]+\))?!?: .+'
+
   # The one check branch protection requires. Add new pull-request jobs to
   # needs so the protection rule never has to name them.
   required:
     if: always()
-    needs: [private-paths, retroarch]
+    needs: [private-paths, retroarch, title]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
@@ -44,3 +62,24 @@ jobs:
           for result in $RESULTS; do
             test "$result" = success
           done
+
+  # A release pull request arms auto-merge only after the required check passes
+  # on its exact head SHA, so the SHA that merges is the SHA that was tested.
+  # It is not a required check: it runs on pull requests only.
+  # ci-required-exempt: automerge-is-not-a-check
+  release-automerge:
+    if: >-
+      github.event_name == 'pull_request' &&
+      startsWith(github.event.pull_request.head.ref, 'release-please--branches--main')
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+      pull-requests: write
+    steps:
+      - name: Arm auto-merge on the exact head SHA
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          gh pr merge --auto --merge --match-head-commit "${{ github.event.pull_request.head.sha }}" "${{ github.event.pull_request.number }}"

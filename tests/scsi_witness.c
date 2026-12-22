@@ -349,6 +349,11 @@ static void fill_image(uint8_t *image, unsigned sectors)
         uint8_t *raw = image + (size_t)sector * IMAGE_SECTOR_BYTES;
         unsigned index;
         memset(raw, 0, IMAGE_SECTOR_BYTES);
+        raw[0] = 0x00U;
+        for (index = 1U; index < 11U; ++index) {
+            raw[index] = 0xffU;
+        }
+        raw[11] = 0x00U;
         raw[15] = 1U; /* Mode 1 */
         for (index = 0U; index < PCFX_DISC_USER_SIZE; ++index) {
             raw[USER_OFFSET + index] =
@@ -395,9 +400,19 @@ static bool fixture_init(struct fixture *fixture, unsigned sectors)
     fixture->view.image_offset = 0U;
     fixture->view.sector_count = sectors;
     fixture->view.index01_file_sector = 0U;
+    fixture->view.track_start_lba = 0U;
+    fixture->view.track_user_sectors = sectors;
     fixture->view.mode = 1U;
     fixture->view.present = true;
     return pcfx_machine_load_disc(fixture->machine, &fixture->view);
+}
+
+/* Reloads the machine from the fixture's view, so each scripted command starts
+ * from the reset program entry. */
+static bool fixture_reload(struct fixture *fixture)
+{
+    return pcfx_machine_reset(fixture->machine, fixture->rom, PCFX_ROM_SIZE) &&
+           pcfx_machine_load_disc(fixture->machine, &fixture->view);
 }
 
 static void fixture_free(struct fixture *fixture)
@@ -1188,8 +1203,9 @@ static void test_read10_past_leadout(void)
 }
 
 /* A cue whose INDEX 01 is 00:02:00 has 150 physical sectors before the logical
- * medium. The leadout is the physical count minus that index, so TOC, SEEK and
- * READ HEADER all agree on the three logical sectors. */
+ * medium. The track starts at absolute LBA 0 with three user sectors, so the
+ * absolute leadout is 3 and TOC, SEEK and READ HEADER all agree on the three
+ * logical sectors. */
 static void test_pregap_leadout(void)
 {
     struct fixture fixture = {.fd = -1};
@@ -1209,6 +1225,8 @@ static void test_pregap_leadout(void)
         return;
     }
     fixture.view.index01_file_sector = 150U;
+    fixture.view.track_start_lba = 0U;
+    fixture.view.track_user_sectors = 3U;
     if (!pcfx_machine_load_disc(fixture.machine, &fixture.view)) {
         fixture_free(&fixture);
         report_test("a pregap cue reports and enforces the logical leadout",
@@ -1258,6 +1276,171 @@ static void test_pregap_leadout(void)
     }
     report_test("a pregap cue reports and enforces the logical leadout", passed,
                 "leadout, refusal or the last sector differs");
+    fixture_free(&fixture);
+}
+
+/* A nonzero-start cue: the drive reads file sector 150 at absolute LBA 50 and
+ * refuses LBA 49, so the boundary read and the SCSI path agree. */
+static void test_nonzero_start_read(void)
+{
+    struct fixture fixture = {.fd = -1};
+    uint8_t cdb[10];
+    uint8_t boundary[PCFX_DISC_USER_SIZE];
+    enum pcfx_disc_refusal reason = PCFX_DISC_REFUSED_NULL;
+    bool passed;
+    unsigned index;
+
+    if (!fixture_init(&fixture, 203U)) {
+        fixture_free(&fixture);
+        report_test("a nonzero-start cue serves LBA 50 and refuses LBA 49",
+                    false, "fixture");
+        return;
+    }
+    fixture.view.index01_file_sector = 150U;
+    fixture.view.track_start_lba = 50U;
+    fixture.view.track_user_sectors = 3U;
+    if (!pcfx_machine_load_disc(fixture.machine, &fixture.view)) {
+        fixture_free(&fixture);
+        report_test("a nonzero-start cue serves LBA 50 and refuses LBA 49",
+                    false, "load");
+        return;
+    }
+    passed = pcfx_disc_read_logical_sector_checked(&fixture.machine->disc, 50U,
+                                                    boundary, &reason) &&
+             reason == PCFX_DISC_OK;
+    cdb_read10(cdb, 50U, 1U);
+    passed = passed && run_command(&fixture, cdb, sizeof(cdb),
+                                   PCFX_DISC_USER_SIZE, false) &&
+             stored_byte(&fixture, STORE_STATUS) == 0U;
+    for (index = 0U; passed && index < PCFX_DISC_USER_SIZE; ++index) {
+        passed = fixture.machine->ram[STORE_IMAGE + index] ==
+                     expected_user(&fixture, 150U, index) &&
+                 boundary[index] == expected_user(&fixture, 150U, index);
+    }
+    if (passed) {
+        cdb_read10(cdb, 49U, 1U);
+        passed = fixture_reload(&fixture) &&
+                 run_command(&fixture, cdb, sizeof(cdb), 0U, true) &&
+                 stored_byte(&fixture, STORE_STATUS) == 0x02U &&
+                 stored_byte(&fixture, STORE_SENSE + 2U) == 0x05U &&
+                 stored_byte(&fixture, STORE_SENSE + 12U) == 0x25U;
+    }
+    report_test("a nonzero-start cue serves LBA 50 and refuses LBA 49", passed,
+                "the boundary and SCSI read disagree or LBA 49 was served");
+    fixture_free(&fixture);
+}
+
+/* The drive's TOC, leadout, READ HEADER and SEEK use the same absolute
+ * coordinate system as the boundary read: track 1 at LBA 50, leadout 53, and a
+ * below-start or at-leadout address refused. */
+static void test_nonzero_start_toc(void)
+{
+    struct fixture fixture = {.fd = -1};
+    uint8_t cdb[10];
+    uint8_t seek[6];
+    bool passed;
+
+    if (!fixture_init(&fixture, 203U)) {
+        fixture_free(&fixture);
+        report_test("a nonzero-start cue reports its absolute TOC and refuses "
+                    "below it", false, "fixture");
+        return;
+    }
+    fixture.view.index01_file_sector = 150U;
+    fixture.view.track_start_lba = 50U;
+    fixture.view.track_user_sectors = 3U;
+    if (!pcfx_machine_load_disc(fixture.machine, &fixture.view)) {
+        fixture_free(&fixture);
+        report_test("a nonzero-start cue reports its absolute TOC and refuses "
+                    "below it", false, "load");
+        return;
+    }
+    cdb_read_toc(cdb, false, 1U, 20U);
+    passed = run_command(&fixture, cdb, sizeof(cdb), 20U, false) &&
+             stored_byte(&fixture, STORE_IMAGE + 1U) == 18U &&
+             stored_byte(&fixture, STORE_IMAGE + 2U) == 1U &&
+             stored_byte(&fixture, STORE_IMAGE + 3U) == 1U &&
+             stored_byte(&fixture, STORE_IMAGE + 6U) == 1U &&
+             stored_byte(&fixture, STORE_IMAGE + 11U) == 50U &&
+             stored_byte(&fixture, STORE_IMAGE + 14U) == 0xaaU &&
+             stored_byte(&fixture, STORE_IMAGE + 19U) == 53U;
+    if (passed) {
+        cdb_read_header(cdb, 50U, false, 8U);
+        passed = fixture_reload(&fixture) &&
+                 run_command(&fixture, cdb, sizeof(cdb), 8U, false) &&
+                 stored_byte(&fixture, STORE_IMAGE + 0U) == 1U &&
+                 stored_byte(&fixture, STORE_IMAGE + 7U) == 50U &&
+                 stored_byte(&fixture, STORE_STATUS) == 0U;
+    }
+    if (passed) {
+        cdb_read_header(cdb, 49U, false, 8U);
+        passed = fixture_reload(&fixture) &&
+                 run_command(&fixture, cdb, sizeof(cdb), 0U, true) &&
+                 stored_byte(&fixture, STORE_STATUS) == 0x02U &&
+                 stored_byte(&fixture, STORE_SENSE + 2U) == 0x05U &&
+                 stored_byte(&fixture, STORE_SENSE + 12U) == 0x22U;
+    }
+    if (passed) {
+        cdb_seek6(seek, 49U);
+        passed = fixture_reload(&fixture) &&
+                 run_command(&fixture, seek, sizeof(seek), 0U, true) &&
+                 stored_byte(&fixture, STORE_STATUS) == 0x02U &&
+                 stored_byte(&fixture, STORE_SENSE + 2U) == 0x05U &&
+                 stored_byte(&fixture, STORE_SENSE + 12U) == 0x25U;
+    }
+    if (passed) {
+        cdb_read10(cdb, 53U, 1U);
+        passed = fixture_reload(&fixture) &&
+                 run_command(&fixture, cdb, sizeof(cdb), 0U, true) &&
+                 stored_byte(&fixture, STORE_STATUS) == 0x02U &&
+                 stored_byte(&fixture, STORE_SENSE + 2U) == 0x05U &&
+                 stored_byte(&fixture, STORE_SENSE + 12U) == 0x25U;
+    }
+    report_test("a nonzero-start cue reports its absolute TOC and refuses "
+                "below it", passed,
+                "the TOC, header, seek or read did not use absolute LBAs");
+    fixture_free(&fixture);
+}
+
+/* A corrupted sector's sync pattern is a medium error (0x03/0x16), distinct
+ * from the past-leadout refusal (0x05/0x25). The two commands must not collapse
+ * into the same status. */
+static void test_read_sync_failure(void)
+{
+    struct fixture fixture = {.fd = -1};
+    uint8_t cdb[10];
+    const uint8_t bad = 0x00U; /* byte 1 of a valid sync is 0xff */
+    off_t offset = (off_t)IMAGE_SECTOR_BYTES + 1; /* sector 1, sync byte 1 */
+    bool passed;
+
+    if (!fixture_init(&fixture, 3U)) {
+        fixture_free(&fixture);
+        report_test("a sync failure reports 0x03/0x16 and a past-leadout read "
+                    "reports 0x05/0x25", false, "fixture");
+        return;
+    }
+    if (pwrite(fixture.fd, &bad, 1U, offset) != 1) {
+        fixture_free(&fixture);
+        report_test("a sync failure reports 0x03/0x16 and a past-leadout read "
+                    "reports 0x05/0x25", false, "corrupt");
+        return;
+    }
+    cdb_read10(cdb, 1U, 1U);
+    passed = run_command(&fixture, cdb, sizeof(cdb), 0U, true) &&
+             stored_byte(&fixture, STORE_STATUS) == 0x02U &&
+             stored_byte(&fixture, STORE_SENSE + 2U) == 0x03U &&
+             stored_byte(&fixture, STORE_SENSE + 12U) == 0x16U;
+    if (passed) {
+        cdb_read10(cdb, 3U, 1U);
+        passed = fixture_reload(&fixture) &&
+                 run_command(&fixture, cdb, sizeof(cdb), 0U, true) &&
+                 stored_byte(&fixture, STORE_STATUS) == 0x02U &&
+                 stored_byte(&fixture, STORE_SENSE + 2U) == 0x05U &&
+                 stored_byte(&fixture, STORE_SENSE + 12U) == 0x25U;
+    }
+    report_test("a sync failure reports 0x03/0x16 and a past-leadout read "
+                "reports 0x05/0x25", passed,
+                "the sync and past-leadout sense were not distinct");
     fixture_free(&fixture);
 }
 
@@ -1588,6 +1771,9 @@ int main(int argc, char **argv)
     test_read10_zero_at_leadout();
     test_read10_past_leadout();
     test_pregap_leadout();
+    test_nonzero_start_read();
+    test_nonzero_start_toc();
+    test_read_sync_failure();
     test_inquiry();
     test_read_toc_full();
     test_mode_sense_full();

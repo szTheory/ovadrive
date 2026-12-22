@@ -278,8 +278,8 @@ struct pcfx_drive {
     size_t response_length;
     size_t response_position;
     /* One sector of read data, the only source the DMA start drains. A READ
-     * fills it through pcfx_disc_read_logical_sector; fifo_position counts the
-     * bytes the DMA has taken and never passes fifo_length. */
+     * fills it through pcfx_disc_read_logical_sector_checked; fifo_position
+     * counts the bytes the DMA has taken and never passes fifo_length. */
     uint8_t fifo[PCFX_DISC_USER_SIZE];
     size_t fifo_position;
     size_t fifo_length;

@@ -111,16 +111,31 @@ fi
 # One tracked version source. Validate the value before it reaches sed or a
 # compiler flag, then build the define as one quoted word. OVADRIVE_VERSION
 # reaches every build site that compiles a source referencing it.
-version=$(sed -n '1p' VERSION)
-printf '%s\n' "$version" | grep -Eq '^[0-9]+\.[0-9]+(\.[0-9]+)?$' || {
-    printf '%s\n' 'VERSION must hold MAJOR.MINOR[.PATCH] for OVADRIVE_VERSION.' >&2
-    exit 1
-}
-version_define="-DOVADRIVE_VERSION=\"$version\""
+. tools/version.sh
+version=$(version_read "$PWD")
+version_require "$PWD"
+version_define=$(version_define_word "$PWD")
 
 stage_begin public-tree
 tools/check-public-tree.sh --index
 tools/check-public-tree.sh --history HEAD
+# The tracked branch policy is validated offline, so a weak ruleset fails the
+# gate without any GitHub access.
+sh tools/check-ruleset.sh .github/rulesets/main.json
+pass ruleset-policy
+# The apply script is exercised only against a stub gh: create, idempotent
+# update, both refusals and the typed drift check, with no live call.
+run_captured "$scratch/ruleset-witness.tap" sh tests/ruleset_witness.sh
+# The one-required-check invariant is linted offline: a missing need, a
+# non-success need, continue-on-error, a missing timeout or a path filter fails.
+sh tools/check-ci-required.sh
+# The pull-request flow: the title pattern, the push no-op and the exact-head
+# auto-merge wiring, with no GitHub access.
+run_captured "$scratch/ci-flow.tap" sh tests/ci_flow_witness.sh
+# The release-please config is minimal, seeded at 0.5.0 and pinned, validated
+# offline so a stray extra-files, a second package or a moving action fails.
+sh tools/check-release-config.sh
+pass release-config-minimal
 
 # Planted failures: the index check must reject a private path, and pass without.
 public_check=$PWD/tools/check-public-tree.sh
@@ -176,12 +191,18 @@ for source in $(git ls-files '*.c'); do
         case $source in
             tools/*.c | tests/installed_preview.c | tests/disc_witness.c | \
                 tests/core_media_witness.c | tests/boot_witness.c | \
-                tests/scsi_witness.c) continue ;;
+                tests/scsi_witness.c | tests/disc_matrix_witness.c) continue ;;
         esac
     fi
     "$cc_command" -std=c11 -fsyntax-only -Wall -Wextra -Wpedantic -Werror \
         -Isrc -Itests -Ithird_party/libretro "$version_define" "$source"
 done
+# The replay harness and its witness are Python 3 stdlib; compile them without
+# writing __pycache__ into the tracked tree.
+if command -v python3 >/dev/null 2>&1; then
+    PYTHONPYCACHEPREFIX="$scratch/pycache" python3 -m py_compile \
+        tools/staged_replay.py tests/staged_replay_witness.py
+fi
 stage_end
 
 stage_begin hygiene
@@ -734,6 +755,92 @@ run_captured "$scratch/boot.tap" "$scratch/boot-witness" \
 stage_end
 fi
 
+# The authored mixed-mode matrix: generate the eleven positive shapes and the
+# four in-bounds negative controls into scratch, then admit and read every case.
+# The generator writes into $scratch/disc-matrix, never beside its binary, and
+# no image is committed.
+if [ "$posix_runner" = yes ]; then
+stage_begin disc-matrix
+"$cc_command" $o0_flags -Itests tools/make-disc-matrix.c \
+    -o "$scratch/make-disc-matrix"
+"$scratch/make-disc-matrix" "$scratch/disc-matrix"
+link_o2_plain "$cc_command" tests/disc_matrix_witness.c \
+    -o "$scratch/disc-matrix-witness"
+run_captured "$scratch/disc-matrix.tap" "$scratch/disc-matrix-witness" \
+    "$scratch/disc-matrix"
+stage_end
+fi
+
+# The private-run record tool's synthetic control: admit and read the authored
+# matrix cues, assert the counts-only six-field record and the failed-read rule.
+# The matrix root is the disc-matrix stage's output, never the generator binary.
+if [ "$posix_runner" = yes ]; then
+stage_begin disc-record
+link_o0 "$cc_command" tools/disc-record.c -o "$scratch/disc-record"
+run_captured "$scratch/disc-record.tap" \
+    sh tests/disc_record_witness.sh "$scratch/disc-record" \
+    "$scratch/disc-matrix"
+stage_end
+fi
+
+# The staged replay harness and bounded evidence driver: run the authored
+# OVABOOT1 container end to end (the tracer), then the deadline/overflow bounds
+# and the pinned schema. The container is the boot stage's authored output; the
+# stage requires python3 and fails with a typed message rather than passing
+# silently when it is absent.
+if [ "$posix_runner" = yes ]; then
+stage_begin replay
+if ! command -v python3 >/dev/null 2>&1; then
+    printf '%s\n' 'replay=skipped no-python' >&2
+    printf '%s\n' 'The replay stage requires python3 (standard library only).' >&2
+    exit 1
+fi
+link_o2_plain "$cc_command" tools/replay-driver.c -o "$scratch/replay-driver"
+run_captured "$scratch/replay-tracer.tap" \
+    python3 tests/staged_replay_witness.py --driver "$scratch/replay-driver" \
+    --ovb "$scratch/boot/ovaboot1.ovb"
+run_captured "$scratch/replay-bounds.tap" \
+    python3 tests/staged_replay_witness.py --bounds \
+    --driver "$scratch/replay-driver"
+run_captured "$scratch/replay-schema.tap" \
+    python3 tests/staged_replay_witness.py --schema
+run_captured "$scratch/replay-classifier.tap" \
+    python3 tests/staged_replay_witness.py --classifier
+run_captured "$scratch/replay-ledger.tap" \
+    python3 tests/staged_replay_witness.py --ledger
+run_captured "$scratch/replay-runs.tap" \
+    python3 tests/staged_replay_witness.py --runs \
+    --driver "$scratch/replay-driver" --ovb "$scratch/boot/ovaboot1.ovb"
+run_captured "$scratch/replay-screen.tap" \
+    python3 tests/staged_replay_witness.py --screen \
+    --driver "$scratch/replay-driver" --ovb "$scratch/boot/ovaboot1.ovb"
+run_captured "$scratch/replay-input.tap" \
+    python3 tests/staged_replay_witness.py --input \
+    --driver "$scratch/replay-driver"
+run_captured "$scratch/replay-guard.tap" \
+    sh tests/replay_guard_witness.sh "$scratch/replay-driver" \
+    "$scratch/boot/ovaboot1.ovb"
+stage_end
+fi
+
+# The v0.6 replay privacy scan: the planted controls prove each sentinel class
+# can fail, then the real private record is scanned when it exists. The real
+# scan emits only replay-private-scan=clean or a typed failure and no pass
+# name, so the recorded pass set is unchanged.
+stage_begin replay-private
+run_captured "$scratch/replay-private-control.tap" \
+    sh tests/replay_private_scan.sh --control
+replay_private_found=0
+for replay_private_record in .local/authority/v0.6-replay-*.md; do
+    [ -f "$replay_private_record" ] || continue
+    replay_private_found=1
+    sh tests/replay_private_scan.sh "$replay_private_record"
+done
+if [ "$replay_private_found" -eq 0 ]; then
+    printf '%s\n' 'replay-private-scan=skipped no-record'
+fi
+stage_end
+
 if [ "$posix_runner" = yes ]; then
 stage_begin firmware
 # Independently computed SHA-256 of the 1 MiB image in tests/firmware_runner.sh.
@@ -928,7 +1035,10 @@ done
 stage_end
 
 # The release publish step, with a stub in place of gh. The token and repository
-# are invalid so a broken script cannot create a release from any machine.
+# are invalid so a broken script cannot create a release from any machine. The
+# stub answers `release view` from STUB_VIEW so the draft-aware path is proven
+# without a live release: a draft to fill, a published release to refuse and no
+# release to create.
 stage_begin publish
 (
     good=$scratch/publish/good
@@ -944,47 +1054,109 @@ stage_begin publish
     printf '%s  %s\n' "$digest" "$asset" >"$good/$asset.sha256"
     printf 'Source revision: abc123\nArchive SHA-256: %s\n' "$digest" \
         >"$good/$asset.evidence.txt"
-    printf '%s\n' '#!/bin/sh' 'printf "%s\n" "$*" >>"$STUB_LOG"' \
-        >"$scratch/publish/gh"
+    # The axis check needs a changelog whose top heading matches VERSION, and a
+    # tag that matches it, before any release write.
+    printf '## [%s](https://example.invalid) (2026-12-21)\n' "$version" \
+        >"$scratch/publish/changelog.md"
+    cat >"$scratch/publish/gh" <<'STUB'
+#!/bin/sh
+printf '%s\n' "$*" >>"$STUB_LOG"
+if [ "$1" = release ] && [ "$2" = view ]; then
+    case ${STUB_VIEW:-absent} in
+        draft) printf '%s\n' '{"databaseId":7,"isDraft":true}' ;;
+        published) printf '%s\n' '{"databaseId":7,"isDraft":false}' ;;
+        *) printf '%s\n' 'release not found' >&2; exit 1 ;;
+    esac
+fi
+exit 0
+STUB
     chmod +x "$scratch/publish/gh"
     export GH="$scratch/publish/gh" STUB_LOG="$scratch/publish/stub.log" \
         GH_TOKEN=invalid GITHUB_REPOSITORY=example.invalid/none \
-        GITHUB_SHA=abc123 TAG=v0.0-test
+        GITHUB_SHA=abc123 TAG="v$version" \
+        CHANGELOG_FILE="$scratch/publish/changelog.md"
 
-    # publish_case NAME DRY_RUN REF MESSAGE DIRECTORY [NOTES_FILE]
+    viewline="release view v$version --repo example.invalid/none --json databaseId,isDraft"
+    createline="release create v$version --repo example.invalid/none --target abc123 --draft --prerelease --title Ovadrive v$version --notes-file RELEASE-NOTES.md $good/$asset $good/$asset.sha256 $good/$asset.evidence.txt"
+    uploadline="release upload v$version $good/$asset $good/$asset.sha256 $good/$asset.evidence.txt --repo example.invalid/none --clobber"
+    editline="release edit v$version --repo example.invalid/none --title Ovadrive v$version --notes-file RELEASE-NOTES.md --draft=false --prerelease --latest=false"
+
+    # expect_log NAME EXPECTED: the stub saw exactly the expected commands.
+    expect_log() {
+        [ "$(cat "$STUB_LOG")" = "$2" ] || {
+            printf 'Publish control failed: %s log:\n%s\n' "$1" \
+                "$(cat "$STUB_LOG")" >&2
+            exit 1
+        }
+    }
+
+    # publish_case NAME DRY_RUN REF VIEW MESSAGE DIRECTORY [NOTES_FILE]
     publish_case() {
         rm -f "$STUB_LOG"
+        : >"$STUB_LOG"
         status=0
-        got=$(DRY_RUN=$2 GITHUB_REF=$3 NOTES_FILE=${6:-RELEASE-NOTES.md} sh tools/publish-release.sh "$5") ||
-            status=$?
+        got=$(DRY_RUN=$2 GITHUB_REF=$3 STUB_VIEW=$4 \
+            NOTES_FILE=${7:-RELEASE-NOTES.md} \
+            sh tools/publish-release.sh "$6") || status=$?
         want=1
-        case $4 in publish=dry-run | '') want=0 ;; esac
-        if [ "$status" -ne "$want" ] || [ "$got" != "$4" ] ||
-            { [ -n "$4" ] && [ -e "$STUB_LOG" ]; }; then
+        case $5 in publish=dry-run* | '') want=0 ;; esac
+        if [ "$status" -ne "$want" ] || [ "$got" != "$5" ]; then
             printf 'Publish control failed: %s (%s)\n' "$1" "$got" >&2
             exit 1
         fi
         pass "publish-$1"
     }
     main=refs/heads/main
-    publish_case dry-run true refs/heads/topic publish=dry-run "$good"
-    publish_case other-ref false refs/heads/topic publish=refused-ref "$good"
-    publish_case empty-dry-run '' "$main" publish=bad-dry-run "$good"
-    publish_case odd-dry-run yes "$main" publish=bad-dry-run "$good"
-    publish_case main false "$main" '' "$good"
-    expected="release create v0.0-test --repo example.invalid/none --target abc123 --draft --prerelease --title Ovadrive v0.0-test --notes-file RELEASE-NOTES.md $good/$asset $good/$asset.sha256 $good/$asset.evidence.txt"
-    [ "$(cat "$STUB_LOG")" = "$expected" ] || {
-        printf '%s\n' 'Publish control failed: wrong release command.' >&2
-        exit 1
-    }
+    publish_case dry-run true refs/heads/topic draft \
+        'publish=dry-run draft=present' "$good"
+    expect_log dry-run "$viewline"
+    publish_case dry-run-absent true "$main" absent \
+        'publish=dry-run draft=absent' "$good"
+    expect_log dry-run-absent "$viewline"
+    publish_case other-ref false refs/heads/topic absent publish=refused-ref "$good"
+    expect_log other-ref ''
+    publish_case empty-dry-run '' "$main" absent publish=bad-dry-run "$good"
+    expect_log empty-dry-run ''
+    publish_case odd-dry-run yes "$main" absent publish=bad-dry-run "$good"
+    expect_log odd-dry-run ''
+    publish_case main false "$main" absent '' "$good"
+    expect_log main "$viewline
+$createline"
+    publish_case existing-draft false "$main" draft '' "$good"
+    expect_log existing-draft "$viewline
+$uploadline
+$editline"
+    publish_case published-refused false "$main" published \
+        publish=release-already-published "$good"
+    expect_log published-refused "$viewline"
+    publish_case draft-absent false "$main" absent '' "$good"
+    expect_log draft-absent "$viewline
+$createline"
 
-    # publish_defect MESSAGE SHELL-COMMAND, run in a copy of the good set
+    # A tag that does not match VERSION is refused before any release command.
+    rm -f "$STUB_LOG"
+    : >"$STUB_LOG"
+    axis_status=0
+    axis_out=$(TAG=v9.9.9 DRY_RUN=false GITHUB_REF=$main STUB_VIEW=absent \
+        sh tools/publish-release.sh "$good" 2>&1) || axis_status=$?
+    if [ "$axis_status" -ne 1 ] ||
+        ! printf '%s\n' "$axis_out" | grep -qx 'version-axis=tag' ||
+        [ -s "$STUB_LOG" ]; then
+        printf 'Publish control failed: axis mismatch (%s)\n' "$axis_out" >&2
+        exit 1
+    fi
+    pass publish-axis-refused
+
+    # publish_defect MESSAGE SHELL-COMMAND, run in a copy of the good set. Every
+    # asset and notes defect refuses before the release view, so the stub is
+    # never called.
     publish_defect() {
         bad=$scratch/publish/bad
         rm -rf "$bad"
         cp -R "$good" "$bad"
         (cd "$bad" && eval "$2")
-        publish_case "$1" false "$main" "publish=$1" "$bad"
+        publish_case "$1" false "$main" absent "publish=$1" "$bad"
+        expect_log "$1" ''
     }
     publish_defect missing-archive "rm $asset"
     publish_defect missing-checksum "rm $asset.sha256"
@@ -998,8 +1170,9 @@ stage_begin publish
         "printf 'Source revision: def456\nArchive SHA-256: $digest\n' >$asset.evidence.txt"
     # A missing notes file refuses with every asset check passing, so the
     # tracked release body cannot be silently replaced by an absent path.
-    publish_case missing-notes false "$main" publish=missing-notes "$good" \
+    publish_case missing-notes false "$main" absent publish=missing-notes "$good" \
         "$scratch/publish/absent-notes.md"
+    expect_log missing-notes ''
 )
 stage_end
 fi
@@ -1032,8 +1205,9 @@ analyzed='src/pcfx_machine.c src/pcfx_adpcm.c src/pcfx_video.c src/pcfx_diagnost
     src/ovadrive_libretro.c tests/reset_witness.c tests/v810_witness.c
     tests/data_disc_witness.c tests/disc_witness.c tests/libretro_witness.c
     tests/video_probe_witness.c tests/video_frame_witness.c
-    tests/scsi_witness.c tests/boot_witness.c tests/core_media_witness.c'
-analyzed="$analyzed tools/firmware-runner.c tools/machine-speed.c tools/video-probe.c tools/video-capture.c tools/stock-observer.c tools/make-ovaboot1.c"
+    tests/scsi_witness.c tests/boot_witness.c tests/core_media_witness.c
+    tests/disc_matrix_witness.c'
+analyzed="$analyzed tools/firmware-runner.c tools/machine-speed.c tools/video-probe.c tools/video-capture.c tools/stock-observer.c tools/make-ovaboot1.c tools/make-disc-matrix.c tools/disc-record.c tools/replay-driver.c"
 for source in $analyzed; do
     case $source in
         src/ovadrive_libretro.c | tests/libretro_witness.c | tests/core_media_witness.c)
@@ -1132,6 +1306,53 @@ if ! ASAN_OPTIONS=detect_leaks=0:halt_on_error=1 \
     exit 1
 fi
 pass sanitized-boot
+link_san_plain "$clang_command" tests/disc_matrix_witness.c \
+    -o "$scratch/disc-matrix-witness-sanitized"
+if ! ASAN_OPTIONS=detect_leaks=0:halt_on_error=1 \
+    UBSAN_OPTIONS=halt_on_error=1 \
+    "$scratch/disc-matrix-witness-sanitized" \
+    "$scratch/disc-matrix" --quiet \
+    >"$scratch/disc-matrix-sanitized.tap" 2>&1; then
+    cat "$scratch/disc-matrix-sanitized.tap" >&2
+    exit 1
+fi
+pass sanitized-disc-matrix
+link_san "$clang_command" tools/disc-record.c \
+    -o "$scratch/disc-record-sanitized"
+if ! ASAN_OPTIONS=detect_leaks=0:halt_on_error=1 \
+    UBSAN_OPTIONS=halt_on_error=1 \
+    sh tests/disc_record_witness.sh "$scratch/disc-record-sanitized" \
+    "$scratch/disc-matrix" \
+    >"$scratch/disc-record-sanitized.tap" 2>&1; then
+    cat "$scratch/disc-record-sanitized.tap" >&2
+    exit 1
+fi
+pass sanitized-disc-record
+# The bounded evidence driver under ASan/UBSan: the harness runs the sanitized
+# driver on the authored container with the private ledger under a unique state
+# directory that is removed afterward.
+replay_sanitized_state=$PWD/.local/replay/sanitized-$$
+rm -rf "$replay_sanitized_state"
+link_san_plain "$clang_command" tools/replay-driver.c \
+    -o "$scratch/replay-driver-sanitized"
+# The authored container is not the authorized disc, so it runs against its own
+# conservative floor rather than the tracked real-disc claim.
+printf '{"schema":"ovadrive-rung-floor/1","admission":"data-read","boot":"not-attempted","frame":"none","blocker":"boot-not-entered"}\n' \
+    >"$scratch/replay-authored-floor.json"
+if ! ASAN_OPTIONS=detect_leaks=0:halt_on_error=1 \
+    UBSAN_OPTIONS=halt_on_error=1 \
+    python3 tools/staged_replay.py \
+    --driver "$scratch/replay-driver-sanitized" \
+    --ovb "$scratch/boot/ovaboot1.ovb" --frames 1 \
+    --floor "$scratch/replay-authored-floor.json" \
+    --state-dir "$replay_sanitized_state" \
+    >"$scratch/replay-sanitized.tap" 2>&1; then
+    cat "$scratch/replay-sanitized.tap" >&2
+    rm -rf "$replay_sanitized_state"
+    exit 1
+fi
+rm -rf "$replay_sanitized_state"
+pass sanitized-replay
 link_san "$clang_command" -Itests -Ithird_party/libretro "$version_define" \
     "$obj/san/ovadrive_libretro.o" tests/libretro_witness.c \
     -o "$scratch/libretro-witness-sanitized"
@@ -1202,6 +1423,31 @@ sh tools/check-version.sh "$PWD" >/dev/null 2>&1 || {
     exit 1
 }
 pass version-rules
+
+# version-source-single: the grammar and the define prefix live only in
+# tools/version.sh. The guard reads both patterns from that one source, so this
+# script carries no copy of either literal.
+hits=$(grep -l -F -- "$ovadrive_define_prefix" \
+    $(git ls-files --cached --others --exclude-standard '*.sh') 2>/dev/null || :)
+[ "$hits" = tools/version.sh ] || {
+    printf 'The version define is not single-source: %s\n' "$hits" >&2
+    exit 1
+}
+version_regex_core=$(printf '%s\n' "$ovadrive_version_regex" |
+    sed -e 's/^\^//' -e 's/\$$//' -e 's/(.*//')
+hits=$(grep -l -F -- "$version_regex_core" \
+    $(git ls-files --cached --others --exclude-standard '*.sh') 2>/dev/null || :)
+[ "$hits" = tools/version.sh ] || {
+    printf 'The version regex is not single-source: %s\n' "$hits" >&2
+    exit 1
+}
+pass version-source-single
+
+# The one version axis: tag, VERSION, the changelog heading and the notes must
+# agree. The real tree has no changelog yet, so this is a typed skip before the
+# release PR; publish mode requires the heading.
+sh tools/check-version-axis.sh
+pass version-axis
 
 # version_copy TREE: a fresh scratch copy of the files the rules read.
 version_copy() {
@@ -1313,7 +1559,8 @@ pass version-package-placeholder
 
 # Behavioral control: no compiled default. Build a fresh core and witness with
 # a planted define; a compiled literal would report the real value and fail.
-planted_define='-DOVADRIVE_VERSION="0.0-planted"'
+# The prefix comes from the one source, so this script carries no copy of it.
+planted_define="$ovadrive_define_prefix\"0.0-planted\""
 if ! link_o2 "$cc_command" -Itests -Ithird_party/libretro \
     "$planted_define" src/ovadrive_libretro.c tests/libretro_witness.c \
     -o "$scratch/libretro-witness-planted" >"$scratch/planted-build.log" 2>&1; then
@@ -1325,6 +1572,10 @@ if ! "$scratch/libretro-witness-planted" >"$scratch/planted-witness.log" 2>&1; t
     exit 1
 fi
 pass version-planted-define
+
+# The release-flow witness: the config validator and the version axis, each
+# with one planted defect per typed rule. Its pass names reach the recorded set.
+run_captured "$scratch/release-flow.tap" sh tests/release_flow_witness.sh
 stage_end
 
 # The tracked release body states authored content only, names the package
