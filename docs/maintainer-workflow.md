@@ -431,9 +431,11 @@ RetroArch is GPL-3.0; CI runs it and never packages it.
 Pull requests run on Linux only. The `Platforms` workflow runs the same gate
 on macOS and Windows weekly when `main` has changed, and on manual dispatch;
 dispatch it on a branch that changes platform-specific code. A Linux pass is
-not evidence for macOS or Windows. To release, dispatch the `Release`
-workflow: it creates a draft only after Linux, the RetroArch capture, macOS and Windows
-pass.
+not evidence for macOS or Windows. Releases run unattended: a completed
+`Release please` run on `main` starts the `Release` train, which re-gates the
+draft's exact commit on Linux, the RetroArch capture, macOS and Windows, then
+publishes and promotes it. A `workflow_dispatch` is recovery only, never the
+normal path; see "Publish, verify and promote" above.
 
 Review staged content and package contents as
 well, since a path check cannot recognize private material copied to an
@@ -442,17 +444,19 @@ ordinary source file or log. Use explicit package inputs.
 Keep machine-specific assets in ignored local directories or external storage.
 The source-only clone contains everything needed to run the source gate.
 
-The publish job runs `tools/publish-release.sh`, which checks the downloaded
-checksum and evidence before anything else and refuses a missing notes file.
-When release-please has already created the draft, the job uploads the three
-assets to it, sets the reviewed body and title, and promotes it to a
-prerelease that is not latest; when no release exists it creates the draft.
-A published release is refused (`publish=release-already-published`) and is
-never replaced, because a defect is a new version. The body is the tracked
-`RELEASE-NOTES.md`, so the published wording is the reviewed file rather than
-generated notes. The workflow's `dry_run` input defaults to true, writes
-nothing and reports `publish=dry-run draft=present` or `draft=absent`; clear
-it, on `main`, to publish. The v0.4
+The publish job runs `tools/publish-release.sh` by release id, which checks the
+downloaded checksum and evidence before anything else and refuses a missing notes
+file. It never creates a release: release-please owns the draft. For a `draft` it
+uploads the three missing assets, sets the reviewed body and fixed title, and
+moves the draft to a prerelease that is not latest; a same-named asset with a
+different digest is refused `publish=asset-exists`. A published latest re-run is
+a no-op (`publish=unchanged`), and the recovery dispatch refuses an
+already-published release (`release=already-published`), because a defect is a
+new version. The body is the tracked `RELEASE-NOTES.md`, so the published wording
+is the reviewed file rather than generated notes. The recovery dispatch's
+`dry_run` input defaults to true, writes nothing and reports
+`publish=dry-run state=<state>`; the normal `workflow_run` path publishes without
+a manual step. The v0.4
 rehearsal run and its close state are recorded in
 [docs/release-rehearsal.md](release-rehearsal.md); read the run's job durations
 with the `gh api .../jobs` recipe above rather than duplicating it here. The
