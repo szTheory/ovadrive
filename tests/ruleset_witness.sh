@@ -10,6 +10,7 @@ set -eu
 
 root=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 apply=$root/tools/apply-ruleset.sh
+ruleset_check=$root/tools/check-ruleset.sh
 policy=$root/.github/rulesets/main.json
 scratch=$(mktemp -d "${TMPDIR:-/tmp}/ovadrive-ruleset-witness.XXXXXX")
 trap 'rm -rf "$scratch"' EXIT HUP INT TERM
@@ -125,6 +126,17 @@ elif mode == "context":
     policy["rules"][2]["parameters"]["required_status_checks"].append(
         {"context": "platforms"}
     )
+elif mode == "strict":
+    policy["rules"][2]["parameters"]["strict_required_status_checks_policy"] = False
+elif mode == "name":
+    policy["name"] = "other"
+elif mode == "target":
+    policy["target"] = "tag"
+elif mode == "ref-name":
+    policy["conditions"]["ref_name"]["include"] = [
+        "refs/heads/main",
+        "refs/heads/dev",
+    ]
 elif mode == "deletion":
     policy["rules"] = [r for r in policy["rules"] if r["type"] != "deletion"]
 elif mode == "non-fast-forward":
@@ -152,7 +164,8 @@ expect 0 'ruleset=ok'
 no_mutation "--check"
 
 # Each planted drift reports its own typed reason and still writes nothing.
-for mode in enforcement bypass context deletion non-fast-forward merge-methods; do
+for mode in name target enforcement bypass ref-name context strict deletion \
+    non-fast-forward merge-methods; do
     scenario "drift-$mode"
     write_rulesets '[{"id":42,"name":"main"}]'
     mutate_detail "$mode"
@@ -181,6 +194,100 @@ run --check
 expect 1 'ruleset=drift reason=context-not-posted'
 no_mutation "--check"
 pass ruleset-witness-drift
+
+# Both mode flags together are a usage error and make no call at all.
+scenario both-flags
+write_rulesets '[{"id":42,"name":"main"}]'
+cp "$policy" "$STUB_DIR/detail.json"
+write_checks '{"check_runs":[{"name":"required"}]}'
+protection_absent
+run --check --apply
+expect 2 'usage:'
+[ ! -s "$STUB_LOG" ] || fail "both flags still called gh"
+pass ruleset-witness-both-flags
+
+# A weakened tracked policy is refused offline before any GitHub call.
+scenario policy-refused
+write_rulesets '[{"id":42,"name":"main"}]'
+cp "$policy" "$STUB_DIR/detail.json"
+write_checks '{"check_runs":[{"name":"required"}]}'
+protection_absent
+bad_policy=$scratch/weakened-policy.json
+python3 -I - "$policy" "$bad_policy" <<'PY'
+import json, sys
+with open(sys.argv[1]) as handle:
+    policy = json.load(handle)
+policy["bypass_actors"] = [
+    {"actor_id": 1, "actor_type": "User", "bypass_mode": "always"}
+]
+with open(sys.argv[2], "w") as handle:
+    json.dump(policy, handle)
+PY
+run_status=0
+run_output=$(RULESET_FILE=$bad_policy sh "$apply" --check 2>&1) || run_status=$?
+[ "$run_status" -eq 1 ] ||
+    fail "a weakened policy returned $run_status, want 1: $run_output"
+case $run_output in
+    *'ruleset=error reason=policy'*) ;;
+    *) fail "a weakened policy was not refused as policy: $run_output" ;;
+esac
+case $run_output in
+    *"$bad_policy"*) fail "the policy refusal leaked a path: $run_output" ;;
+esac
+[ ! -s "$STUB_LOG" ] || fail "a weakened policy reached gh"
+pass ruleset-witness-policy-refused
+
+# The offline validator itself: one planted policy defect per rule must name the
+# rule that fired, so a regressed check-ruleset.sh cannot pass unnoticed.
+mutate_policy() {
+    python3 -I - "$policy" "$1" "$2" <<'PY'
+import json, sys
+
+with open(sys.argv[1]) as handle:
+    policy = json.load(handle)
+
+mode = sys.argv[3]
+if mode == "top-level":
+    policy["extra"] = True
+elif mode == "bypass":
+    policy["bypass_actors"] = [
+        {"actor_id": 1, "actor_type": "User", "bypass_mode": "always"}
+    ]
+elif mode == "context":
+    policy["rules"][2]["parameters"]["required_status_checks"].append(
+        {"context": "platforms"}
+    )
+elif mode == "strict":
+    policy["rules"][2]["parameters"]["strict_required_status_checks_policy"] = False
+elif mode == "merge-methods":
+    for rule in policy["rules"]:
+        if rule["type"] == "pull_request":
+            rule["parameters"]["allowed_merge_methods"] = ["squash"]
+elif mode == "deletion":
+    policy["rules"] = [r for r in policy["rules"] if r["type"] != "deletion"]
+elif mode == "non-fast-forward":
+    policy["rules"] = [
+        r for r in policy["rules"] if r["type"] != "non_fast_forward"
+    ]
+else:
+    raise SystemExit("unknown mutation: " + mode)
+
+with open(sys.argv[2], "w") as handle:
+    json.dump(policy, handle)
+PY
+}
+for mode in top-level bypass context strict merge-methods deletion \
+    non-fast-forward; do
+    bad=$scratch/policy-$mode.json
+    mutate_policy "$bad" "$mode"
+    policy_status=0
+    policy_out=$(sh "$ruleset_check" "$bad" 2>&1) || policy_status=$?
+    [ "$policy_status" -eq 1 ] ||
+        fail "check-ruleset returned $policy_status for $mode, want 1"
+    printf '%s\n' "$policy_out" | grep -qx "ruleset-rule=$mode" ||
+        fail "check-ruleset did not report ruleset-rule=$mode: $policy_out"
+done
+pass ruleset-policy-controls
 
 # First apply creates exactly one ruleset.
 scenario create
@@ -244,4 +351,10 @@ expect 0 'ruleset=applied'
     fail "migration did not delete classic protection exactly once"
 [ "$(calls | grep -c -- '-X POST /repos/example.invalid/ovadrive/rulesets')" -eq 1 ] ||
     fail "migration did not create the ruleset"
+post_line=$(calls | grep -n -- '-X POST /repos/example.invalid/ovadrive/rulesets' |
+    cut -d: -f1)
+delete_line=$(calls | grep -n -- '-X DELETE /repos/example.invalid/ovadrive/branches/main/protection' |
+    cut -d: -f1)
+[ -n "$post_line" ] && [ -n "$delete_line" ] && [ "$post_line" -lt "$delete_line" ] ||
+    fail "classic protection was deleted before the ruleset was written"
 pass ruleset-witness-classic-refused

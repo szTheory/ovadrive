@@ -132,8 +132,9 @@ sh tools/check-ci-required.sh
 # The pull-request flow: the title pattern, the push no-op and the exact-head
 # auto-merge wiring, with no GitHub access.
 run_captured "$scratch/ci-flow.tap" sh tests/ci_flow_witness.sh
-# The release-please config is minimal, seeded at 0.5.0 and pinned, validated
-# offline so a stray extra-files, a second package or a moving action fails.
+# The release-please config is minimal, its manifest tracks VERSION and the
+# action is pinned, validated offline so a stray extra-files, a second package,
+# a missing token or a moving action fails.
 sh tools/check-release-config.sh
 pass release-config-minimal
 
@@ -605,9 +606,9 @@ stage_begin media
 stage_end
 
 stage_begin build
-# One object set per compiler and flag flavour. The three core sources are
-# compiled once into each set; every binary below links the matching set.
-# Identity defines stay on the runner or tool source, never on a core object.
+# One object set per compiler and flag flavour. The six shared machine and media
+# sources are compiled once into each set; every binary below links the matching
+# set. Identity defines stay on the runner or tool source, never on a core object.
 o0_flags='-std=c11 -Wall -Wextra -Wpedantic -Werror -Isrc'
 o2_flags="$o0_flags -O2"
 san_flags='-std=c11 -Wall -Wextra -Wpedantic -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -fno-omit-frame-pointer -Isrc'
@@ -690,7 +691,7 @@ link_san_plain() {
 }
 stage_end
 
-# The shared core build is the one five-source compile. Run it into the scratch
+# The shared core build is the one eight-source compile. Run it into the scratch
 # tree and assert the platform core, the generated .info, the diagnostic fixture
 # the load line names and the load line itself. It emits no pass name, so the
 # recorded pass set is unchanged.
@@ -1036,9 +1037,9 @@ stage_end
 
 # The release publish step, with a stub in place of gh. The token and repository
 # are invalid so a broken script cannot create a release from any machine. The
-# stub answers `release view` from STUB_VIEW so the draft-aware path is proven
-# without a live release: a draft to fill, a published release to refuse and no
-# release to create.
+# shared draft, published and absent cases are exercised by
+# tests/release_flow_witness.sh; this stage keeps the dry-run, ref and asset
+# guards. The stub answers `release view` from STUB_VIEW.
 stage_begin publish
 (
     good=$scratch/publish/good
@@ -1077,9 +1078,6 @@ STUB
         CHANGELOG_FILE="$scratch/publish/changelog.md"
 
     viewline="release view v$version --repo example.invalid/none --json databaseId,isDraft"
-    createline="release create v$version --repo example.invalid/none --target abc123 --draft --prerelease --title Ovadrive v$version --notes-file RELEASE-NOTES.md $good/$asset $good/$asset.sha256 $good/$asset.evidence.txt"
-    uploadline="release upload v$version $good/$asset $good/$asset.sha256 $good/$asset.evidence.txt --repo example.invalid/none --clobber"
-    editline="release edit v$version --repo example.invalid/none --title Ovadrive v$version --notes-file RELEASE-NOTES.md --draft=false --prerelease --latest=false"
 
     # expect_log NAME EXPECTED: the stub saw exactly the expected commands.
     expect_log() {
@@ -1119,33 +1117,6 @@ STUB
     expect_log empty-dry-run ''
     publish_case odd-dry-run yes "$main" absent publish=bad-dry-run "$good"
     expect_log odd-dry-run ''
-    publish_case main false "$main" absent '' "$good"
-    expect_log main "$viewline
-$createline"
-    publish_case existing-draft false "$main" draft '' "$good"
-    expect_log existing-draft "$viewline
-$uploadline
-$editline"
-    publish_case published-refused false "$main" published \
-        publish=release-already-published "$good"
-    expect_log published-refused "$viewline"
-    publish_case draft-absent false "$main" absent '' "$good"
-    expect_log draft-absent "$viewline
-$createline"
-
-    # A tag that does not match VERSION is refused before any release command.
-    rm -f "$STUB_LOG"
-    : >"$STUB_LOG"
-    axis_status=0
-    axis_out=$(TAG=v9.9.9 DRY_RUN=false GITHUB_REF=$main STUB_VIEW=absent \
-        sh tools/publish-release.sh "$good" 2>&1) || axis_status=$?
-    if [ "$axis_status" -ne 1 ] ||
-        ! printf '%s\n' "$axis_out" | grep -qx 'version-axis=tag' ||
-        [ -s "$STUB_LOG" ]; then
-        printf 'Publish control failed: axis mismatch (%s)\n' "$axis_out" >&2
-        exit 1
-    fi
-    pass publish-axis-refused
 
     # publish_defect MESSAGE SHELL-COMMAND, run in a copy of the good set. Every
     # asset and notes defect refuses before the release view, so the stub is
@@ -1444,8 +1415,9 @@ hits=$(grep -l -F -- "$version_regex_core" \
 pass version-source-single
 
 # The one version axis: tag, VERSION, the changelog heading and the notes must
-# agree. The real tree has no changelog yet, so this is a typed skip before the
-# release PR; publish mode requires the heading.
+# agree. The real tree has a changelog, so this is a live check; a scratch tree
+# without one is a typed skip before the release PR, while publish mode requires
+# the heading.
 sh tools/check-version-axis.sh
 pass version-axis
 

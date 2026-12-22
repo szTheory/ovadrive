@@ -85,7 +85,7 @@ printf '%s\n' "$version" | grep -Eq "$ovadrive_version_regex" || {
 version_define=$(version_define_word "$root")
 
 # One canonical core build and .info generation. The shared script owns the
-# five-source list and the version substitution; the package no longer repeats
+# eight-source list and the version substitution; the package no longer repeats
 # either. The installed-test compile below is separate and stays here.
 sh tools/build-core.sh "$stage"
 "$cc_command" -std=c11 -Wall -Wextra -Wpedantic -Werror \

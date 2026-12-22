@@ -2,7 +2,7 @@
 # Build the host libretro core, its generated .info and the authored diagnostic
 # fixture with one command.
 #
-# This is the only tracked script that owns the five-source core list. The
+# This is the only tracked script that owns the eight-source core list. The
 # preview package and the canonical gate call this script instead of repeating
 # the compile. Output defaults to build/core (under the ignored /build/ tree).
 # The printed retroarch line names the generated diagnostic.ovd, so the command

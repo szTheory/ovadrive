@@ -14,7 +14,7 @@ scratch=$3
 # bypasses the shared check helper, so the gate's pass set changes if a case
 # is dropped.
 cases=0
-# The three core sources are compiled once per flavour and reused by every
+# The five core sources are compiled once per flavour and reused by every
 # fixture build below; only the tool source carries the per-fixture digest.
 o2_objects="$scratch/objects-o2"
 san_objects="$scratch/objects-san"
