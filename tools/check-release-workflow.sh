@@ -316,6 +316,12 @@ if "publish=missing-digest" not in publish:
     fail("publish-missing-digest")
 if not re.search(r'\[ -z "\$digest" \]', publish):
     fail("publish-missing-digest")
+# The guard has to STOP the job, not merely report. An empty-digest branch that
+# prints the token but omits `exit 1` would pass the two checks above while the
+# step carried on green -- the silent-skip failure this guard exists to prevent.
+guard_at = publish.find('[ -z "$digest" ]')
+if guard_at < 0 or "exit 1" not in publish[guard_at:guard_at + 200]:
+    fail("publish-missing-digest-exit")
 
 # --- Both write jobs read the attestation they verify with.
 for name in ("publish", "promote"):

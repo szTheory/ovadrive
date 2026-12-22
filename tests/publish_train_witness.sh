@@ -392,6 +392,15 @@ elif mode == "publish-missing-digest":
         "            exit 1\n"
         "          fi\n",
         "")
+elif mode == "publish-missing-digest-exit":
+    sub(release,
+        '          if [ "$DRY_RUN" != true ] && [ -z "$digest" ]; then\n'
+        "            printf 'publish=missing-digest\\n' >&2\n"
+        "            exit 1\n"
+        "          fi\n",
+        '          if [ "$DRY_RUN" != true ] && [ -z "$digest" ]; then\n'
+        "            printf 'publish=missing-digest\\n' >&2\n"
+        "          fi\n")
 elif mode == "publish-attestation-read":
     sub(release, "      attestations: read\n", "")
 else:
@@ -417,7 +426,8 @@ pass publish-train-lint-clean
 
 for lint_rule in publish-needs verify-published-capture promote-needs \
     publish-environment contents-write promote-dry-run publish-attestation \
-    publish-no-create publish-missing-digest publish-attestation-read; do
+    publish-no-create publish-missing-digest publish-missing-digest-exit \
+    publish-attestation-read; do
     lint_tree=$(make_lint_tree "$lint_rule")
     mutate_publish "$lint_tree" "$lint_rule"
     expect_lint_rule "$lint_tree" "$lint_rule"
