@@ -76,12 +76,13 @@ fi
 
 # One tracked version source, validated before it reaches sed or a compiler
 # flag. The define is one quoted word; OVADRIVE_VERSION has no compiled default.
-version=$(sed -n '1p' VERSION)
-printf '%s\n' "$version" | grep -Eq '^[0-9]+\.[0-9]+(\.[0-9]+)?$' || {
+. tools/version.sh
+version=$(version_read "$root")
+printf '%s\n' "$version" | grep -Eq "$ovadrive_version_regex" || {
     printf '%s\n' 'VERSION must hold MAJOR.MINOR[.PATCH] for OVADRIVE_VERSION.' >&2
     exit 1
 }
-version_define="-DOVADRIVE_VERSION=\"$version\""
+version_define=$(version_define_word "$root")
 
 # One canonical core build and .info generation. The shared script owns the
 # five-source list and the version substitution; the package no longer repeats

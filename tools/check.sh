@@ -111,12 +111,10 @@ fi
 # One tracked version source. Validate the value before it reaches sed or a
 # compiler flag, then build the define as one quoted word. OVADRIVE_VERSION
 # reaches every build site that compiles a source referencing it.
-version=$(sed -n '1p' VERSION)
-printf '%s\n' "$version" | grep -Eq '^[0-9]+\.[0-9]+(\.[0-9]+)?$' || {
-    printf '%s\n' 'VERSION must hold MAJOR.MINOR[.PATCH] for OVADRIVE_VERSION.' >&2
-    exit 1
-}
-version_define="-DOVADRIVE_VERSION=\"$version\""
+. tools/version.sh
+version=$(version_read "$PWD")
+version_require "$PWD"
+version_define=$(version_define_word "$PWD")
 
 stage_begin public-tree
 tools/check-public-tree.sh --index
@@ -1360,6 +1358,25 @@ sh tools/check-version.sh "$PWD" >/dev/null 2>&1 || {
 }
 pass version-rules
 
+# version-source-single: the grammar and the define prefix live only in
+# tools/version.sh. The guard reads both patterns from that one source, so this
+# script carries no copy of either literal.
+hits=$(grep -l -F -- "$ovadrive_define_prefix" \
+    $(git ls-files --cached --others --exclude-standard '*.sh') 2>/dev/null || :)
+[ "$hits" = tools/version.sh ] || {
+    printf 'The version define is not single-source: %s\n' "$hits" >&2
+    exit 1
+}
+version_regex_core=$(printf '%s\n' "$ovadrive_version_regex" |
+    sed -e 's/^\^//' -e 's/\$$//' -e 's/(.*//')
+hits=$(grep -l -F -- "$version_regex_core" \
+    $(git ls-files --cached --others --exclude-standard '*.sh') 2>/dev/null || :)
+[ "$hits" = tools/version.sh ] || {
+    printf 'The version regex is not single-source: %s\n' "$hits" >&2
+    exit 1
+}
+pass version-source-single
+
 # version_copy TREE: a fresh scratch copy of the files the rules read.
 version_copy() {
     version_copy_tree=$1
@@ -1470,7 +1487,8 @@ pass version-package-placeholder
 
 # Behavioral control: no compiled default. Build a fresh core and witness with
 # a planted define; a compiled literal would report the real value and fail.
-planted_define='-DOVADRIVE_VERSION="0.0-planted"'
+# The prefix comes from the one source, so this script carries no copy of it.
+planted_define="$ovadrive_define_prefix\"0.0-planted\""
 if ! link_o2 "$cc_command" -Itests -Ithird_party/libretro \
     "$planted_define" src/ovadrive_libretro.c tests/libretro_witness.c \
     -o "$scratch/libretro-witness-planted" >"$scratch/planted-build.log" 2>&1; then

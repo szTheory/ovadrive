@@ -862,6 +862,7 @@ version-no-define-fails
 version-package-placeholder
 version-planted-define
 version-rules
+version-source-single
 version-stale-literal
 vertical blank sets the status once a frame and a read clears it
 video controller latch-only registers take data writes

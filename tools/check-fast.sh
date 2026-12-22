@@ -86,12 +86,10 @@ stage_end
 # The version define is validated once, before it reaches the compiler flag,
 # exactly as the canonical gate does it.
 stage_begin c-syntax
-version=$(sed -n '1p' VERSION)
-printf '%s\n' "$version" | grep -Eq '^[0-9]+\.[0-9]+(\.[0-9]+)?$' || {
-    printf '%s\n' 'VERSION must hold MAJOR.MINOR[.PATCH] for OVADRIVE_VERSION.' >&2
-    exit 1
-}
-version_define="-DOVADRIVE_VERSION=\"$version\""
+. tools/version.sh
+version=$(version_read "$PWD")
+version_require "$PWD"
+version_define=$(version_define_word "$PWD")
 # tools/*.c, tests/installed_preview.c and the four POSIX-only witnesses use
 # POSIX headers and APIs; on Windows they are outside the portable syntax
 # check, as in the canonical gate. The witnesses are never run on Windows
