@@ -38,6 +38,22 @@
  * quiet without a truncating cast. */
 #define DISC_PATH_SIZE 8192U
 
+/* Build "<dir>/<name>" without a truncating snprintf: GCC's
+ * -Wformat-truncation cannot prove two equal-sized buffers fit. */
+static void join_path(char *out, size_t out_size, const char *dir,
+                      const char *name)
+{
+    size_t d = strlen(dir);
+    size_t n = strlen(name);
+    if (d + 1U + n + 1U > out_size) {
+        out[0] = '\0';
+        return;
+    }
+    memcpy(out, dir, d);
+    out[d] = '/';
+    memcpy(out + d + 1U, name, n + 1U);
+}
+
 #define IMAGE_SECTORS 4U
 #define OVB_HEADER_SIZE 16U
 
@@ -87,8 +103,17 @@ static bool make_scratch(char path[DISC_PATH_SIZE])
         tmp = "/tmp";
     }
     for (attempt = 0U; attempt < 100U; ++attempt) {
-        int printed = snprintf(path, DISC_PATH_SIZE, "%s/ovadrive-core-media-%ld-%u", tmp,
+        char suffix[64];
+        int printed = snprintf(suffix, sizeof(suffix),
+                               "ovadrive-core-media-%ld-%u",
                                (long)getpid(), attempt);
+        if (printed <= 0 || (size_t)printed >= sizeof(suffix)) {
+            return false;
+        }
+        join_path(path, DISC_PATH_SIZE, tmp, suffix);
+        if (path[0] == '\0') {
+            return false;
+        }
         if (printed <= 0 || (size_t)printed >= DISC_PATH_SIZE) {
             return false;
         }
@@ -110,14 +135,13 @@ static void remove_tree(const char *path)
     while ((entry = readdir(directory)) != NULL) {
         char child[DISC_PATH_SIZE];
         struct stat info;
-        int printed;
 
         if (strcmp(entry->d_name, ".") == 0 ||
             strcmp(entry->d_name, "..") == 0) {
             continue;
         }
-        printed = snprintf(child, sizeof(child), "%s/%s", path, entry->d_name);
-        if (printed < 0 || (size_t)printed >= sizeof(child)) {
+        join_path(child, sizeof(child), path, entry->d_name);
+        if (child[0] == '\0') {
             continue;
         }
         if (lstat(child, &info) == 0 && S_ISDIR(info.st_mode)) {
@@ -208,7 +232,7 @@ static void bios_clear(void)
     char path[sizeof(system_dir) + 32];
     struct stat info;
 
-    (void)snprintf(path, sizeof(path), "%s/pcfx.rom", system_dir);
+    join_path(path, sizeof(path), system_dir, "pcfx.rom");
     if (lstat(path, &info) != 0) {
         return;
     }
@@ -229,7 +253,7 @@ static bool write_zero_bios(void)
         return false;
     }
     bios_clear();
-    (void)snprintf(path, sizeof(path), "%s/pcfx.rom", system_dir);
+    join_path(path, sizeof(path), system_dir, "pcfx.rom");
     ok = write_bytes(path, bytes, (size_t)PCFX_ROM_SIZE);
     free(bytes);
     return ok;
@@ -368,11 +392,10 @@ static bool load_data(const uint8_t *bytes, size_t size)
 
 static bool cue_paths(char cue[DISC_PATH_SIZE], char bin[DISC_PATH_SIZE])
 {
-    int cue_printed = snprintf(cue, DISC_PATH_SIZE, "%s/disc.cue", scratch_root);
-    int bin_printed = snprintf(bin, DISC_PATH_SIZE, "%s/disc.bin", scratch_root);
+    join_path(cue, DISC_PATH_SIZE, scratch_root, "disc.cue");
+    join_path(bin, DISC_PATH_SIZE, scratch_root, "disc.bin");
 
-    return cue_printed > 0 && (size_t)cue_printed < DISC_PATH_SIZE &&
-           bin_printed > 0 && (size_t)bin_printed < DISC_PATH_SIZE;
+    return cue[0] != '\0' && bin[0] != '\0';
 }
 
 static bool test_system_contract(void)
@@ -455,7 +478,7 @@ static bool test_ovb_path_loads(void)
 {
     char path[sizeof(system_dir) + 32];
 
-    (void)snprintf(path, sizeof(path), "%s/ovaboot1.ovb", scratch_root);
+    join_path(path, sizeof(path), scratch_root, "ovaboot1.ovb");
     if (!write_container(path)) {
         return false;
     }
@@ -474,7 +497,7 @@ static bool test_ovd_path_loads(void)
     uint8_t track[AUTHORED_TRACK_SIZE];
 
     authored_track_build(track);
-    (void)snprintf(path, sizeof(path), "%s/diagnostic.ovd", scratch_root);
+    join_path(path, sizeof(path), scratch_root, "diagnostic.ovd");
     if (!write_bytes(path, track, sizeof(track))) {
         return false;
     }
@@ -493,7 +516,7 @@ static bool test_ovm_path_loads(void)
         free(rom);
         return false;
     }
-    (void)snprintf(path, sizeof(path), "%s/seam.ovm", scratch_root);
+    join_path(path, sizeof(path), scratch_root, "seam.ovm");
     ok = write_bytes(path, rom, AUTHORED_SEAM_ROM_SIZE);
     free(rom);
     if (!ok) {
@@ -537,7 +560,7 @@ static void bios_unreadable(void)
     char path[sizeof(system_dir) + 32];
 
     (void)write_zero_bios();
-    (void)snprintf(path, sizeof(path), "%s/pcfx.rom", system_dir);
+    join_path(path, sizeof(path), system_dir, "pcfx.rom");
     (void)chmod(path, 0);
 }
 
@@ -546,7 +569,7 @@ static void bios_not_regular(void)
     char path[sizeof(system_dir) + 32];
 
     bios_clear();
-    (void)snprintf(path, sizeof(path), "%s/pcfx.rom", system_dir);
+    join_path(path, sizeof(path), system_dir, "pcfx.rom");
     (void)mkdir(path, 0700);
 }
 
@@ -557,7 +580,7 @@ static void bios_short(void)
 
     memset(bytes, 0, sizeof(bytes));
     bios_clear();
-    (void)snprintf(path, sizeof(path), "%s/pcfx.rom", system_dir);
+    join_path(path, sizeof(path), system_dir, "pcfx.rom");
     (void)write_bytes(path, bytes, sizeof(bytes));
 }
 
@@ -570,7 +593,7 @@ static void bios_oversized(void)
         return;
     }
     bios_clear();
-    (void)snprintf(path, sizeof(path), "%s/pcfx.rom", system_dir);
+    join_path(path, sizeof(path), system_dir, "pcfx.rom");
     (void)write_bytes(path, bytes, (size_t)PCFX_ROM_SIZE + 1U);
     free(bytes);
 }
@@ -585,7 +608,7 @@ static void bios_wrong_identity(void)
     }
     memset(bytes, 0x5a, (size_t)PCFX_ROM_SIZE);
     bios_clear();
-    (void)snprintf(path, sizeof(path), "%s/pcfx.rom", system_dir);
+    join_path(path, sizeof(path), system_dir, "pcfx.rom");
     (void)write_bytes(path, bytes, (size_t)PCFX_ROM_SIZE);
     free(bytes);
 }
@@ -723,8 +746,7 @@ static bool test_pad_injection(void)
 
     /* The seam route has no controller, so its machine is never injected. */
     rom = (uint8_t *)malloc(AUTHORED_SEAM_ROM_SIZE);
-    (void)snprintf(seam_path, sizeof(seam_path), "%s/pad-seam.ovm",
-                   scratch_root);
+    join_path(seam_path, sizeof(seam_path), scratch_root, "pad-seam.ovm");
     passed = passed && rom != NULL && authored_seam_fixture_build(rom, 0U) &&
              write_bytes(seam_path, rom, AUTHORED_SEAM_ROM_SIZE);
     free(rom);
@@ -753,7 +775,7 @@ int main(int argc, char **argv)
         (void)fprintf(stderr, "core media witness: scratch directory failed\n");
         return EXIT_FAILURE;
     }
-    (void)snprintf(system_dir, sizeof(system_dir), "%s/system", scratch_root);
+    join_path(system_dir, sizeof(system_dir), scratch_root, "system");
     if (mkdir(system_dir, 0700) != 0) {
         (void)fprintf(stderr, "core media witness: system directory failed\n");
         remove_tree(scratch_root);

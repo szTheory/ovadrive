@@ -16,6 +16,22 @@
  * quiet without a truncating cast. */
 #define DISC_PATH_SIZE 8192U
 
+/* Build "<dir>/<name>" without a truncating snprintf: GCC's
+ * -Wformat-truncation cannot prove two equal-sized buffers fit. */
+static void join_path(char *out, size_t out_size, const char *dir,
+                      const char *name)
+{
+    size_t d = strlen(dir);
+    size_t n = strlen(name);
+    if (d + 1U + n + 1U > out_size) {
+        out[0] = '\0';
+        return;
+    }
+    memcpy(out, dir, d);
+    out[d] = '/';
+    memcpy(out + d + 1U, name, n + 1U);
+}
+
 static unsigned test_number;
 static unsigned failures;
 static bool quiet;
@@ -54,8 +70,17 @@ static bool make_scratch(char path[DISC_PATH_SIZE])
         tmp = "/tmp";
     }
     for (attempt = 0U; attempt < 100U; ++attempt) {
-        int printed = snprintf(path, DISC_PATH_SIZE, "%s/ovadrive-disc-%ld-%u", tmp,
+        char suffix[64];
+        int printed = snprintf(suffix, sizeof(suffix),
+                               "ovadrive-disc-%ld-%u",
                                (long)getpid(), attempt);
+        if (printed <= 0 || (size_t)printed >= sizeof(suffix)) {
+            return false;
+        }
+        join_path(path, DISC_PATH_SIZE, tmp, suffix);
+        if (path[0] == '\0') {
+            return false;
+        }
         if (printed <= 0 || (size_t)printed >= DISC_PATH_SIZE) {
             return false;
         }
@@ -68,14 +93,14 @@ static bool make_scratch(char path[DISC_PATH_SIZE])
 
 static bool begin_case(const char *root, const char *name, char dir[DISC_PATH_SIZE])
 {
-    int printed = snprintf(dir, DISC_PATH_SIZE, "%s/%s", root, name);
-    return printed > 0 && (size_t)printed < DISC_PATH_SIZE && mkdir(dir, 0700) == 0;
+    join_path(dir, DISC_PATH_SIZE, root, name);
+    return dir[0] != '\0' && mkdir(dir, 0700) == 0;
 }
 
 static void case_paths(const char *dir, char cue[DISC_PATH_SIZE], char bin[DISC_PATH_SIZE])
 {
-    (void)snprintf(cue, DISC_PATH_SIZE, "%s/disc.cue", dir);
-    (void)snprintf(bin, DISC_PATH_SIZE, "%s/disc.bin", dir);
+    join_path(cue, DISC_PATH_SIZE, dir, "disc.cue");
+    join_path(bin, DISC_PATH_SIZE, dir, "disc.bin");
 }
 
 static bool write_bytes(const char *path, const void *bytes, size_t size)
@@ -247,14 +272,13 @@ static void remove_tree(const char *path)
     while ((entry = readdir(directory)) != NULL) {
         char child[DISC_PATH_SIZE];
         struct stat info;
-        int printed;
 
         if (strcmp(entry->d_name, ".") == 0 ||
             strcmp(entry->d_name, "..") == 0) {
             continue;
         }
-        printed = snprintf(child, sizeof(child), "%s/%s", path, entry->d_name);
-        if (printed < 0 || (size_t)printed >= sizeof(child)) {
+        join_path(child, sizeof(child), path, entry->d_name);
+        if (child[0] == '\0') {
             continue;
         }
         if (lstat(child, &info) == 0 && S_ISDIR(info.st_mode)) {
@@ -418,9 +442,9 @@ static void test_mixed_mode(const char *root)
     memset(past, 0xa5, sizeof(past));
     memset(sentinel, 0xa5, sizeof(sentinel));
     passed = begin_case(root, "mixed", dir);
-    (void)snprintf(cue, sizeof(cue), "%s/disc.cue", dir);
-    (void)snprintf(audio, sizeof(audio), "%s/audio.bin", dir);
-    (void)snprintf(data, sizeof(data), "%s/data.bin", dir);
+    join_path(cue, sizeof(cue), dir, "disc.cue");
+    join_path(audio, sizeof(audio), dir, "audio.bin");
+    join_path(data, sizeof(data), dir, "data.bin");
     passed = passed && write_image(audio, 200U, 0U, 0U, IMAGE_NORMAL) &&
              write_image(data, 3U, 0U, 1U, IMAGE_NORMAL) &&
              write_text(cue,
@@ -467,8 +491,8 @@ static void test_quoted_spaced_file(const char *root)
     media.loader = NULL;
     media.loader_size = 0U;
     passed = begin_case(root, "quoted-spaced", dir);
-    (void)snprintf(cue, sizeof(cue), "%s/disc.cue", dir);
-    (void)snprintf(bin, sizeof(bin), "%s/data disc.bin", dir);
+    join_path(cue, sizeof(cue), dir, "disc.cue");
+    join_path(bin, sizeof(bin), dir, "data disc.bin");
     passed = passed && write_image(bin, 1U, 0U, 1U, IMAGE_NORMAL) &&
              write_text(cue,
                         "FILE \"data disc.bin\" BINARY\n"
@@ -599,9 +623,9 @@ static void test_postgap(const char *root)
     media.loader = NULL;
     media.loader_size = 0U;
     passed = begin_case(root, "postgap", dir);
-    (void)snprintf(cue, sizeof(cue), "%s/disc.cue", dir);
-    (void)snprintf(audio, sizeof(audio), "%s/audio.bin", dir);
-    (void)snprintf(data, sizeof(data), "%s/data.bin", dir);
+    join_path(cue, sizeof(cue), dir, "disc.cue");
+    join_path(audio, sizeof(audio), dir, "audio.bin");
+    join_path(data, sizeof(data), dir, "data.bin");
     passed = passed && write_image(audio, 50U, 0U, 0U, IMAGE_NORMAL) &&
              write_image(data, 3U, 0U, 1U, IMAGE_NORMAL) &&
              write_text(cue,
@@ -760,9 +784,9 @@ static void test_two_data(const char *root)
     memset(past, 0xa5, sizeof(past));
     memset(sentinel, 0xa5, sizeof(sentinel));
     passed = begin_case(root, "two-data", dir);
-    (void)snprintf(cue, sizeof(cue), "%s/disc.cue", dir);
-    (void)snprintf(first, sizeof(first), "%s/a.bin", dir);
-    (void)snprintf(second, sizeof(second), "%s/b.bin", dir);
+    join_path(cue, sizeof(cue), dir, "disc.cue");
+    join_path(first, sizeof(first), dir, "a.bin");
+    join_path(second, sizeof(second), dir, "b.bin");
     passed = passed && write_image(first, 3U, 0U, 1U, IMAGE_NORMAL) &&
              write_image(second, 3U, 0U, 1U, IMAGE_NORMAL) &&
              write_text(cue,
@@ -853,7 +877,7 @@ static void test_zero_user_sectors(const char *root)
     memset(out, 0xa5, sizeof(out));
     memcpy(sentinel, out, sizeof(sentinel));
     passed = begin_case(root, "zero-user", dir);
-    (void)snprintf(bin, sizeof(bin), "%s/disc.bin", dir);
+    join_path(bin, sizeof(bin), dir, "disc.bin");
     passed = passed && write_image(bin, 1U, 0U, 1U, IMAGE_NORMAL);
     fd = passed ? open(bin, O_RDONLY) : -1;
     memset(&view, 0, sizeof(view));
@@ -908,9 +932,9 @@ static void test_stat_only_audio(const char *root)
     media.loader = NULL;
     media.loader_size = 0U;
     passed = begin_case(root, "stat-only-audio", dir);
-    (void)snprintf(cue, sizeof(cue), "%s/disc.cue", dir);
-    (void)snprintf(audio, sizeof(audio), "%s/audio.bin", dir);
-    (void)snprintf(data, sizeof(data), "%s/data.bin", dir);
+    join_path(cue, sizeof(cue), dir, "disc.cue");
+    join_path(audio, sizeof(audio), dir, "audio.bin");
+    join_path(data, sizeof(data), dir, "data.bin");
     passed = passed && write_image(audio, 1U, 0U, 0U, IMAGE_NORMAL) &&
              write_image(data, 3U, 0U, 1U, IMAGE_NORMAL) &&
              chmod(audio, 0) == 0 &&
@@ -1175,7 +1199,7 @@ static void test_symlink(const char *root)
 
     passed = begin_case(root, "symlink", dir);
     case_paths(dir, cue, bin);
-    (void)snprintf(real, sizeof(real), "%s/real.bin", dir);
+    join_path(real, sizeof(real), dir, "real.bin");
     passed = passed && write_image(real, 1U, 0U, 1U, IMAGE_NORMAL) &&
              symlink("real.bin", bin) == 0 &&
              write_cue_file(cue, "disc.bin", "MODE1/2352", "00:00:00") &&
