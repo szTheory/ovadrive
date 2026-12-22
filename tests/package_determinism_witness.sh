@@ -204,3 +204,127 @@ if [ "$fast" = no ]; then
         fail "the single-source check failed after the planted literal was removed"
     pass archive-name-second-literal-refused
 fi
+
+if [ "$fast" = no ]; then
+    # --- the pinned attestation creation rules -------------------------
+    lint_base=$scratch/lint
+    mkdir -p "$lint_base/.github/workflows"
+    cp .github/workflows/release.yml .github/workflows/platforms.yml \
+        .github/workflows/retroarch.yml "$lint_base/.github/workflows/"
+    if ! sh tools/check-release-workflow.sh "$lint_base" \
+        >"$scratch/lint.log" 2>&1; then
+        cat "$scratch/lint.log" >&2
+        fail "the release workflow lint rejected a clean scratch tree"
+    fi
+    pass release-workflow-attest-clean
+
+    mutate_attest() {
+        "$PYTHON" -I - "$lint_base/.github/workflows/release.yml" "$1" <<'PY'
+import sys
+
+path, mode = sys.argv[1], sys.argv[2]
+with open(path) as handle:
+    text = handle.read()
+
+
+def sub(old, new):
+    global text
+    if old not in text:
+        raise SystemExit("missing: " + old)
+    text = text.replace(old, new, 1)
+
+
+if mode == "attest-pin":
+    sub(
+        "actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8",
+        "actions/attest-build-provenance@0000000000000000000000000000000000000000",
+    )
+elif mode == "attest-subject":
+    sub("subject-path: dist/preview-a/*.tar.gz", "subject-path: dist/preview-a/*.txt")
+elif mode == "attest-permissions":
+    sub("      id-token: write\n", "")
+elif mode == "attest-other-job":
+    sub(
+        "    timeout-minutes: 10\n",
+        "    timeout-minutes: 10\n    permissions:\n      contents: read\n"
+        "      id-token: write\n",
+    )
+else:
+    raise SystemExit("unknown mutation: " + mode)
+
+with open(path, "w") as handle:
+    handle.write(text)
+PY
+    }
+
+    expect_attest_rule() {
+        attest_rule=$1
+        cp .github/workflows/release.yml \
+            "$lint_base/.github/workflows/release.yml"
+        mutate_attest "$attest_rule"
+        attest_lint_status=0
+        attest_lint_out=$(sh tools/check-release-workflow.sh "$lint_base" 2>&1) ||
+            attest_lint_status=$?
+        [ "$attest_lint_status" -eq 1 ] ||
+            fail "the lint accepted the $attest_rule mutation"
+        printf '%s\n' "$attest_lint_out" |
+            grep -qx "release-workflow=$attest_rule" ||
+            fail "the lint did not report release-workflow=$attest_rule: $attest_lint_out"
+        pass "release-workflow-$attest_rule"
+    }
+
+    for attest_rule in attest-pin attest-subject attest-permissions \
+        attest-other-job; do
+        expect_attest_rule "$attest_rule"
+    done
+
+    # --- tools/verify-attestation.sh with a stub gh ---------------------
+    attest_dir=$scratch/attest
+    mkdir -p "$attest_dir"
+    attest_archive=$attest_dir/archive.tar.gz
+    printf 'authored stand-in archive\n' >"$attest_archive"
+    cat >"$attest_dir/gh" <<'STUB'
+#!/bin/sh
+printf '%s\n' "$*" >>"$STUB_LOG"
+case ${STUB_RESULT:-ok} in
+    ok) exit 0 ;;
+    *) printf 'attestation not found\n' >&2; exit 1 ;;
+esac
+STUB
+    chmod +x "$attest_dir/gh"
+
+    run_attest() {
+        attest_status=0
+        attest_out=$(GH="$attest_dir/gh" REPO=example.invalid/ovadrive \
+            STUB_LOG="$attest_dir/calls" STUB_RESULT="$1" \
+            sh tools/verify-attestation.sh "$2" 2>&1) || attest_status=$?
+    }
+
+    : >"$attest_dir/calls"
+    run_attest ok "$attest_archive"
+    [ "$attest_status" -eq 0 ] ||
+        fail "the verifier refused a valid attestation: $attest_out"
+    [ "$attest_out" = 'attestation=ok' ] ||
+        fail "the verifier did not print attestation=ok: $attest_out"
+    grep -Fq "attestation verify $attest_archive --repo example.invalid/ovadrive" \
+        "$attest_dir/calls" ||
+        fail "the verifier did not call gh attestation verify"
+    pass attestation-ok
+
+    run_attest failed "$attest_archive"
+    [ "$attest_status" -eq 1 ] ||
+        fail "the verifier accepted a failed attestation"
+    [ "$attest_out" = 'attestation=failed' ] ||
+        fail "the verifier did not print attestation=failed: $attest_out"
+    pass attestation-failed
+
+    : >"$attest_dir/calls"
+    run_attest ok "$attest_dir/absent.tar.gz"
+    [ "$attest_status" -eq 1 ] ||
+        fail "the verifier accepted a missing archive"
+    [ "$attest_out" = 'attestation=missing' ] ||
+        fail "the verifier did not print attestation=missing: $attest_out"
+    [ ! -s "$attest_dir/calls" ] ||
+        fail "the verifier called gh for a missing archive"
+    pass attestation-missing
+fi

@@ -272,9 +272,10 @@ that was not gated.
 
 `concurrency: release-${{ github.ref }}` with `cancel-in-progress: false`
 serializes runs: a second merge waits for the first rather than cancelling a
-half-finished release. The workflow-level permissions are read-only; only the
-publish and promote jobs that land in 25-03 add `contents: write`, and those
-jobs adopt the `release` environment.
+half-finished release. The workflow-level permissions are read-only; the
+`linux` job alone adds `id-token: write` and `attestations: write` for the
+attestation step, and only the publish and promote jobs that land in 25-03 add
+`contents: write`, adopting the `release` environment.
 
 The `release` environment policy is tracked in `.github/environments/release.json`:
 a custom branch policy restricted to `main`, no protected-branch allowance, and
@@ -308,6 +309,18 @@ read-only workflow-level permissions, no `continue-on-error`, and a `proceed`
 decision that only the resolver makes. `tests/release_train_witness.sh` proves
 the resolver and leg verifier with a stub `gh` and scratch git repositories, and
 plants one defect per lint rule.
+
+The `linux` job attests the archive with `actions/attest-build-provenance`,
+pinned to the reviewed v4.2.2 commit
+`4d101475d8b20a2381f78447822ac1eab6504dd8` (MIT), with the subject path
+`dist/preview-a/*.tar.gz`. Only that job grants `id-token: write` and
+`attestations: write`, in addition to `contents: read`.
+`tools/verify-attestation.sh` wraps `gh attestation verify` and prints
+`attestation=ok`, `attestation=failed` or `attestation=missing`; 25-03's
+publish path calls it on the downloaded bytes before promotion. This is one
+pinned GitHub Action, not a package-manager dependency, and the rest of the
+release tooling remains POSIX shell and Python 3 standard library. Its update
+cost is a reviewed pinned-SHA bump when a new v4 release lands.
 
 The release auto-merge in `public-history.yml` merges with the release pull
 request title as the merge subject (`gh pr view --json title --jq .title` then

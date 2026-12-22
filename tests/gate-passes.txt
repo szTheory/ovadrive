@@ -372,6 +372,9 @@ archive-name-second-literal-refused
 archive-name-single-source
 archive-name-single-source-clean
 archive-name-versioned
+attestation-failed
+attestation-missing
+attestation-ok
 authored reset reaches independent RAM marker
 authored seam content delivers 512x480 at pitch 2048
 backup control neighbours and reads still stop
@@ -670,6 +673,11 @@ release-train-refused-ref
 release-train-skipped-trigger
 release-train-tag-moved
 release-train-tag-version-mismatch
+release-workflow-attest-clean
+release-workflow-attest-other-job
+release-workflow-attest-permissions
+release-workflow-attest-pin
+release-workflow-attest-subject
 replay-baseline-false
 replay-baseline-mismatch
 replay-baseline-true

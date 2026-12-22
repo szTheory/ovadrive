@@ -187,5 +187,56 @@ for name, job in jobs.items():
     if "needs.resolve.outputs.proceed" not in job:
         fail("resolver-proceed")
 
+# --- The archive is attested by one pinned action, and only the linux job may
+# hold the two attestation permissions. The publish path's verifier call is
+# added to this lint in 25-03, when the publish job exists.
+ATTEST_PIN = (
+    "actions/attest-build-provenance@"
+    "4d101475d8b20a2381f78447822ac1eab6504dd8"
+)
+
+
+def job_permissions(job):
+    """The job's `permissions:` entries, stripped, in file order."""
+    lines = job.splitlines()
+    entries = []
+    collecting = False
+    for line in lines:
+        if re.match(r"^    permissions:\s*$", line):
+            collecting = True
+            continue
+        if collecting:
+            if re.match(r"^    [A-Za-z_]", line):
+                break
+            entries.append(line.strip())
+    return entries
+
+
+linux = jobs.get("linux")
+if linux is None:
+    fail("attest-job")
+if ATTEST_PIN not in linux:
+    fail("attest-pin")
+if not re.search(
+    r"^\s+subject-path:\s*dist/preview-a/\*\.tar\.gz\s*$", linux, re.M
+):
+    fail("attest-subject")
+linux_permissions = job_permissions(linux)
+for needed in ("contents: read", "id-token: write", "attestations: write"):
+    if needed not in linux_permissions:
+        fail("attest-permissions")
+if set(linux_permissions) - {
+    "contents: read",
+    "id-token: write",
+    "attestations: write",
+}:
+    fail("attest-permissions")
+for name, job in jobs.items():
+    if name == "linux":
+        continue
+    other = job_permissions(job)
+    if "id-token: write" in other or "attestations: write" in other:
+        fail("attest-other-job")
+
 sys.exit(0)
 PY
