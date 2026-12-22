@@ -10,14 +10,16 @@ not run a frontend or establish that video or audio is presented by one.
 
 ## Verify and extract
 
-Download `ovadrive-preview-linux-x86_64.tar.gz` and its adjacent
-`ovadrive-preview-linux-x86_64.tar.gz.sha256` file. In the download directory,
-verify the archive with:
+Download `ovadrive-preview-<version>-linux-x86_64.tar.gz`, where `<version>` is
+the package version the archive carries, and its adjacent
+`ovadrive-preview-<version>-linux-x86_64.tar.gz.sha256` file. In the download
+directory, verify the archive with:
 
 ```sh
-sha256sum -c ovadrive-preview-linux-x86_64.tar.gz.sha256
+archive=$(ls ovadrive-preview-*-linux-x86_64.tar.gz)
+sha256sum -c "$archive.sha256"
 mkdir -p ovadrive-preview
-tar -xzf ovadrive-preview-linux-x86_64.tar.gz -C ovadrive-preview
+tar -xzf "$archive" -C ovadrive-preview
 ```
 
 The archive contains exactly eight regular files: the core

@@ -1558,6 +1558,15 @@ run_captured "$scratch/release-flow.tap" sh tests/release_flow_witness.sh
 run_captured "$scratch/release-train.tap" sh tests/release_train_witness.sh
 stage_end
 
+# The package is deterministic and versioned by one helper: two builds of the
+# same stage agree, every member is sorted and epoch-owned, the gzip stream is
+# unnamed and zero-timestamped, the name carries the version, and the capture
+# globs exactly one archive. The planted controls prove each rule can fail.
+stage_begin package-determinism
+run_captured "$scratch/package-determinism.tap" \
+    sh tests/package_determinism_witness.sh
+stage_end
+
 # The tracked release body states authored content only, names the package
 # version and makes no stock-claim phrase. The checker is pure grep and sed, so
 # this stage sits outside the POSIX block and runs on Windows too.

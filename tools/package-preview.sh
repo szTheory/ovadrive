@@ -45,7 +45,7 @@ if [ -e "$out_dir" ] || [ -L "$out_dir" ]; then
     printf '%s\n' 'Choose a fresh OUTPUT_DIR so the verified artifact set is published together.' >&2
     exit 1
 fi
-archive_name=ovadrive-preview-linux-x86_64.tar.gz
+archive_name=$(sh tools/archive-name.sh)
 
 scratch=$(mktemp -d "${TMPDIR:-/tmp}/ovadrive-preview.XXXXXX")
 publish=
@@ -112,7 +112,7 @@ if [ "$staged_count" != 8 ] || [ "$staged_members" != "$expected_members" ]; the
     exit 1
 fi
 
-tar -czf "$archive_path" -C "$stage" \
+python3 -I tools/deterministic-archive.py "$stage" "$archive_path" \
     ovadrive_libretro.so ovadrive_libretro.info diagnostic.ovd \
     seam.ovm seam-control.ovm README.md LICENSE LIBRETRO-MIT.txt
 tar -tvzf "$archive_path" > "$scratch/archive-verbose"

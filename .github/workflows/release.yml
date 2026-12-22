@@ -100,14 +100,18 @@ jobs:
           fi
           printf 'sha=%s\n' "$actual" >>"$GITHUB_OUTPUT"
       - run: tools/check.sh
-      - run: sh tools/package-preview.sh dist/preview
+      - name: Build the preview package twice and compare digests
+        run: |
+          sh tools/package-preview.sh dist/preview-a
+          sh tools/package-preview.sh dist/preview-b
+          cmp dist/preview-a/*.tar.gz.sha256 dist/preview-b/*.tar.gz.sha256
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: release-preview
           path: |
-            dist/preview/ovadrive-preview-linux-x86_64.tar.gz
-            dist/preview/ovadrive-preview-linux-x86_64.tar.gz.sha256
-            dist/preview/ovadrive-preview-linux-x86_64.tar.gz.evidence.txt
+            dist/preview-a/*.tar.gz
+            dist/preview-a/*.tar.gz.sha256
+            dist/preview-a/*.tar.gz.evidence.txt
           if-no-files-found: error
 
   platforms:

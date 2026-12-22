@@ -367,6 +367,8 @@ analysis
 analyzer-planted-control
 another instance keeps its own KING memory
 another instance keeps its own encoder select
+archive-name-platform-refused
+archive-name-versioned
 authored reset reaches independent RAM marker
 authored seam content delivers 512x480 at pitch 2048
 backup control neighbours and reads still stop
@@ -381,6 +383,8 @@ byte KING reads with nothing to report stop
 byte accesses to controller and timer ports stop
 byte and halfword stores outside RAM stop
 capacity 0 and one short refuse, the exact capacity succeeds
+capture-glob-single-archive
+capture-glob-two-archives-refused
 ci-automerge-exact-head
 ci-automerge-subject
 ci-lint-clean
@@ -439,6 +443,11 @@ cost 7, halfword 0x6400
 cost 8, halfword 0x7040
 cost 9, halfword 0x7440
 decoder neighbours, mirrors and reads still stop
+deterministic-epoch-mtime
+deterministic-gzip-header
+deterministic-sorted-members
+deterministic-two-builds
+deterministic-zero-owner
 disabled backup memory still reads
 disabled observation records nothing from VDC, VCE or KING
 disabling the seam and observation still retains every write

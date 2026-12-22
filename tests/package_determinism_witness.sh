@@ -7,6 +7,18 @@
 # prints one `pass <name>` line; the canonical gate records that set.
 set -eu
 
+# --fast runs only the positive half, for the local fast path. The canonical
+# gate runs every case, including the planted controls.
+fast=no
+case ${1:-} in
+    --fast) fast=yes ;;
+    '') ;;
+    *)
+        printf '%s\n' 'usage: package_determinism_witness.sh [--fast]' >&2
+        exit 2
+        ;;
+esac
+
 root=$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd)
 cd "$root"
 
@@ -120,12 +132,14 @@ name=$(sh tools/archive-name.sh)
     fail "the name helper printed '$name'"
 pass archive-name-versioned
 
-name_status=0
-name_out=$(sh tools/archive-name.sh --platform darwin-arm64 2>&1) || name_status=$?
-[ "$name_status" -eq 1 ] || fail "the name helper accepted an unsupported platform"
-[ "$name_out" = 'archive-name=platform' ] ||
-    fail "the platform refusal is not typed: $name_out"
-pass archive-name-platform-refused
+if [ "$fast" = no ]; then
+    name_status=0
+    name_out=$(sh tools/archive-name.sh --platform darwin-arm64 2>&1) || name_status=$?
+    [ "$name_status" -eq 1 ] || fail "the name helper accepted an unsupported platform"
+    [ "$name_out" = 'archive-name=platform' ] ||
+        fail "the platform refusal is not typed: $name_out"
+    pass archive-name-platform-refused
+fi
 
 # --- the capture's single-archive glob ----------------------------------
 single=$scratch/single
@@ -144,12 +158,13 @@ PY
     fail "the capture glob did not return the single archive: $found"
 pass capture-glob-single-archive
 
-two=$scratch/two
-mkdir -p "$two"
-: >"$two/ovadrive-preview-1-linux-x86_64.tar.gz"
-: >"$two/ovadrive-preview-2-linux-x86_64.tar.gz"
-glob_status=0
-glob_out=$("$PYTHON" -I - "$two" <<'PY' 2>&1
+if [ "$fast" = no ]; then
+    two=$scratch/two
+    mkdir -p "$two"
+    : >"$two/ovadrive-preview-1-linux-x86_64.tar.gz"
+    : >"$two/ovadrive-preview-2-linux-x86_64.tar.gz"
+    glob_status=0
+    glob_out=$("$PYTHON" -I - "$two" <<'PY' 2>&1
 import pathlib
 import runpy
 import sys
@@ -158,7 +173,8 @@ namespace = runpy.run_path("tools/retroarch-capture.py")
 namespace["find_archive"](pathlib.Path(sys.argv[1]))
 PY
 ) || glob_status=$?
-[ "$glob_status" -ne 0 ] || fail "the capture glob accepted two archives"
-printf '%s\n' "$glob_out" | grep -Fq 'exactly one archive' ||
-    fail "the two-archive refusal is not typed: $glob_out"
-pass capture-glob-two-archives-refused
+    [ "$glob_status" -ne 0 ] || fail "the capture glob accepted two archives"
+    printf '%s\n' "$glob_out" | grep -Fq 'exactly one archive' ||
+        fail "the two-archive refusal is not typed: $glob_out"
+    pass capture-glob-two-archives-refused
+fi

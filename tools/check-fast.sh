@@ -75,6 +75,13 @@ sh tools/check-version.sh "$PWD"
 sh tools/check-version-axis.sh
 stage_end
 
+# The positive half of the package determinism witness: two builds agree, the
+# members are sorted and epoch-owned, the name carries the version, and the
+# capture glob finds the single archive. The planted controls stay in the gate.
+stage_begin package-determinism
+sh tests/package_determinism_witness.sh --fast
+stage_end
+
 stage_begin release-notes
 sh tools/check-release-notes.sh "$PWD"
 stage_end
