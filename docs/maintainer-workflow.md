@@ -326,8 +326,10 @@ published — with the resolved ref, so a bad build cannot become latest.
 The `promote` job needs `verify-published` and is skipped on a dry run. It runs
 `ACTION=promote`, re-downloads and re-verifies the bytes, compares the archive
 digest to the `publish` job's `archive_digest`, refuses `publish=digest-changed`
-on a mismatch, and only then sends `PATCH` with the REST string
-`make_latest: "true"` and prints `publish=promoted`. Because `needs` makes
+on a mismatch, and only then sends `PATCH` with `prerelease: false` and the REST
+string `make_latest: "true"` and prints `publish=promoted`. Clearing the
+prerelease in the same write is required because GitHub will not mark a
+prerelease as latest. Because `needs` makes
 promotion unreachable until the capture passes, a failed check leaves the
 release as a prerelease and the previous latest release untouched. A second run
 of the same tag changes nothing: a published-latest re-run prints

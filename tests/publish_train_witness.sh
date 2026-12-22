@@ -214,6 +214,8 @@ attest
 patch'
 grep -q '"make_latest": "true"' "$stub_dir/patch.json" ||
     fail "promote make_latest is not the string true"
+grep -q '"prerelease": false' "$stub_dir/patch.json" ||
+    fail "promote does not clear prerelease"
 if grep -q -- '-X POST' "$stub_log"; then
     fail "promote uploaded an asset"
 fi

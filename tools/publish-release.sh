@@ -6,8 +6,8 @@
 # ACTION=publish (the default) validates the local asset set, moves the draft to
 # a prerelease with make_latest="false", then re-downloads the published bytes by
 # asset id and verifies the checksum, the evidence revision and the attestation.
-# ACTION=promote re-verifies the published bytes and sets make_latest="true" only
-# when the archive digest equals EXPECTED_DIGEST.
+# ACTION=promote re-verifies the published bytes, clears the prerelease and sets
+# make_latest="true" only when the archive digest equals EXPECTED_DIGEST.
 #
 # Reads ACTION, RELEASE_ID, RELEASE_STATE (publish: draft, published-prerelease or
 # published-latest), TAG, GITHUB_SHA, DRY_RUN, EXPECTED_DIGEST (promote), GH
@@ -226,8 +226,10 @@ PY
         "repos/$repo/releases/$release_id" >/dev/null || refuse publish-write
 }
 
-# promote_release: re-verify the published bytes and set make_latest="true" only
-# when the digest matches EXPECTED_DIGEST. It never uploads and never creates.
+# promote_release: re-verify the published bytes, clear the prerelease and set
+# make_latest="true" only when the digest matches EXPECTED_DIGEST. GitHub cannot
+# mark a prerelease latest, so the PATCH clears prerelease in the same write. It
+# never uploads and never creates.
 promote_release() {
     expected=${EXPECTED_DIGEST:-}
     [ -n "$expected" ] || refuse missing-expected-digest
@@ -249,7 +251,7 @@ promote_release() {
     [ "$verified_digest" = "$expected" ] || refuse digest-changed
     if ! "$python" -I - >"$scratch/promote.json" <<'PY'
 import json
-print(json.dumps({"make_latest": "true"}))
+print(json.dumps({"prerelease": False, "make_latest": "true"}))
 PY
     then
         refuse promote-write
