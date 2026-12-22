@@ -114,6 +114,23 @@ if "group: release-${{ github.ref }}" not in concurrency.group(1):
 if "cancel-in-progress: false" not in concurrency.group(1):
     fail("concurrency")
 
+# --- Workflow-level permissions are read-only; only publish/promote (25-03)
+# may add contents: write, and those jobs do not exist yet.
+permissions = re.search(r"^permissions:\n(.*?)(?=^\S|\Z)", release, re.M | re.S)
+if not permissions:
+    fail("permissions")
+permissions_body = permissions.group(1)
+if "contents: read" not in permissions_body:
+    fail("permissions")
+if "actions: read" not in permissions_body:
+    fail("permissions")
+if ": write" in permissions_body:
+    fail("permissions")
+
+# --- continue-on-error never appears on the release path.
+if re.search(r"^\s*continue-on-error:\s*true\s*$", release, re.M):
+    fail("continue-on-error")
+
 # --- Every job has a measured timeout. A reusable-workflow caller cannot carry
 # timeout-minutes, so the called workflow's own jobs are checked instead.
 jobs = split_jobs(release)
@@ -124,11 +141,12 @@ for name, job in jobs.items():
         fail("timeout")
 
 # --- Every action is a local reusable workflow or a reviewed 40-hex pin.
-for match in re.finditer(r"^\s*uses:\s*(\S+)", release, re.M):
+for match in re.finditer(r"^\s*-?\s*uses:\s*(\S+)", release, re.M):
     value = match.group(1)
     if value.startswith("./.github/workflows/"):
         continue
-    if re.match(r"^[0-9a-f]{40}$", value):
+    pinned = value.rsplit("@", 1)[-1]
+    if re.match(r"^[0-9a-f]{40}$", pinned):
         continue
     fail("uses-pin")
 
@@ -160,6 +178,14 @@ for path, rule in (
         )
         if checks_out_release and not asserts_head(job):
             fail("sha-assertion")
+
+# --- The resolver is the only place that decides `proceed`: every job except
+# the resolver itself runs only when it resolved proceed=true.
+for name, job in jobs.items():
+    if name == "resolve":
+        continue
+    if "needs.resolve.outputs.proceed" not in job:
+        fail("resolver-proceed")
 
 sys.exit(0)
 PY

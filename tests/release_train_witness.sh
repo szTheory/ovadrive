@@ -308,6 +308,100 @@ lint_out=$(sh "$lint" "$root" 2>&1) || lint_status=$?
     fail "the release workflow lint rejected the real tree: $lint_out"
 pass release-train-lint-clean
 
+# --- workflow lint planted controls -------------------------------------
+# Each wave-1 rule is proven live: a scratch copy plants one defect and the
+# lint must report exactly that rule. A rule that silently stopped firing would
+# leave the control failing.
+make_lint_tree() {
+    lint_tree=$scratch/lint-$1
+    rm -rf "$lint_tree"
+    mkdir -p "$lint_tree/.github/workflows"
+    cp "$root/.github/workflows/release.yml" \
+        "$lint_tree/.github/workflows/release.yml"
+    cp "$root/.github/workflows/platforms.yml" \
+        "$lint_tree/.github/workflows/platforms.yml"
+    cp "$root/.github/workflows/retroarch.yml" \
+        "$lint_tree/.github/workflows/retroarch.yml"
+    printf '%s' "$lint_tree"
+}
+
+mutate_release() {
+    python3 -I - "$root/.github/workflows/release.yml" \
+        "$1/.github/workflows/release.yml" "$2" <<'PY'
+import sys
+
+source, destination, mode = sys.argv[1], sys.argv[2], sys.argv[3]
+with open(source) as handle:
+    text = handle.read()
+
+
+def sub(old, new):
+    global text
+    if old not in text:
+        raise SystemExit("missing: " + old)
+    text = text.replace(old, new, 1)
+
+
+if mode == "trigger-workflow-run":
+    sub('    workflows: ["Release please"]\n', '    workflows: ["Other"]\n')
+elif mode == "trigger-dispatch":
+    sub("        required: true\n        type: string\n", "        type: string\n")
+elif mode == "concurrency":
+    sub("  cancel-in-progress: false\n", "  cancel-in-progress: true\n")
+elif mode == "timeout":
+    sub("    timeout-minutes: 10\n", "")
+elif mode == "uses-pin":
+    sub(
+        "actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2",
+        "actions/checkout@v4",
+    )
+elif mode == "ref-argument":
+    sub("    with:\n      ref: ${{ needs.resolve.outputs.sha }}\n", "    with:\n")
+elif mode == "sha-assertion":
+    sub("          actual=$(git rev-parse HEAD)\n", "")
+elif mode == "permissions":
+    sub(
+        "permissions:\n  contents: read\n  actions: read\n",
+        "permissions:\n  contents: write\n  actions: read\n",
+    )
+elif mode == "continue-on-error":
+    sub(
+        "      - run: tools/check.sh\n",
+        "      - run: tools/check.sh\n        continue-on-error: true\n",
+    )
+elif mode == "resolver-proceed":
+    sub(
+        "    needs: resolve\n    if: needs.resolve.outputs.proceed == 'true'\n"
+        "    runs-on: ubuntu-latest\n    timeout-minutes: 15\n",
+        "    needs: resolve\n    runs-on: ubuntu-latest\n    timeout-minutes: 15\n",
+    )
+else:
+    raise SystemExit("unknown mutation: " + mode)
+
+with open(destination, "w") as handle:
+    handle.write(text)
+PY
+}
+
+expect_release_rule() {
+    expect_tree=$1
+    expect_rule_name=$2
+    lint_status=0
+    lint_out=$(sh "$lint" "$expect_tree" 2>&1) || lint_status=$?
+    [ "$lint_status" -eq 1 ] ||
+        fail "the lint returned $lint_status for $expect_rule_name, want 1"
+    printf '%s\n' "$lint_out" | grep -qx "release-workflow=$expect_rule_name" ||
+        fail "the lint did not report release-workflow=$expect_rule_name: $lint_out"
+}
+
+for rule in trigger-workflow-run trigger-dispatch concurrency timeout uses-pin \
+    ref-argument sha-assertion permissions continue-on-error resolver-proceed; do
+    tree=$(make_lint_tree "$rule")
+    mutate_release "$tree" "$rule"
+    expect_release_rule "$tree" "$rule"
+    pass "release-train-lint-$rule"
+done
+
 # --- release environment apply/check ------------------------------------
 env_stub=$scratch/env-gh
 cat >"$env_stub" <<'STUB'

@@ -129,6 +129,10 @@ run_captured "$scratch/ruleset-witness.tap" sh tests/ruleset_witness.sh
 # The one-required-check invariant is linted offline: a missing need, a
 # non-success need, continue-on-error, a missing timeout or a path filter fails.
 sh tools/check-ci-required.sh
+# The release train's workflow shape is linted offline: the trigger, the
+# concurrency, pinned actions, the ref arguments and the SHA assertions fail
+# before any GitHub call.
+sh tools/check-release-workflow.sh
 # The pull-request flow: the title pattern, the push no-op and the exact-head
 # auto-merge wiring, with no GitHub access.
 run_captured "$scratch/ci-flow.tap" sh tests/ci_flow_witness.sh

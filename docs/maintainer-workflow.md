@@ -226,6 +226,92 @@ job, a moving action or an unpinned trigger fails before any GitHub call.
 `tests/release_flow_witness.sh` plants one defect per rule and asserts the typed
 `release-config-rule=<name>` that fired.
 
+## Unattended release train
+
+A merge to `main` starts the release train with no manual dispatch. The
+`Release please` workflow opens or updates the release pull request; when that
+pull request merges, `Release please` runs again and completes on `main`. The
+`Release` workflow listens for `workflow_run` with `workflows: ["Release
+please"]`, `types: [completed]` and `branches: [main]`. A completed run that is
+not a success, or a branch other than `main`, is a typed no-op
+(`release=skipped-trigger`); the train never retargets another ref.
+
+`tools/resolve-release.sh` resolves the release-please draft by its numeric id,
+not by tag alone. It reads the releases list, finds the single draft whose
+`tag_name` is `v$VERSION`, and prints `proceed`, `tag`, `sha`, `release_id`,
+`release_state` and `dry_run` as one `key=value` block for the job outputs. It
+then proves the exact commit before anything is checked out: the tag exists and
+points at that commit (`release=no-tag`, `release=tag-moved`), the commit's own
+`VERSION` equals the tag without its `v` (`release=tag-version-mismatch`), the
+commit is an ancestor of `origin/main` (`release=not-on-main`), and no different
+published release already targets that commit
+(`release=commit-already-released`). Every refusal is read-only and typed; the
+resolver never creates, moves or deletes a tag.
+
+The resolved SHA is re-gated on Linux, macOS and Windows. The `linux` job runs
+the canonical gate and builds the preview package; the `platforms` and
+`retroarch` reusable workflows are called with `ref: ${{ needs.resolve.outputs.sha }}`
+and check out exactly that commit. Each leg asserts `git rev-parse HEAD` equals
+the requested ref before it runs any gate step and exports the actual SHA as a
+`sha` output. The `verify-legs` job compares all three leg outputs to the
+resolved SHA with `tools/verify-legs.sh`; a leg that checked out a different
+commit prints `legs=<name>-sha` and fails, so the train cannot publish a commit
+that was not gated.
+
+`concurrency: release-${{ github.ref }}` with `cancel-in-progress: false`
+serializes runs: a second merge waits for the first rather than cancelling a
+half-finished release. The workflow-level permissions are read-only; only the
+publish and promote jobs that land in 25-03 add `contents: write`, and those
+jobs adopt the `release` environment.
+
+The `release` environment policy is tracked in `.github/environments/release.json`:
+a custom branch policy restricted to `main`, no protected-branch allowance, and
+no required reviewers. Apply or compare it idempotently:
+
+```sh
+sh tools/apply-release-environment.sh --check   # read-only: ok or a typed drift
+sh tools/apply-release-environment.sh --apply   # create/update and reconcile to main
+```
+
+`--check` makes no write call and reports `release-environment=drift reason=<typed>`
+for a missing environment, a non-`main` branch policy or a required-reviewer
+rule. `--apply` validates the tracked policy offline, updates the environment,
+reconciles the branch policies to exactly `main`, and re-runs the check. The
+live apply is a landing checkpoint, not a local gate.
+
+A published latest tag is an unchanged no-op (`release=unchanged`) that writes
+nothing; a published prerelease re-run resolves as `published-prerelease` and
+does not re-upload. The recovery `workflow_dispatch` takes `tag`, `sha` and
+`release_id`, refuses any ref but `refs/heads/main` (`release=refused-ref`) and
+refuses a release that is already published (`release=already-published`); it
+exists only to recover a run, never as the normal path.
+
+`tools/check-release-workflow.sh` lints the train's shape offline in both gates
+with a stable `release-workflow=<rule>`: the `workflow_run` trigger, the three
+dispatch inputs and the `dry_run` default, the concurrency group and
+`cancel-in-progress: false`, a measured timeout on every job, a pinned or local
+`uses:` only, a `ref` argument on every local reusable-workflow call, a
+checked-out-SHA assertion in every job that checks out the release SHA,
+read-only workflow-level permissions, no `continue-on-error`, and a `proceed`
+decision that only the resolver makes. `tests/release_train_witness.sh` proves
+the resolver and leg verifier with a stub `gh` and scratch git repositories, and
+plants one defect per lint rule.
+
+The release auto-merge in `public-history.yml` merges with the release pull
+request title as the merge subject (`gh pr view --json title --jq .title` then
+`gh pr merge --merge --subject "$subject"`), so the merge commit subject is
+`chore(main): release X.Y.Z` and release-please can parse the merge that starts
+the next release PR. It keeps `--match-head-commit` on the exact head SHA and
+never squashes or rebases.
+
+**Live activation follow-up.** The offline train is the deliverable; enabling it
+end to end still needs the release-please PR-creation setting or the
+`RELEASE_PLEASE_TOKEN` PAT, `allow_auto_merge`, and the ruleset apply that Phase
+24 recorded as blocked. Until those are granted, a release is cut from a manual
+Conventional release PR, and the train's publish and promote jobs are 25-03's.
+No new package-manager dependency is added; the only actions are the pinned
+GitHub Actions already in the tree.
+
 ## One version axis
 
 `tools/version.sh` is the single source of the version grammar

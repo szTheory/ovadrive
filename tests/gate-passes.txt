@@ -639,6 +639,16 @@ release-train-draft-resolved
 release-train-legs-mismatch
 release-train-legs-ok
 release-train-lint-clean
+release-train-lint-concurrency
+release-train-lint-continue-on-error
+release-train-lint-permissions
+release-train-lint-ref-argument
+release-train-lint-resolver-proceed
+release-train-lint-sha-assertion
+release-train-lint-timeout
+release-train-lint-trigger-dispatch
+release-train-lint-trigger-workflow-run
+release-train-lint-uses-pin
 release-train-no-draft
 release-train-no-tag
 release-train-not-on-main
