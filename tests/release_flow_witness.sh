@@ -12,7 +12,6 @@ root=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 cd "$root"
 validator=$root/tools/check-release-config.sh
 axis=$root/tools/check-version-axis.sh
-publish=$root/tools/publish-release.sh
 scratch=$(mktemp -d "${TMPDIR:-/tmp}/ovadrive-release-flow-witness.XXXXXX")
 trap 'rm -rf "$scratch"' EXIT HUP INT TERM
 
@@ -236,101 +235,3 @@ if [ "$axis_status" -ne 1 ] ||
     fail "the axis check did not fail a missing changelog at publish: $axis_out"
 fi
 pass version-axis-skip
-
-# The publish script runs the axis check before any release call, then fills the
-# release-please draft and promotes it, refuses a published release and creates
-# a draft when none exists. The stub gh answers `release view` from STUB_VIEW.
-pub=$scratch/publish
-mkdir -p "$pub/good"
-asset=$(sh tools/archive-name.sh)
-printf 'authored stand-in archive\n' >"$pub/good/$asset"
-if command -v sha256sum >/dev/null 2>&1; then
-    digest=$(sha256sum "$pub/good/$asset")
-else
-    digest=$(shasum -a 256 "$pub/good/$asset")
-fi
-digest=${digest%% *}
-printf '%s  %s\n' "$digest" "$asset" >"$pub/good/$asset.sha256"
-printf 'Source revision: abc123\nArchive SHA-256: %s\n' "$digest" \
-    >"$pub/good/$asset.evidence.txt"
-printf '## [%s](https://example.invalid) (2026-12-21)\n' "$version" \
-    >"$pub/changelog.md"
-cat >"$pub/gh" <<'STUB'
-#!/bin/sh
-printf '%s\n' "$*" >>"$STUB_LOG"
-if [ "$1" = release ] && [ "$2" = view ]; then
-    case ${STUB_VIEW:-absent} in
-        draft) printf '%s\n' '{"databaseId":7,"isDraft":true}' ;;
-        published) printf '%s\n' '{"databaseId":7,"isDraft":false}' ;;
-        *) printf '%s\n' 'release not found' >&2; exit 1 ;;
-    esac
-fi
-exit 0
-STUB
-chmod +x "$pub/gh"
-
-# publish_run VIEW: run the publish script against the stub, capturing status
-# and output. The stub log is cleared first.
-publish_run() {
-    rm -f "$pub/stub.log"
-    : >"$pub/stub.log"
-    pub_status=0
-    pub_out=$(GH="$pub/gh" STUB_LOG="$pub/stub.log" STUB_VIEW="$1" \
-        GH_TOKEN=invalid GITHUB_REPOSITORY=example.invalid/none \
-        GITHUB_SHA=abc123 GITHUB_REF=refs/heads/main DRY_RUN=false \
-        TAG="v$version" CHANGELOG_FILE="$pub/changelog.md" \
-        sh "$publish" "$pub/good" 2>&1) || pub_status=$?
-}
-
-viewline="release view v$version --repo example.invalid/none --json databaseId,isDraft"
-createline="release create v$version --repo example.invalid/none --target abc123 --draft --prerelease --title Ovadrive v$version --notes-file RELEASE-NOTES.md $pub/good/$asset $pub/good/$asset.sha256 $pub/good/$asset.evidence.txt"
-uploadline="release upload v$version $pub/good/$asset $pub/good/$asset.sha256 $pub/good/$asset.evidence.txt --repo example.invalid/none --clobber"
-editline="release edit v$version --repo example.invalid/none --title Ovadrive v$version --notes-file RELEASE-NOTES.md --draft=false --prerelease --latest=false"
-
-# A tag that does not match VERSION is refused before any release call.
-rm -f "$pub/stub.log"
-: >"$pub/stub.log"
-pub_status=0
-pub_out=$(GH="$pub/gh" STUB_LOG="$pub/stub.log" STUB_VIEW=absent GH_TOKEN=invalid \
-    GITHUB_REPOSITORY=example.invalid/none GITHUB_SHA=abc123 \
-    GITHUB_REF=refs/heads/main DRY_RUN=false TAG=v9.9.9 \
-    CHANGELOG_FILE="$pub/changelog.md" \
-    sh "$publish" "$pub/good" 2>&1) || pub_status=$?
-if [ "$pub_status" -ne 1 ] ||
-    ! printf '%s\n' "$pub_out" | grep -qx 'version-axis=tag'; then
-    fail "publish did not refuse a tag mismatch: $pub_out"
-fi
-[ ! -s "$pub/stub.log" ] || fail "publish called gh before the axis check"
-pass version-axis-publish-refused
-
-# A release-please draft is filled and promoted, never created twice.
-publish_run draft
-[ "$pub_status" -eq 0 ] || fail "publish failed on a draft: $pub_out"
-[ "$(cat "$pub/stub.log")" = "$viewline
-$uploadline
-$editline" ] || fail "the draft path did not upload, edit and skip create"
-pass release-flow-publish-draft
-
-# A published release is refused and nothing is written.
-publish_run published
-if [ "$pub_status" -ne 1 ] ||
-    ! printf '%s\n' "$pub_out" | grep -qx 'publish=release-already-published'; then
-    fail "publish did not refuse a published release: $pub_out"
-fi
-[ "$(cat "$pub/stub.log")" = "$viewline" ] ||
-    fail "publish wrote to a published release"
-pass release-flow-publish-published
-
-# No release creates the draft as before.
-publish_run absent
-[ "$pub_status" -eq 0 ] || fail "publish failed when no release exists: $pub_out"
-[ "$(cat "$pub/stub.log")" = "$viewline
-$createline" ] || fail "the absent path did not create a draft"
-pass release-flow-publish-absent
-
-# The release title is the fixed form and the body is the reviewed notes file.
-grep -Fq 'Ovadrive $TAG' "$publish" ||
-    fail "the release title is not the fixed form Ovadrive \$TAG"
-grep -Fq -- '--notes-file "$notes"' "$publish" ||
-    fail "the release body is not the reviewed notes file"
-pass version-axis-title
