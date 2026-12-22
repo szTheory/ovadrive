@@ -123,6 +123,56 @@ print("admitted=1 data_read=1 ram_entered=0 ram_returned=0 frames=1 "
       "input_flip=1 input_before=1 input_after=1 input_button=up attempts=1")
 '''
 
+# A stub driver for the non-reached screen case: the frame looks like a
+# game-screen claim but the run ends on the attempt budget.
+NONREACHED_SCREEN_STUB = '''#!/usr/bin/env python3
+import sys
+args = sys.argv[1:]
+frames = 2
+baseline = None
+for i, a in enumerate(args):
+    if a == "--frames":
+        frames = int(args[i + 1])
+    if a == "--baseline":
+        baseline = args[i + 1]
+layers = "vdc-a=0,vdc-b=0,bg0=1,bg1=0,bg2=0,bg3=0,rainbow=0"
+if baseline is not None:
+    print("admitted=1 data_read=0 ram_entered=0 ram_returned=0 frames=%d "
+          "frame_nonuniform=0 drive_sectors=0 outcome=reached baseline=%s "
+          "predicate_met=0 predicate_stable=0 predicate_frame=%d "
+          "boot_before_predicate=0 game_screen=0 renderer=none layers=%s "
+          "attempts=1" % (frames, baseline, frames, layers))
+else:
+    print("admitted=1 data_read=1 ram_entered=1 ram_returned=1 frames=%d "
+          "frame_nonuniform=1 drive_sectors=0 outcome=budget-exhausted "
+          "game_screen=1 predicate_met=1 predicate_stable=1 "
+          "predicate_frame=%d boot_before_predicate=1 renderer=king-bg0 "
+          "layers=%s attempts=1" % (frames, frames, layers))
+'''
+
+# A stub driver for the private input controls: it records each invocation's
+# argv and reports a flip only when --input is present.
+INPUT_RECORD_STUB = '''#!/usr/bin/env python3
+import os, sys
+args = sys.argv[1:]
+with open(os.environ["STUB_INPUT_RECORD"], "a", encoding="utf-8") as handle:
+    handle.write(" ".join(args) + "\\n")
+frames = 2
+for i, a in enumerate(args):
+    if a == "--frames":
+        frames = int(args[i + 1])
+if "--input" in args:
+    print("admitted=1 data_read=1 ram_entered=0 ram_returned=0 frames=%d "
+          "frame_nonuniform=0 drive_sectors=0 outcome=reached "
+          "input_flip=1 input_before=1 input_after=1 input_button=up "
+          "attempts=1" % frames)
+else:
+    print("admitted=1 data_read=1 ram_entered=0 ram_returned=0 frames=%d "
+          "frame_nonuniform=0 drive_sectors=0 outcome=reached "
+          "input_flip=0 input_before=0 input_after=0 input_button=none "
+          "attempts=1" % frames)
+'''
+
 
 # The authored input fixture's ROM and image geometry, copied from the machine
 # constants the driver and the authored seam fixture share.
@@ -541,7 +591,7 @@ def check_screen_runs(harness, args, base, scratch):
 def run_input_driver(harness, driver, container, frame, token=None):
     """Run the driver on the authored input container and parse its evidence."""
     argv = [driver, "--replay", container, "200000000", "120000",
-            "--frames", "1", "--ovb"]
+            "--frames", str(harness.input_frame_bound(frame)), "--ovb"]
     if token is not None:
         argv += ["--input", "%s@%d" % (token, frame)]
     proc = subprocess.run(argv, capture_output=True, text=True, timeout=120)
@@ -672,6 +722,110 @@ def check_input_authority(harness, args, frame):
         shutil.rmtree(base, ignore_errors=True)
 
 
+def check_input_config(harness, frame):
+    """The witness records the private input config and reads it back."""
+    path = os.path.join(repo_root(), ".local", "replay", "input-frame")
+    try:
+        with open(path, encoding="utf-8") as handle:
+            fields = {}
+            for line in handle:
+                if "=" in line:
+                    key, value = line.rstrip("\n").split("=", 1)
+                    fields[key] = value
+    except OSError:
+        return fail("replay-input-config: no private config")
+    if fields.get("input-frame") != str(frame):
+        return fail("replay-input-config: wrong frame")
+    if fields.get("input-button") not in harness.PAD_TOKENS:
+        return fail("replay-input-config: wrong button")
+    print("pass replay-input-config")
+    return 0
+
+
+def check_input_controls(harness, frame):
+    """The private controls use only the named token and one frame bound."""
+    scratch = tempfile.mkdtemp(prefix="ovadrive-replay-input-controls-")
+    base = os.path.join(repo_root(), ".local", "replay",
+                        "test-%d" % os.getpid())
+    try:
+        stub = os.path.join(scratch, "record-driver.py")
+        with open(stub, "w", encoding="utf-8") as handle:
+            handle.write(INPUT_RECORD_STUB)
+        os.chmod(stub, 0o755)
+        record = os.path.join(scratch, "input-record")
+        disc_dir = os.path.join(scratch, "disc")
+        os.makedirs(disc_dir)
+        with open(os.path.join(disc_dir, "disc.bin"), "wb") as handle:
+            handle.write(b"\0" * (2352 * 2))
+        cue = os.path.join(disc_dir, "disc.cue")
+        with open(cue, "w", encoding="utf-8") as handle:
+            handle.write('FILE "disc.bin" BINARY\n  TRACK 01 MODE1/2352\n'
+                         '    INDEX 01 00:00:00\n')
+        bios = os.path.join(scratch, "bios.bin")
+        with open(bios, "wb") as handle:
+            handle.write(b"\0" * (1024 * 1024))
+        os.makedirs(base, mode=0o700, exist_ok=True)
+        floor = write_floor(base, "controls-floor.json", "refused",
+                            "not-attempted", "none", "admission-refused")
+        authority_dir = os.path.join(repo_root(), ".local", "authority")
+        os.makedirs(authority_dir, mode=0o700, exist_ok=True)
+        authority = os.path.join(
+            authority_dir,
+            "v0.6-replay-%s-%d-controls.md" % (harness.MILESTONE_DATE,
+                                               os.getpid()))
+        with open(cue, "rb") as handle:
+            cue_sha = hashlib.sha256(handle.read()).hexdigest()
+        with open(authority, "w", encoding="utf-8") as handle:
+            handle.write("date=%s\ncue=%s\ncue-sha256=%s\n"
+                         "input=up\ninput-scope=one-named-input-at-fixed-frame\n"
+                         "input-date=%s\n"
+                         % (harness.MILESTONE_DATE, cue, cue_sha,
+                            harness.MILESTONE_DATE))
+        os.chmod(authority, 0o600)
+        env = os.environ.copy()
+        env["STUB_INPUT_RECORD"] = record
+        try:
+            proc = run_harness([
+                "--driver", stub, "--disc", cue, "--bios", bios, "--private",
+                "--authority", authority, "--input", "up",
+                "--input-frame", str(frame), "--input-cases", "--ledger",
+                os.path.join(base, "controls.jsonl"), "--floor", floor,
+                "--state-dir", os.path.join(base, "controls-state"),
+            ], env=env)
+        finally:
+            try:
+                os.remove(authority)
+            except OSError:
+                pass
+        if proc.returncode != 0:
+            sys.stderr.write(proc.stderr)
+            return fail("replay-input-controls: the cases failed")
+        try:
+            with open(record, encoding="utf-8") as handle:
+                lines = [line.split() for line in handle if line.strip()]
+        except OSError:
+            return fail("replay-input-controls: no recorded argv")
+        tokens = []
+        input_frames = set()
+        no_input_frames = set()
+        for argv in lines:
+            if "--input" in argv:
+                tokens.append(argv[argv.index("--input") + 1].split("@")[0])
+                input_frames.add(argv[argv.index("--frames") + 1])
+            else:
+                no_input_frames.add(argv[argv.index("--frames") + 1])
+        if tokens != ["up", "up"]:
+            return fail("replay-input-controls: tokens %r" % tokens)
+        if not input_frames or input_frames != no_input_frames:
+            return fail("replay-input-controls: frame bounds %r %r"
+                        % (sorted(input_frames), sorted(no_input_frames)))
+        print("pass replay-input-controls")
+        return 0
+    finally:
+        shutil.rmtree(scratch, ignore_errors=True)
+        shutil.rmtree(base, ignore_errors=True)
+
+
 def run_input(args, harness):
     """The authored input fixture and its three controls plus the gate."""
     if not args.driver:
@@ -687,12 +841,71 @@ def run_input(args, harness):
         frame = args.input_frame or INPUT_FRAME_DEFAULT
         status = 0
         status |= check_input_flip(harness, args, container, frame)
+        status |= check_input_config(harness, frame)
         status |= check_input_no_input(harness, args, container, frame)
         status |= check_input_different(harness, args, container, frame)
         status |= check_input_authority(harness, args, frame)
+        status |= check_input_controls(harness, frame)
         return status
     finally:
         shutil.rmtree(base, ignore_errors=True)
+
+
+def check_screen_nonreached(harness, base, scratch):
+    """A non-reached run whose frame looks like a screen appends nothing."""
+    stub = os.path.join(scratch, "nonreached-screen-driver.py")
+    with open(stub, "w", encoding="utf-8") as handle:
+        handle.write(NONREACHED_SCREEN_STUB)
+    os.chmod(stub, 0o755)
+    disc_dir = os.path.join(scratch, "nonreached-disc")
+    os.makedirs(disc_dir)
+    with open(os.path.join(disc_dir, "disc.bin"), "wb") as handle:
+        handle.write(b"\0" * (2352 * 2))
+    cue = os.path.join(disc_dir, "disc.cue")
+    with open(cue, "w", encoding="utf-8") as handle:
+        handle.write('FILE "disc.bin" BINARY\n  TRACK 01 MODE1/2352\n'
+                     '    INDEX 01 00:00:00\n')
+    bios = os.path.join(scratch, "nonreached-bios.bin")
+    with open(bios, "wb") as handle:
+        handle.write(b"\0" * (1024 * 1024))
+    predicate = write_predicate(base, "predicate-nonreached.json", 2, 2)
+    floor = write_floor(base, "nonreached-floor.json", "refused",
+                        "not-attempted", "none", "admission-refused")
+    authority_dir = os.path.join(repo_root(), ".local", "authority")
+    os.makedirs(authority_dir, mode=0o700, exist_ok=True)
+    authority = os.path.join(
+        authority_dir,
+        "v0.6-replay-%s-%d-nonreached.md" % (harness.MILESTONE_DATE,
+                                             os.getpid()))
+    with open(cue, "rb") as handle:
+        cue_sha = hashlib.sha256(handle.read()).hexdigest()
+    with open(authority, "w", encoding="utf-8") as handle:
+        handle.write("date=%s\ncue=%s\ncue-sha256=%s\n"
+                     % (harness.MILESTONE_DATE, cue, cue_sha))
+    os.chmod(authority, 0o600)
+    ledger = os.path.join(base, "nonreached.jsonl")
+    state = os.path.join(base, "nonreached-state")
+    try:
+        proc = run_harness([
+            "--driver", stub, "--disc", cue, "--bios", bios, "--private",
+            "--authority", authority, "--screen", "--runs", "2",
+            "--predicate", predicate, "--ledger", ledger,
+            "--floor", floor, "--state-dir", state,
+        ])
+        rows = harness.read_ledger(ledger)
+        if proc.returncode == 0:
+            return fail("replay-screen-nonreached: a non-reached screen passed")
+        if "reason=game-screen-without-reached" not in proc.stderr:
+            return fail("replay-screen-nonreached: %r" % proc.stderr)
+        if rows:
+            return fail("replay-screen-nonreached: a row was appended")
+    finally:
+        try:
+            os.remove(authority)
+        except OSError:
+            pass
+    print("pass replay-screen-nonreached")
+    return 0
 
 
 def run_screen(args, harness):
@@ -709,6 +922,7 @@ def run_screen(args, harness):
         status |= check_predicate_false(harness, args, base)
         status |= check_predicate_provenance(harness, args, base)
         status |= check_screen_runs(harness, args, base, scratch)
+        status |= check_screen_nonreached(harness, base, scratch)
         return status
     finally:
         shutil.rmtree(base, ignore_errors=True)
@@ -1249,6 +1463,45 @@ def check_renderer_blocker(harness):
     return 0
 
 
+def check_game_screen_without_reached(harness):
+    """A game-screen-looking frame on a non-reached run is never a claim."""
+    for outcome, fault in (("budget-exhausted", None),
+                           ("guest-stop", "unsupported-opcode")):
+        evidence = data_read_evidence(
+            ram_entered=1, ram_returned=1, frames=2, frame_nonuniform=1,
+            game_screen=1, predicate_met=1, predicate_stable=1,
+            predicate_frame=2, boot_before_predicate=1, outcome=outcome)
+        if fault is not None:
+            evidence["fault"] = fault
+        try:
+            harness.classify(evidence)
+        except harness.ReplayError as error:
+            if error.reason != "game-screen-without-reached":
+                return fail("replay-classifier-game-screen-without-reached: %r"
+                            % error.reason)
+        else:
+            return fail("replay-classifier-game-screen-without-reached: "
+                        "accepted a non-reached screen")
+    print("pass replay-classifier-game-screen-without-reached")
+    return 0
+
+
+def check_renderer_frame_alignment(harness):
+    """The driver's renderer token uses the same any-frame flag as the axis."""
+    source = os.path.join(repo_root(), "tools", "replay-driver.c")
+    with open(source, encoding="utf-8") as handle:
+        text = handle.read()
+    marker = "renderer_name(&machine->video_observation,"
+    index = text.find(marker)
+    if index < 0:
+        return fail("replay-driver-renderer-frame: no renderer_name call")
+    call = text[index:].split(")", 1)[0]
+    if "frame_nonuniform" not in call or "last_nonuniform" in call:
+        return fail("replay-driver-renderer-frame: renderer uses the last frame")
+    print("pass replay-driver-renderer-frame")
+    return 0
+
+
 def run_classifier(args, harness):
     status = 0
     status |= check_closed_axes(harness)
@@ -1257,6 +1510,8 @@ def run_classifier(args, harness):
     status |= check_baseline_refusals(harness)
     status |= check_blocker_precedence(harness)
     status |= check_renderer_blocker(harness)
+    status |= check_game_screen_without_reached(harness)
+    status |= check_renderer_frame_alignment(harness)
     return status
 
 

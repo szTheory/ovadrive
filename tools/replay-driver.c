@@ -719,7 +719,10 @@ static int run_replay(struct ovadrive_media *media, const uint8_t *bios,
         boot_before_predicate = predicate_met && ram_entered && ram_returned &&
                                 ram_entered_frame < frames &&
                                 ram_returned_frame < frames;
-        game_screen = predicate_met && predicate_stable && boot_before_predicate;
+        /* A game-screen claim needs the frame limit to be reached: a run that
+         * ends on a budget or a guest stop must never report the claim. */
+        game_screen = reached && predicate_met && predicate_stable &&
+                      boot_before_predicate;
     }
 
     printf(" ram_entered=%d ram_returned=%d frames=%" PRIu32
@@ -735,8 +738,11 @@ static int run_replay(struct ovadrive_media *media, const uint8_t *bios,
                predicate_met ? 1 : 0, predicate_stable ? 1 : 0, frames,
                boot_before_predicate ? 1 : 0, game_screen ? 1 : 0);
     }
+    /* The renderer token uses the same any-frame non-uniformity the frame axis
+     * uses, so a VDC/RAINBOW layer that composed any frame is never reported as
+     * a blocker merely because the last frame happened to be uniform. */
     printf(" renderer=%s ", renderer_name(&machine->video_observation,
-                                          last_nonuniform));
+                                          frame_nonuniform));
     print_layers(&machine->video_observation);
     printf(" input_flip=%d input_before=%d input_after=%d input_button=%s "
            "input_frame=%" PRIu32,

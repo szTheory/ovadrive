@@ -90,7 +90,8 @@ rung. An unknown evidence key, including `rung`, is a `driver-protocol` error.
 | `game_screen=1` without the predicate evidence | refused as `game-screen-predicate-absent` |
 | `game_screen=1` with `predicate_met`, `predicate_stable` or `boot_before_predicate` false | refused as `game-screen-without-provenance` |
 | `game_screen=1` on a uniform frame | refused as `driver-protocol` |
-| `predicate_met=1`, `predicate_stable=1` and `boot_before_predicate=1` | `frame=game-screen`, `stop=none`, `blocker=none` |
+| `game_screen=1` on a run that did not reach the frame limit | refused as `game-screen-without-reached` |
+| `game_screen=1`, `predicate_met=1`, `predicate_stable=1` and `boot_before_predicate=1` on a reached run | `frame=game-screen`, `stop=none`, `blocker=none` |
 | `outcome=budget-exhausted` | `stop=deadline` |
 | a drive refusal on an unmapped I/O port | `stop=drive-refused` |
 | a refused KING data access | `stop=kestrel-unimplemented` |
@@ -104,16 +105,19 @@ rung. An unknown evidence key, including `rung`, is a `driver-protocol` error.
 The blocker precedence is pinned: a stop maps to its own blocker first, then a
 `renderer-vdc` or `renderer-rainbow` blocker from a backdrop frame, then
 `boot-not-entered`, `frame-not-composed`, `bios-menu-not-reached` and
-`screen-predicate-absent`. The renderer tokens are the Phase 23 pre-flight's
-decision: a guest that enables VDC or RAINBOW and composes only the backdrop
-has a renderer blocker, never a screen claim. See
-[screen-preflight.md](screen-preflight.md). `frame=game-screen` is reachable only
-through the pre-registered predicate below; a game-screen claim without it is
-refused. `frame-not-composed` stays a pinned value but is unreachable: a reached
-run must have a frame, and a zero-frame budget or guest stop maps to its own
-blocker first. An attempt or runtime budget that ends the run without the frame
-limit is reported as `outcome=budget-exhausted` (exit 4), never as a reached
-run, so a timed-out run cannot record a boot/frame-derived blocker.
+`screen-predicate-absent`. The renderer token and the frame axis use the same
+any-frame non-uniformity: a VDC or RAINBOW layer that composed any frame is
+never a blocker merely because the last frame happened to be uniform. The
+renderer tokens are the Phase 23 pre-flight's decision: a guest that enables VDC
+or RAINBOW and composes only the backdrop has a renderer blocker, never a
+screen claim. See [screen-preflight.md](screen-preflight.md). `frame=game-screen`
+is reachable only through the pre-registered predicate below on a reached run; a
+game-screen claim without it, or on a budget/guest-stop run, is refused.
+`frame-not-composed` stays a pinned value but is unreachable: a reached run must
+have a frame, and a zero-frame budget or guest stop maps to its own blocker
+first. An attempt or runtime budget that ends the run without the frame limit is
+reported as `outcome=budget-exhausted` (exit 4), never as a reached run, so a
+timed-out run cannot record a boot/frame-derived blocker.
 
 ## Screen predicate and baselines
 
@@ -157,10 +161,10 @@ The `--screen` mode runs two cold screen processes and both baselines. It
 appends two ledger rows only when the two runs agree on `admission`, `boot`,
 `frame`, `stop`, `blocker` and the predicate result, both baselines are
 `predicate_met=0` at the same frame and the runs classify as
-`frame=game-screen`. Otherwise it prints `phase=failed` with the furthest axes,
-the first blocker and the typed `predicate-met` and `baseline-*` booleans,
-appends nothing and leaves the tracked floor unchanged. A short run is
-`phase=failed`, never a pass.
+`frame=game-screen` with `stop=none`. Otherwise it checks the failed run against
+the floor, prints `phase=failed` with the furthest axes, the first blocker and
+the typed `predicate-met` and `baseline-*` booleans, and appends nothing. A short
+run is `phase=failed`, never a pass.
 
 ## Named input
 
@@ -181,7 +185,9 @@ at the same frame reports `input_flip=0`. The public witness authors an
 OVABOOT1 container whose loader draws a BG0 window, polls the pad and
 recolours the window when exactly one candidate button is held; it tries the
 closed candidate set and records the one that flips. If no candidate flips the
-witness fails `input-fixture-no-response` and no input claim is made.
+witness fails `input-fixture-no-response` and no input claim is made. The
+different-button control runs on that authored fixture; the private disc is
+driven only with the one token the authority record names.
 
 ### Input authority
 
@@ -197,14 +203,15 @@ input-date=2026-12-21
 ```
 
 The authored `--ovb` path needs no authority. A private input run names
-exactly one token; any other token is refused.
+exactly one token; any other token is refused, so the private disc is never
+driven with the different-button control.
 
 ### Input attempt
 
 The 2026-12-21 named-input attempt ran under the dated authority extension. The
 result is `input=no-flip`: two input runs with the named token did not flip the
-frame, while both negative controls held. The record is counts and booleans
-only:
+frame, while the two no-input runs were identical. The different-button control
+is the public witness's result. The record is counts and booleans only:
 
 ```text
 input=no-flip
@@ -215,9 +222,11 @@ no-input-identical=1
 different-no-flip=1
 ```
 
-The input frame is the fixed private frame the public witness proved
-responsive; it stays only in the private config. No input claim is made, and
-the input result does not advance the floor.
+The `different-no-flip=1` line is the public witness's authored-fixture control;
+the private five-case mode does not drive a different token. The input frame is
+the fixed private frame the public witness proved responsive; it stays only in
+the private config. No input claim is made, and the input result does not
+advance the floor.
 
 ### Deferred decisions
 
@@ -278,6 +287,9 @@ staged_replay.py --disc CUE --bios BIOS --private --authority RECORD
 staged_replay.py --disc CUE --bios BIOS --private --authority RECORD
                  --screen --runs 2 --predicate PATH
                  [--ledger PATH] [--floor PATH]
+staged_replay.py --disc CUE --bios BIOS --private --authority RECORD
+                 --input TOKEN --input-frame N [--input-cases]
+                 [--ledger PATH] [--floor PATH]
 ```
 
 | Option | Meaning |
@@ -296,6 +308,9 @@ staged_replay.py --disc CUE --bios BIOS --private --authority RECORD
 | `--runs N` | `1` or `2`; any other value is a usage refusal |
 | `--predicate PATH` | the private screen-predicate config; accepted only with `--screen` |
 | `--screen` | run two cold screen processes and both baselines; requires `--runs 2` |
+| `--input TOKEN` | the one closed pad token a private run may drive; requires `--input-frame` |
+| `--input-frame N` | the positive frame at which the named input is applied (private) |
+| `--input-cases` | run two input and two no-input runs at one frame bound; requires `--disc --private --authority --input` |
 | `--ledger PATH` | the ledger path (default `<state-dir>/ledger.jsonl`) |
 | `--floor PATH` | the tracked floor (default `tests/rung-floor.json`) |
 
@@ -349,9 +364,10 @@ agreed on all five axes and the predicate result, both baselines (no-disc and
 cue-admitted/data-read-failed) were `predicate_met=0` at the same frame, and the
 registered predicate was not met (`predicate-met=0`). The achieved frame is a
 non-uniform BIOS frame, not a stable game-owned screen; the first blocker is
-`screen-predicate-absent`. No game-screen row was appended and the tracked floor
-is unchanged. The dated outcome is `23-SCREEN.md`; a partial close needs the
-Phase 24 release, a counts-only record and a dated descope decision.
+`screen-predicate-absent`. No game-screen row was appended, but the tracked
+floor was advanced to the achieved axes (see Current claim) so a regression
+cannot pass silently. The dated outcome is `23-SCREEN.md`; a partial close needs
+the Phase 24 release, a counts-only record and a dated descope decision.
 
 ## Tests
 
@@ -364,10 +380,14 @@ media and no firmware.
   the process-group kill, the stdout bound and the pinned chain constants.
 - `replay-schema`: `tests/replay-schema.txt` matches the harness constants.
 - `replay-classifier-closed-axes`, `replay-classifier-inconsistent-boot`,
-  `replay-classifier-game-screen-predicate`, `replay-classifier-blocker-precedence`,
+  `replay-classifier-game-screen-predicate`,
+  `replay-classifier-game-screen-without-reached`,
+  `replay-classifier-blocker-precedence`,
   `replay-classifier-renderer-blocker`: the classifier table, including the
-  predicate-gated game-screen claim, the VDC/RAINBOW renderer blockers and their
-  data-read/backdrop precondition.
+  predicate-gated game-screen claim, the reached-run requirement, the VDC/RAINBOW
+  renderer blockers and their data-read/backdrop precondition.
+- `replay-driver-renderer-frame`: the driver's renderer token uses the same
+  any-frame non-uniformity as the frame axis.
 - `replay-baseline-true`, `replay-baseline-mismatch`, `replay-baseline-false`:
   a baseline that meets the predicate is refused, a data-read-failed baseline
   that read data is refused, and a false baseline is accepted.
@@ -377,11 +397,15 @@ media and no firmware.
   missing RAM provenance cannot become a screen claim.
 - `replay-screen-runs`: the `--screen` harness appends two rows on agreement and
   prints `phase=failed` with no rows on disagreement.
+- `replay-screen-nonreached`: a non-reached run whose frame looks like a
+  game-screen is refused `game-screen-without-reached` and appends nothing.
 - `replay-input-flip`, `replay-input-no-input-identical`,
-  `replay-input-different-button`, `replay-input-authority`: one named input
-  flips the authored window in two runs, two no-input runs are identical, a
-  different button does not flip, and a private input run without the dated
-  scope line is refused `no-authority`.
+  `replay-input-different-button`, `replay-input-authority`,
+  `replay-input-config`, `replay-input-controls`: one named input flips the
+  authored window in two runs, two no-input runs are identical, a different
+  button does not flip on the authored fixture, a private input run without the
+  dated scope line is refused `no-authority`, the private config is read back,
+  and the private controls use only the named token at one frame bound.
 - `replay-ledger-advance`, `replay-ledger-hold`, `replay-ledger-regression`,
   `replay-ledger-malformed`, `replay-ledger-deleted-max`: the five synthetic
   ledger cases, each with a temporary ledger and floor under
@@ -415,9 +439,17 @@ builds the driver with Clang ASan/UBSan and runs the tracer as
    `two-run-disagreement`, appends no row and exits 2.
 4. For a screen attempt, add `--screen --runs 2 --predicate
    .local/replay/screen-predicate.json`. The harness runs two cold screen
-   processes and both baselines, appends two rows only on a predicate-true,
-   baseline-false agreement and otherwise prints `phase=failed` with no rows.
-5. The real-run executor updates `tests/rung-floor.json` only from the achieved
+   processes and both baselines, appends two rows only on a reached,
+   predicate-true, baseline-false agreement and otherwise checks the failed run
+   against the floor and prints `phase=failed` with no rows.
+5. For a named input, first append one dated `input=<token>` block to the
+   record (the existing scope stays unedited), then run `--disc CUE --bios
+   "$OVADRIVE_QUALIFIED_BIOS" --private --authority RECORD --input TOKEN
+   --input-frame N --input-cases`. The harness runs two input and two no-input
+   runs at the same frame bound and reports `input=flip|no-flip` with the typed
+   control booleans. The private disc is never driven with a token the record
+   does not name; the different-button control runs on the authored fixture.
+6. The real-run executor updates `tests/rung-floor.json` only from the achieved
    axes; the harness never writes it.
 
 When the authority record, disc or BIOS is unavailable, the real run is skipped

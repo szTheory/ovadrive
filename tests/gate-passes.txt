@@ -594,11 +594,13 @@ replay-budget-exhausted
 replay-classifier-blocker-precedence
 replay-classifier-closed-axes
 replay-classifier-game-screen-predicate
+replay-classifier-game-screen-without-reached
 replay-classifier-inconsistent-boot
 replay-classifier-renderer-blocker
 replay-cli-real-path
 replay-deadline-chain
 replay-deadline-kill
+replay-driver-renderer-frame
 replay-guard-ci-without-private
 replay-guard-local-containment
 replay-guard-mode
@@ -606,6 +608,8 @@ replay-guard-no-authority
 replay-guard-symlink
 replay-guard-undated-record
 replay-input-authority
+replay-input-config
+replay-input-controls
 replay-input-different-button
 replay-input-flip
 replay-input-no-input-identical
@@ -627,6 +631,7 @@ replay-private-scan-planted-volume
 replay-runs-agree
 replay-runs-disagree
 replay-schema
+replay-screen-nonreached
 replay-screen-runs
 replay-stdout-overflow
 replay-tracer-authored
