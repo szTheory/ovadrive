@@ -229,9 +229,13 @@ static bool write_image(const char *directory, const struct file_spec *spec)
             return false;
         }
     }
+    /* On a 64-bit host a uint32_t sector count can never overflow size_t;
+     * the bound only matters where size_t is narrower than uint64_t. */
+#if SIZE_MAX < UINT64_MAX
     if ((uint64_t)spec->sectors > (uint64_t)SIZE_MAX / SECTOR_BYTES) {
         return false;
     }
+#endif
     bytes = (size_t)spec->sectors * SECTOR_BYTES;
     image = (uint8_t *)calloc(bytes, 1U);
     if (image == NULL) {
