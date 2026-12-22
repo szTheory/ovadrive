@@ -1,8 +1,7 @@
-# Ovadrive v0.5 — preview package 0.5.1
+# Ovadrive v0.6.0 — preview package 0.6.0
 
-This is the v0.5 source milestone. The downloadable preview package reports
-version 0.5.1, so the milestone tag and the package version coincide for the
-first time.
+This is the v0.6 source milestone. The downloadable preview package reports
+version 0.6.0, so the milestone tag and the package version coincide.
 
 This package contains authored content only: the original Ovadrive diagnostic
 fixture, an authored 512 by 480 seam fixture and its wrong-palette control.
@@ -11,10 +10,20 @@ firmware-derived imagery, video, palette or VRAM dump is included.
 
 ## Retail disc result
 
-One authorized retail title was attempted privately in this milestone. The
-staged disc was not admitted: the cue is refused at `disc-malformed` with
-`admission=refused` and no boot run spent. The refusal is cue-level, not
-drive-level. This release claims no boot and no screen.
+One authorized retail title was attempted privately. Its retail-shaped cue is
+admitted, and the first data track is read at its absolute start. The recorded
+replay axes are:
+
+- `admission=data-read`
+- `boot=returned`
+- `frame=bios-menu`
+- `stop=screen-not-reached`
+- first blocker: `screen-predicate-absent`
+
+`boot=returned` is the recorded replay axis: the guest returned after the BIOS
+path. It is not a game boot or a play claim. The run reached a non-uniform
+BIOS frame, not a stable game-owned screen, so this release claims no screen,
+no input response and no play.
 
 ## Verify the download
 
@@ -32,13 +41,16 @@ for the launch and verification steps.
 
 - The canonical source gate on Linux, macOS and Windows.
 - The exact installed package smoke on Linux x86-64.
+- The authored mixed-mode cue matrix and its negative controls.
 - The packaged core in a headless RetroArch with dummy display and audio
   drivers: the authored 512x480 seam recording, its wrong-palette control,
   and the authored diagnostic with a press and release of Up — the low-byte
   button the diagnostic renders.
+- The private replay harness on the staged disc, twice, with agreement on all
+  five axes.
 
 ## What this release does not claim
 
 Presented video, audible sound, frontend launch and quit, Steam Deck launch
-and physical controls have not been observed. No boot or screen is claimed
-for the retail title: the staged disc was refused before the drive was read.
+and physical controls have not been observed. No screen, input response or
+play is claimed for the retail title.
