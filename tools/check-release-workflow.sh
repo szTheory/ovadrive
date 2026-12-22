@@ -310,5 +310,17 @@ if attest_at < 0 or verified_at < 0 or attest_at > verified_at:
 if re.search(r"release\s+create", script) or "--clobber" in script:
     fail("publish-no-create")
 
+# --- A non-dry-run publish that reports no verified digest fails closed, so an
+# empty archive_digest cannot silently skip the capture and the promotion.
+if "publish=missing-digest" not in publish:
+    fail("publish-missing-digest")
+if not re.search(r'\[ -z "\$digest" \]', publish):
+    fail("publish-missing-digest")
+
+# --- Both write jobs read the attestation they verify with.
+for name in ("publish", "promote"):
+    if "attestations: read" not in job_permissions(jobs.get(name)):
+        fail("publish-attestation-read")
+
 sys.exit(0)
 PY

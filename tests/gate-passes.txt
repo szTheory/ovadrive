@@ -606,7 +606,9 @@ publish-train-lint-contents-write
 publish-train-lint-promote-dry-run
 publish-train-lint-promote-needs
 publish-train-lint-publish-attestation
+publish-train-lint-publish-attestation-read
 publish-train-lint-publish-environment
+publish-train-lint-publish-missing-digest
 publish-train-lint-publish-needs
 publish-train-lint-publish-no-create
 publish-train-lint-verify-published-capture

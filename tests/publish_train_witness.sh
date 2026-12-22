@@ -385,6 +385,15 @@ elif mode == "publish-attestation":
 elif mode == "publish-no-create":
     text = read(script)
     write(script, text.rstrip("\n") + "\n# release create\n")
+elif mode == "publish-missing-digest":
+    sub(release,
+        '          if [ "$DRY_RUN" != true ] && [ -z "$digest" ]; then\n'
+        "            printf 'publish=missing-digest\\n' >&2\n"
+        "            exit 1\n"
+        "          fi\n",
+        "")
+elif mode == "publish-attestation-read":
+    sub(release, "      attestations: read\n", "")
 else:
     raise SystemExit("unknown mutation: " + mode)
 PY
@@ -408,7 +417,7 @@ pass publish-train-lint-clean
 
 for lint_rule in publish-needs verify-published-capture promote-needs \
     publish-environment contents-write promote-dry-run publish-attestation \
-    publish-no-create; do
+    publish-no-create publish-missing-digest publish-attestation-read; do
     lint_tree=$(make_lint_tree "$lint_rule")
     mutate_publish "$lint_tree" "$lint_rule"
     expect_lint_rule "$lint_tree" "$lint_rule"
