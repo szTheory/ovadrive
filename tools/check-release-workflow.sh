@@ -1,0 +1,165 @@
+#!/bin/sh
+# Lint the unattended release train's workflow shape without GitHub access.
+#
+# Usage: check-release-workflow.sh [ROOT]
+#
+# ROOT defaults to `.` so a witness can lint a scratch copy. The rules are
+# separate and typed: the first violation prints a stable
+# `release-workflow=<rule>` on stderr and exits 1. It reads release.yml and the
+# two called workflows, and it asserts only the wave-1 surface (the trigger,
+# the resolver, the re-gate legs and their SHA verification). The publish and
+# promote jobs do not exist yet and are not asserted here.
+set -eu
+
+ROOT=${1:-.}
+python3 -I - "$ROOT" <<'PY'
+import re
+import sys
+
+root = sys.argv[1]
+workflows = root + "/.github/workflows"
+release_path = workflows + "/release.yml"
+
+
+def fail(rule):
+    sys.stderr.write("release-workflow=%s\n" % rule)
+    sys.exit(1)
+
+
+def load(path, rule):
+    try:
+        with open(path) as handle:
+            return handle.read()
+    except OSError:
+        fail(rule)
+
+
+def split_jobs(text):
+    lines = text.splitlines()
+    try:
+        start = lines.index("jobs:")
+    except ValueError:
+        fail("missing-jobs")
+    jobs = {}
+    name = None
+    buf = []
+    for line in lines[start + 1:]:
+        match = re.match(r"^  ([A-Za-z_][A-Za-z0-9_-]*):\s*$", line)
+        if match:
+            if name is not None:
+                jobs[name] = "\n".join(buf)
+            name = match.group(1)
+            buf = []
+        elif name is not None:
+            buf.append(line)
+    if name is not None:
+        jobs[name] = "\n".join(buf)
+    return jobs
+
+
+def job_outputs(job):
+    """The job's `outputs:` lines, joined."""
+    lines = job.splitlines()
+    out = []
+    collecting = False
+    for line in lines:
+        if re.match(r"^    outputs:\s*$", line):
+            collecting = True
+            continue
+        if collecting:
+            if re.match(r"^    [A-Za-z_]", line):
+                break
+            out.append(line)
+    return "\n".join(out)
+
+
+release = load(release_path, "missing-workflow")
+
+# --- The trigger is a completed `Release please` run on main, or a dispatch.
+if not re.search(r"^  workflow_run:\s*$", release, re.M):
+    fail("trigger-workflow-run")
+if 'workflows: ["Release please"]' not in release:
+    fail("trigger-workflow-run")
+if "types: [completed]" not in release:
+    fail("trigger-workflow-run")
+if "branches: [main]" not in release:
+    fail("trigger-workflow-run")
+
+dispatch = re.search(
+    r"^  workflow_dispatch:\n(.*?)(?=^  [A-Za-z_]+:|\Z)", release, re.M | re.S
+)
+if not dispatch:
+    fail("trigger-dispatch")
+inputs = {}
+for match in re.finditer(
+    r"^      ([A-Za-z_][A-Za-z0-9_-]*):\n((?:        .*\n)*)", dispatch.group(1), re.M
+):
+    inputs[match.group(1)] = match.group(2)
+for name in ("tag", "sha", "release_id"):
+    body = inputs.get(name)
+    if body is None or "type: string" not in body or "required: true" not in body:
+        fail("trigger-dispatch")
+dry = inputs.get("dry_run")
+if dry is None or "type: boolean" not in dry or "default: true" not in dry:
+    fail("trigger-dispatch")
+
+# --- Concurrency serializes runs; a second merge waits, never cancels.
+concurrency = re.search(
+    r"^concurrency:\n(.*?)(?=^\S|\Z)", release, re.M | re.S
+)
+if not concurrency:
+    fail("concurrency")
+if "group: release-${{ github.ref }}" not in concurrency.group(1):
+    fail("concurrency")
+if "cancel-in-progress: false" not in concurrency.group(1):
+    fail("concurrency")
+
+# --- Every job has a measured timeout. A reusable-workflow caller cannot carry
+# timeout-minutes, so the called workflow's own jobs are checked instead.
+jobs = split_jobs(release)
+for name, job in jobs.items():
+    if re.search(r"^    uses:", job, re.M):
+        continue
+    if not re.search(r"^    timeout-minutes:\s*[0-9]+\s*$", job, re.M):
+        fail("timeout")
+
+# --- Every action is a local reusable workflow or a reviewed 40-hex pin.
+for match in re.finditer(r"^\s*uses:\s*(\S+)", release, re.M):
+    value = match.group(1)
+    if value.startswith("./.github/workflows/"):
+        continue
+    if re.match(r"^[0-9a-f]{40}$", value):
+        continue
+    fail("uses-pin")
+
+# --- Every local reusable-workflow call passes an explicit `ref`.
+for name, job in jobs.items():
+    if not re.search(r"^    uses:\s*\./\.github/workflows/", job, re.M):
+        continue
+    if not re.search(r"^\s+ref:\s*\S", job, re.M):
+        fail("ref-argument")
+
+# --- Every job that checks out the release SHA asserts its HEAD.
+def asserts_head(job):
+    return "git rev-parse HEAD" in job
+
+
+for path, rule in (
+    (release_path, "sha-assertion"),
+    (workflows + "/platforms.yml", "sha-assertion"),
+    (workflows + "/retroarch.yml", "sha-assertion"),
+):
+    text = load(path, rule)
+    for name, job in split_jobs(text).items():
+        # A reusable-workflow caller checks out nothing itself; the assertion
+        # lives in the called workflow, whose own job is checked here too.
+        if re.search(r"^    uses:", job, re.M):
+            continue
+        checks_out_release = re.search(
+            r"ref:\s*\$\{\{\s*(needs\.resolve\.outputs\.sha|inputs\.ref)", job
+        )
+        if checks_out_release and not asserts_head(job):
+            fail("sha-assertion")
+
+sys.exit(0)
+PY

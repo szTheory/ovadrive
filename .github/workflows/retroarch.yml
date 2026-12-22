@@ -10,6 +10,14 @@ on:
         description: Preview package artifact to test; empty builds one here
         type: string
         default: ""
+      ref:
+        description: Exact commit to re-gate; empty checks out the trigger SHA
+        type: string
+        default: ""
+    outputs:
+      sha:
+        description: The commit this leg actually checked out
+        value: ${{ jobs.capture.outputs.sha }}
 
 permissions:
   contents: read
@@ -18,10 +26,25 @@ jobs:
   capture:
     runs-on: ubuntu-24.04
     timeout-minutes: 20
+    outputs:
+      sha: ${{ steps.assert.outputs.sha }}
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
+          ref: ${{ inputs.ref || github.sha }}
           persist-credentials: false
+      - name: Assert the checked-out SHA is the requested ref
+        id: assert
+        env:
+          EXPECTED: ${{ inputs.ref }}
+        run: |
+          actual=$(git rev-parse HEAD)
+          if [ -n "$EXPECTED" ] && [ "$actual" != "$EXPECTED" ]; then
+            printf 'leg=retroarch-sha actual=%s expected=%s\n' \
+              "$actual" "$EXPECTED" >&2
+            exit 1
+          fi
+          printf 'sha=%s\n' "$actual" >>"$GITHUB_OUTPUT"
       - name: Install the RetroArch build and capture dependencies
         run: |
           sudo apt-get update -q -o Acquire::Retries=3

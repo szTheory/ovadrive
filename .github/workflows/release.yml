@@ -1,17 +1,32 @@
 name: Release
 
-# Manual only. Publishing depends on the Linux gate, the RetroArch capture of
-# the archive being published, and macOS and Windows. It creates a draft for the
-# maintainer to review and publish.
+# The unattended release train. A completed `Release please` run on main starts
+# it: the draft is resolved by id, its exact commit is re-gated on Linux, macOS
+# and Windows through `ref` inputs, and each leg's checked-out SHA is compared
+# to the resolved SHA. A dispatch is recovery only and refuses a published
+# release. The train never creates, moves or deletes a tag; the tag belongs to
+# release-please.
 on:
+  workflow_run:
+    workflows: ["Release please"]
+    types: [completed]
+    branches: [main]
   workflow_dispatch:
     inputs:
       tag:
-        description: Version tag for the draft release, such as v0.2
+        description: Release tag to re-gate (recovery only)
+        required: true
+        type: string
+      sha:
+        description: Exact 40-hex commit the release targets
+        required: true
+        type: string
+      release_id:
+        description: Numeric release-please draft id
         required: true
         type: string
       dry_run:
-        description: Verify and gate only; create nothing
+        description: Resolve and re-gate only; publish nothing
         required: true
         default: true
         type: boolean
@@ -20,15 +35,70 @@ permissions:
   contents: read
   actions: read
 
+# Two merges cannot interleave a publish. A second run waits rather than
+# cancelling the first, so a merge never abandons a half-finished release.
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
 jobs:
-  linux:
+  resolve:
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 10
+    outputs:
+      proceed: ${{ steps.resolve.outputs.proceed }}
+      tag: ${{ steps.resolve.outputs.tag }}
+      sha: ${{ steps.resolve.outputs.sha }}
+      release_id: ${{ steps.resolve.outputs.release_id }}
+      release_state: ${{ steps.resolve.outputs.release_state }}
+      dry_run: ${{ steps.resolve.outputs.dry_run }}
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
+          ref: ${{ github.event.workflow_run.head_sha || github.sha }}
           fetch-depth: 0
           persist-credentials: false
+      - id: resolve
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVENT: ${{ github.event_name }}
+          REPO: ${{ github.repository }}
+          DISPATCH_TAG: ${{ inputs.tag }}
+          DISPATCH_SHA: ${{ inputs.sha }}
+          DISPATCH_RELEASE_ID: ${{ inputs.release_id }}
+          DRY_RUN: ${{ inputs.dry_run }}
+          GITHUB_REF: ${{ github.ref }}
+          TRIGGER_BRANCH: ${{ github.event.workflow_run.head_branch }}
+          TRIGGER_CONCLUSION: ${{ github.event.workflow_run.conclusion }}
+        run: |
+          block=$(sh tools/resolve-release.sh) || exit $?
+          printf '%s\n' "$block" >>"$GITHUB_OUTPUT"
+
+  linux:
+    needs: resolve
+    if: needs.resolve.outputs.proceed == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    outputs:
+      sha: ${{ steps.assert.outputs.sha }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          ref: ${{ needs.resolve.outputs.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Assert the checked-out SHA is the resolved SHA
+        id: assert
+        env:
+          EXPECTED: ${{ needs.resolve.outputs.sha }}
+        run: |
+          actual=$(git rev-parse HEAD)
+          if [ "$actual" != "$EXPECTED" ]; then
+            printf 'leg=linux-sha actual=%s expected=%s\n' \
+              "$actual" "$EXPECTED" >&2
+            exit 1
+          fi
+          printf 'sha=%s\n' "$actual" >>"$GITHUB_OUTPUT"
       - run: tools/check.sh
       - run: sh tools/package-preview.sh dist/preview
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -41,32 +111,33 @@ jobs:
           if-no-files-found: error
 
   platforms:
+    needs: resolve
+    if: needs.resolve.outputs.proceed == 'true'
     uses: ./.github/workflows/platforms.yml
+    with:
+      ref: ${{ needs.resolve.outputs.sha }}
 
   retroarch:
-    needs: linux
+    needs: [resolve, linux]
+    if: needs.resolve.outputs.proceed == 'true'
     uses: ./.github/workflows/retroarch.yml
     with:
+      ref: ${{ needs.resolve.outputs.sha }}
       artifact: release-preview
 
-  publish:
-    needs: [linux, platforms, retroarch]
+  verify-legs:
+    needs: [resolve, linux, platforms, retroarch]
+    if: needs.resolve.outputs.proceed == 'true'
     runs-on: ubuntu-latest
-    timeout-minutes: 10
-    permissions:
-      contents: write
+    timeout-minutes: 5
     steps:
-      # Check out first: a later checkout would delete the downloaded assets.
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
           persist-credentials: false
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
-        with:
-          name: release-preview
-          path: preview
-      - name: Verify the assets and create the draft release
+      - name: Compare every re-gate leg's SHA to the resolved SHA
         env:
-          GH_TOKEN: ${{ github.token }}
-          TAG: ${{ inputs.tag }}
-          DRY_RUN: ${{ inputs.dry_run }}
-        run: sh tools/publish-release.sh preview
+          EXPECTED: ${{ needs.resolve.outputs.sha }}
+          LINUX: ${{ needs.linux.outputs.sha }}
+          PLATFORMS: ${{ needs.platforms.outputs.sha }}
+          RETROARCH: ${{ needs.retroarch.outputs.sha }}
+        run: sh tools/verify-legs.sh
