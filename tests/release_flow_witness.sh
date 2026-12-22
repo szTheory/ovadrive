@@ -9,6 +9,7 @@
 set -eu
 
 root=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
+cd "$root"
 validator=$root/tools/check-release-config.sh
 axis=$root/tools/check-version-axis.sh
 publish=$root/tools/publish-release.sh
@@ -29,6 +30,7 @@ make_tree() {
     mkdir -p "$tree/.github/workflows"
     cp "$root/release-please-config.json" "$tree/release-please-config.json"
     cp "$root/.release-please-manifest.json" "$tree/.release-please-manifest.json"
+    cp "$root/VERSION" "$tree/VERSION"
     cp "$root/.github/workflows/release-please.yml" \
         "$tree/.github/workflows/release-please.yml"
     printf '%s' "$tree"
@@ -74,13 +76,24 @@ elif mode == "bootstrap-sha":
 elif mode == "extra-files":
     package["extra-files"] = ["packaging/ovadrive_libretro.info.in"]
 elif mode == "manifest":
-    manifest = {".": "0.6.0"}
+    with open(tree + "/VERSION", encoding="utf-8") as handle:
+        live = handle.read().strip()
+    # Plant a manifest value that disagrees with VERSION, whatever it is.
+    manifest = {".": "0.0.0" if live != "0.0.0" else "9.9.9"}
 elif mode == "workflow-trigger":
     workflow = workflow.replace("    branches: [main]\n", "    branches: [dev]\n", 1)
 elif mode == "workflow-jobs":
     workflow = workflow.rstrip("\n") + (
         "\n\n  extra:\n    runs-on: ubuntu-latest\n"
         "    timeout-minutes: 5\n    steps:\n      - run: 'true'\n"
+    )
+elif mode == "workflow-job-name":
+    workflow = workflow.replace("  release-please:\n", "  release:\n", 1)
+elif mode == "workflow-token":
+    workflow = workflow.replace(
+        "          token: ${{ secrets.RELEASE_PLEASE_TOKEN || github.token }}\n",
+        "",
+        1,
     )
 elif mode == "workflow-permissions":
     workflow = workflow.replace("  pull-requests: write\n", "", 1)
@@ -122,7 +135,8 @@ pass release-config-clean
 
 for mode in json packages release-type version-file include-v-in-tag draft \
     force-tag-creation bootstrap-sha extra-files manifest workflow-trigger \
-    workflow-jobs workflow-permissions workflow-pin workflow-timeout; do
+    workflow-jobs workflow-job-name workflow-token workflow-permissions \
+    workflow-pin workflow-timeout; do
     tree=$(make_tree "config-$mode")
     mutate_tree "$tree" "$mode"
     expect_rule "$tree" "$mode"
@@ -145,6 +159,35 @@ if ! (cd "$axis_tree" && sh "$axis" --tag "v$version") \
     fail "the axis check rejected a matching tag, notes and changelog"
 fi
 pass version-axis-clean
+
+# An empty --tag= is a usage error, not a silent skip of the tag comparison.
+axis_status=0
+axis_out=$(cd "$axis_tree" && sh "$axis" --tag= 2>&1) || axis_status=$?
+if [ "$axis_status" -ne 2 ] ||
+    ! printf '%s\n' "$axis_out" | grep -qx 'version-axis=usage'; then
+    fail "the axis check accepted an empty --tag=: $axis_out"
+fi
+pass version-axis-empty-tag
+
+# A notes sentence that ends with the version and a period passes; a digit
+# continuation (0.6.01) is still rejected as a different version.
+printf 'This package reports version %s.\n' "$version" \
+    >"$axis_tree/RELEASE-NOTES.md"
+if ! (cd "$axis_tree" && sh "$axis" --tag "v$version") \
+    >"$scratch/axis-period.log" 2>&1; then
+    cat "$scratch/axis-period.log" >&2
+    fail "the axis check rejected a notes sentence ending in the version and a period"
+fi
+printf 'This package reports version %s1.\n' "$version" \
+    >"$axis_tree/RELEASE-NOTES.md"
+axis_status=0
+axis_out=$(cd "$axis_tree" && sh "$axis" --tag "v$version" 2>&1) || axis_status=$?
+if [ "$axis_status" -ne 1 ] ||
+    ! printf '%s\n' "$axis_out" | grep -qx 'version-axis=notes'; then
+    fail "the axis check accepted a version inside a longer number: $axis_out"
+fi
+pass version-axis-notes-period
+cp "$root/RELEASE-NOTES.md" "$axis_tree/RELEASE-NOTES.md"
 
 # A tag other than v$VERSION fails version-axis=tag.
 axis_status=0

@@ -73,7 +73,7 @@ Build the host core and its generated `.info` with one command:
 sh tools/build-core.sh build/core
 ```
 
-The script owns the one tracked five-source core list, generates the authored
+The script owns the one tracked eight-source core list, generates the authored
 `diagnostic.ovd` fixture from the tracked builder, and prints the exact
 `retroarch -L "<abs core>" "<abs diagnostic.ovd>"` line to use. `tools/check-fast.sh`
 is the local positive-only fast path: public-tree, version, release-notes,
@@ -85,7 +85,7 @@ frontend contract, the migration sites and the firmware digest policy. It is
 the upstream input for the Phase 19d migration, not a description of the
 current core.
 
-The version axes are stated there too: `VERSION` is the package version and is `0.5.1`, so the v0.5 milestone tag and the package version coincide. The `v0.1`-`v0.4` tags remain source milestones whose downloadable packages reported their own versions; for those milestones the tag is not the package version.
+The version axes are stated there too: `VERSION` is the package version and is `0.6.0`, so the v0.6 milestone tag and the package version coincide. The `v0.1`-`v0.4` tags remain source milestones whose downloadable packages reported their own versions; for those milestones the tag is not the package version.
 
 The hooks and CI reject reserved private paths in the source index and
 reachable history. Hooks can be bypassed, so configure branch protection on
@@ -106,17 +106,21 @@ sh tools/apply-ruleset.sh --check   # read-only: ruleset=ok or a typed drift
 sh tools/apply-ruleset.sh --apply   # create, or update the same ruleset id
 ```
 
-`--check` makes no write call. It compares the live enforcement, bypass actors,
-required context, deletion, non-fast-forward and merge method to the tracked
-file, and it reports `ruleset=drift reason=context-not-posted` when `required`
-has not run on `main`. `--apply` refuses `context-never-posted` for the same
-reason, so apply only after the check has posted once.
+`--check` makes no write call. It compares the live name, target, enforcement,
+bypass actors, ref condition, required context, strict-status-checks policy,
+deletion, non-fast-forward and merge method to the tracked file, and it reports
+`ruleset=drift reason=context-not-posted` when `required` has not run on `main`.
+`--apply` refuses `context-never-posted` for the same reason, so apply only after
+the check has posted once. Both modes validate the tracked file with
+`tools/check-ruleset.sh` before any GitHub call, and passing both `--check` and
+`--apply` is a usage error.
 
 The repository still carries classic branch protection. `--apply` refuses
 `classic-protection-present` and never deletes it unless `--replace-classic` is
 passed. The migration order is: let `required` post, run `--check`, then
-`--apply --replace-classic`; that deletes classic protection and then creates or
-updates the ruleset. The live apply is a landing checkpoint, not a local gate.
+`--apply --replace-classic`; that writes the ruleset, re-reads and verifies it,
+and only then deletes classic protection, so a failed write never leaves `main`
+unprotected. The live apply is a landing checkpoint, not a local gate.
 
 The tracked policy allows merge commits only. The requirement's "squash merge"
 wording is superseded by the project's established flow: v0.5 landed through
@@ -135,9 +139,16 @@ required context covers it. On a push to `main` there is no pull-request title,
 so the job prints a no-op and exits 0 rather than reporting `skipped`; a
 `skipped` need would fail the aggregator.
 
+The title check makes the change legible at review time; it does not by itself
+make the release history parseable. The ruleset allows merge commits only, so a
+merged pull request's subject is `Merge pull request #N ...`, which
+release-please's conventional-changelog parser skips; release-please parses the
+merged commits, not the pull-request title. Whether to parse pull-request titles
+or allow squash merge is a Phase 25 follow-up.
+
 A release pull request auto-merges only after the required check passes on its
 exact head SHA. The `release-automerge` job runs only for a pull request whose
-head ref starts with `release-please--branches--main`, and it merges with
+head ref is exactly `release-please--branches--main`, and it merges with
 `gh pr merge --auto --merge --match-head-commit "<head sha>" "<number>"`. The
 `--match-head-commit` pins the SHA that passed; a moving ref cannot merge a
 different commit. It is not a required check, so it stays out of
@@ -145,7 +156,10 @@ different commit. It is not a required check, so it stays out of
 
 `tools/check-ci-required.sh` lints the aggregator so the one-required-check
 invariant cannot drift. It runs in both gates and is typed: a violation prints
-`ci-rule=<name>` and exits 1. The rules are:
+`ci-rule=<name>` and exits 1. It discovers both `*.yml` and `*.yaml` workflows,
+treats block and flow-style `pull_request` and `pull_request_target` triggers
+alike, and accepts job IDs containing letters, digits, underscores and hyphens.
+The rules are:
 
 - the `required` job exists, uses `if: always()`, and its run fails on any
   non-`success` need (`ci-rule=non-success-need`);
@@ -156,10 +170,11 @@ invariant cannot drift. It runs in both gates and is typed: a violation prints
   workflow-level `# ci-required-exempt: <reason>` marker at column 0, because
   its jobs are intentionally not in the aggregator's `needs`
   (`ci-rule=missing-need`);
-- `continue-on-error: true` never appears on the required path, except a step
-  carrying the `ci-attestation-retry` marker (`ci-rule=continue-on-error`);
-- every job in every `pull_request` workflow has `timeout-minutes`
-  (`ci-rule=missing-timeout`);
+- `continue-on-error: true` never appears on the required path
+  (`ci-rule=continue-on-error`);
+- every job in every `pull_request` workflow has `timeout-minutes`, and a job
+  that calls a local reusable workflow is followed so the called workflow's own
+  jobs are checked too (`ci-rule=missing-timeout`);
 - the aggregator's own `pull_request` trigger has no `paths` or `paths-ignore`
   (`ci-rule=path-filter`).
 
@@ -180,11 +195,14 @@ define are generated at build time and must not be rewritten by the release
 pull request. The top-level `bootstrap-sha` is the `v0.5.1` commit
 (`71cd59965086eb3bb9832dcdbb116d960697d4d1`), so the v0.6 work is in range.
 
-`.release-please-manifest.json` is seeded at `0.5.0`, so the first
-release-please version is `0.6.0`. `.github/workflows/release-please.yml` runs
-on every push to `main`, opens or updates exactly one release pull request, and
-does not publish; the release stays draft until the maintainer verifies the
-bytes and promotes it. It is the only release mechanism.
+`.release-please-manifest.json` names the last released version and is compared
+to `VERSION` by the validator, so the two cannot disagree. The manifest was
+seeded at `0.5.0` as bootstrap, which made the first release-please version
+`0.6.0`; that seed is history, and the live value now tracks `VERSION`.
+`.github/workflows/release-please.yml` runs on every push to `main`, opens or
+updates exactly one release pull request, and does not publish; the release
+stays draft until the maintainer verifies the bytes and promotes it. It is the
+only release mechanism.
 
 The workflow pins `googleapis/release-please-action` to the reviewed v4.4.1
 release commit `5c625bfb5d1ff62eadeeb3772007f7f66fdcf071`, never a tag or
@@ -193,11 +211,20 @@ v4 release lands, reviewed as one pinned-SHA change. This phase adds one pinned
 GitHub Action, not a package-manager dependency; the rest of the release tooling
 is POSIX shell and Python 3 standard library.
 
+The action opens its pull request with `RELEASE_PLEASE_TOKEN`, a fine-grained
+PAT with `contents: write` and `pull-requests: write`; `github.token` is the
+fallback when the secret is unset. A release PR opened with the workflow
+`GITHUB_TOKEN` does not trigger `pull_request` workflows, so the required check
+and auto-merge would never run. **Live follow-up:** create the
+`RELEASE_PLEASE_TOKEN` secret; until then the fallback keeps the job running but
+does not trigger the PR workflows.
+
 `tools/check-release-config.sh` validates the config, manifest and workflow
 offline in both gates, so a second package, a wrong key, a stray `extra-files`,
-a non-0.5.0 seed, a moving action or an unpinned trigger fails before any GitHub
-call. `tests/release_flow_witness.sh` plants one defect per rule and asserts the
-typed `release-config-rule=<name>` that fired.
+a manifest that disagrees with `VERSION`, a missing token input, a wrongly named
+job, a moving action or an unpinned trigger fails before any GitHub call.
+`tests/release_flow_witness.sh` plants one defect per rule and asserts the typed
+`release-config-rule=<name>` that fired.
 
 ## One version axis
 
@@ -210,23 +237,28 @@ no second place to edit.
 
 `tools/check-version-axis.sh` proves the axis agrees: the tag equals
 `v$VERSION`, `RELEASE-NOTES.md` names `VERSION`, and the top `CHANGELOG.md`
-heading equals `VERSION`. Each violation prints `version-axis=<rule>` and exits
-1. Before the release PR the changelog does not exist yet, so a missing changelog
-is a typed skip (`version-axis=skipped no-changelog`) in the gate; at publish it
-is a failure (`--require-changelog`), because the release PR creates the heading.
+heading equals `VERSION`. The notes match accepts a version followed by a
+sentence period but still rejects a version embedded in a longer number. The
+changelog parser extracts the heading token generically and validates it with
+the one grammar from `tools/version.sh`, so it carries no second version shape.
+Each violation prints `version-axis=<rule>` and exits 1. An empty `--tag=` is a
+usage error rather than a skipped comparison. Before the release PR the changelog
+does not exist yet, so a missing changelog is a typed skip
+(`version-axis=skipped no-changelog`) in the gate; at publish it is a failure
+(`--require-changelog`), because the release PR creates the heading.
 
 `tools/publish-release.sh` runs the axis check with the current tag and
 `--require-changelog` before any release write, so a tag, notes or changelog
 mismatch is refused before `gh release create`. The release title is the fixed
 form `Ovadrive $TAG` and the body is the reviewed `RELEASE-NOTES.md`. The live
-`0.6.0` `VERSION`, `CHANGELOG.md` and notes values are produced by the release
-PR, not pre-set by this phase.
+`0.6.0` `VERSION`, `CHANGELOG.md` and notes values were produced by the 0.6.0
+release and now coincide; a later release updates them through its release PR.
 
-
-prints how many times real time it ran: build it with `-std=c11 -O2 -Isrc`
-beside the three machine sources and run `machine-speed MILLISECONDS`, in guest
-time. Packaging runs it and records the line with the host load. It is not a
-game or firmware figure, and no gate fails on its value.
+`tools/machine-speed.c` prints how many times real time it ran: build it with
+`-std=c11 -O2 -Isrc` beside the machine sources and run
+`machine-speed MILLISECONDS`, in guest time. Packaging runs it and records the
+line with the host load. It is not a game or firmware figure, and no gate fails
+on its value.
 
 Pull requests and releases also run the packaged core in a headless RetroArch,
 built from a pinned commit by `tools/build-retroarch.sh`, and judge the

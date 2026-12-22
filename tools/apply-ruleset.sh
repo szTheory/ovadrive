@@ -7,8 +7,10 @@
 # the tracked file and prints ruleset=ok or ruleset=drift reason=<typed>.
 # --apply is idempotent: it creates the ruleset when absent and updates the
 # same id when present. It refuses a context that never posted. It refuses to
-# touch classic protection unless --replace-classic is passed, and then deletes
-# classic protection before applying.
+# touch classic protection unless --replace-classic is passed, and then writes
+# and verifies the ruleset before deleting classic protection, so a failed write
+# never leaves main unprotected. The tracked policy is validated offline before
+# any live call.
 #
 # REPO (owner/name) comes from the environment or gh repo view. GH names the
 # command (default gh) so a witness can substitute a stub, and RULESET_FILE
@@ -23,20 +25,41 @@ usage() {
 
 mode=
 replace_classic=0
+check_seen=0
+apply_seen=0
 for arg in "$@"; do
     case $arg in
-        --check) mode=check ;;
-        --apply) mode=apply ;;
+        --check) check_seen=1 ;;
+        --apply) apply_seen=1 ;;
         --replace-classic) replace_classic=1 ;;
         *) usage ;;
     esac
 done
+# The flags are mutually exclusive; last-wins would silently turn a read-only
+# check into a write.
+if [ "$check_seen" -eq 1 ] && [ "$apply_seen" -eq 1 ]; then
+    usage
+fi
+if [ "$check_seen" -eq 1 ]; then
+    mode=check
+fi
+if [ "$apply_seen" -eq 1 ]; then
+    mode=apply
+fi
 [ -n "$mode" ] || usage
 
 gh=${GH:-gh}
 file=${RULESET_FILE:-.github/rulesets/main.json}
 if [ ! -f "$file" ]; then
     printf 'ruleset=error reason=missing-file\n' >&2
+    exit 1
+fi
+
+# Validate the tracked policy offline before any GitHub call, so a weakened or
+# malformed file cannot be applied from a local --apply.
+script_dir=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
+if ! sh "$script_dir/check-ruleset.sh" "$file" >/dev/null 2>&1; then
+    printf 'ruleset=error reason=policy\n' >&2
     exit 1
 fi
 
@@ -120,10 +143,18 @@ except (OSError, ValueError):
 want_rules = rules_of(want)
 live_rules = rules_of(live)
 
+if live.get("name") != want.get("name"):
+    fail("name")
+if live.get("target") != want.get("target"):
+    fail("target")
 if live.get("enforcement") != want.get("enforcement"):
     fail("enforcement")
 if live.get("bypass_actors") != want.get("bypass_actors"):
     fail("bypass")
+want_ref = (want.get("conditions") or {}).get("ref_name")
+live_ref = (live.get("conditions") or {}).get("ref_name")
+if live_ref != want_ref:
+    fail("ref-name")
 
 want_checks = parameters(want_rules.get("required_status_checks")).get(
     "required_status_checks", []
@@ -133,6 +164,15 @@ live_checks = parameters(live_rules.get("required_status_checks")).get(
 )
 if live_checks != want_checks:
     fail("context")
+
+want_strict = parameters(want_rules.get("required_status_checks")).get(
+    "strict_required_status_checks_policy"
+)
+live_strict = parameters(live_rules.get("required_status_checks")).get(
+    "strict_required_status_checks_policy"
+)
+if live_strict != want_strict:
+    fail("strict")
 
 if "deletion" in want_rules and "deletion" not in live_rules:
     fail("deletion")
@@ -185,6 +225,7 @@ protection_status=0
 "$gh" api "/repos/$REPO/branches/main/protection" \
     >"$scratch/protection.json" 2>"$scratch/protection.err" ||
     protection_status=$?
+classic_present=0
 if [ "$protection_status" -ne 0 ]; then
     if ! grep -q '404' "$scratch/protection.err"; then
         printf 'ruleset=error reason=protection-read\n' >&2
@@ -194,7 +235,7 @@ elif [ "$replace_classic" -ne 1 ]; then
     printf 'ruleset=refused reason=classic-protection-present\n'
     exit 1
 else
-    "$gh" api -X DELETE "/repos/$REPO/branches/main/protection" >/dev/null
+    classic_present=1
 fi
 
 if ! id=$(ruleset_id); then
@@ -202,8 +243,36 @@ if ! id=$(ruleset_id); then
     exit 1
 fi
 if [ -z "$id" ]; then
-    "$gh" api -X POST "/repos/$REPO/rulesets" --input "$file" >/dev/null
+    created=$("$gh" api -X POST "/repos/$REPO/rulesets" --input "$file") || {
+        printf 'ruleset=error reason=ruleset-create\n' >&2
+        exit 1
+    }
+    id=$(printf '%s\n' "$created" | python3 -I -c \
+        'import json, sys; print(json.load(sys.stdin).get("id", ""))' \
+        2>/dev/null || :)
+    if [ -z "$id" ]; then
+        printf 'ruleset=error reason=ruleset-create\n' >&2
+        exit 1
+    fi
 else
-    "$gh" api -X PUT "/repos/$REPO/rulesets/$id" --input "$file" >/dev/null
+    "$gh" api -X PUT "/repos/$REPO/rulesets/$id" --input "$file" >/dev/null || {
+        printf 'ruleset=error reason=ruleset-update\n' >&2
+        exit 1
+    }
+fi
+
+# Verify the written ruleset before removing classic protection, so a failed or
+# weakened write never leaves main unprotected.
+if ! "$gh" api "/repos/$REPO/rulesets/$id" >"$scratch/written.json"; then
+    printf 'ruleset=error reason=ruleset-verify\n' >&2
+    exit 1
+fi
+if ! reason=$(compare_policy "$file" "$scratch/written.json"); then
+    printf 'ruleset=error reason=ruleset-verify\n' >&2
+    exit 1
+fi
+
+if [ "$classic_present" -eq 1 ]; then
+    "$gh" api -X DELETE "/repos/$REPO/branches/main/protection" >/dev/null
 fi
 printf 'ruleset=applied\n'

@@ -26,14 +26,25 @@ workflow=$root/.github/workflows/release-please.yml
 expected_sha=$(git -C "$repo_root" rev-parse 'v0.5.1^{commit}' 2>/dev/null) ||
     rule bootstrap-sha
 
+# The manifest must name the last released version, so it is compared to VERSION
+# rather than to a literal seed. The 0.5.0 seed was the bootstrap value that made
+# the first release-please version 0.6.0; it is history, not the live invariant.
+version=$(sed -n '1p' "$root/VERSION" 2>/dev/null || :)
+[ -n "$version" ] || rule manifest
+
 # The JSON rules run in one isolated interpreter. It prints the rule name and
 # exits 1 on the first violation; an empty or unparseable result is a JSON
 # failure so a crash cannot pass silently.
-config_rule=$(python3 -I - "$config" "$manifest" "$expected_sha" <<'PY'
+config_rule=$(python3 -I - "$config" "$manifest" "$expected_sha" "$version" <<'PY'
 import json
 import sys
 
-config_path, manifest_path, expected_sha = sys.argv[1], sys.argv[2], sys.argv[3]
+config_path, manifest_path, expected_sha, version = (
+    sys.argv[1],
+    sys.argv[2],
+    sys.argv[3],
+    sys.argv[4],
+)
 
 
 def fail(name):
@@ -91,7 +102,7 @@ try:
         manifest = json.load(handle)
 except Exception:
     fail("manifest")
-if manifest != {".": "0.5.0"}:
+if manifest != {".": version}:
     fail("manifest")
 
 sys.exit(0)
@@ -101,11 +112,17 @@ PY
 grep -Eq '^  push:$' "$workflow" || rule workflow-trigger
 grep -Eq '^    branches: \[main\]$' "$workflow" || rule workflow-trigger
 [ "$(awk '/^jobs:$/ { jobs = 1; next }
-          jobs && /^  [a-z][a-z0-9-]*:$/ { count++ }
+          jobs && /^  [A-Za-z_][A-Za-z0-9_-]*:$/ { count++ }
           END { print count + 0 }' "$workflow")" -eq 1 ] ||
     rule workflow-jobs
+grep -Eq '^  release-please:$' "$workflow" || rule workflow-job-name
 grep -Eq '^  contents: write$' "$workflow" || rule workflow-permissions
 grep -Eq '^  pull-requests: write$' "$workflow" || rule workflow-permissions
+# The release PR must be opened with a token other than the workflow
+# GITHUB_TOKEN, because GitHub suppresses pull_request runs for events it
+# creates. The expression falls back to github.token when the secret is unset.
+grep -Eq '^[[:space:]]+token:[[:space:]]*\$\{\{ secrets\.RELEASE_PLEASE_TOKEN' \
+    "$workflow" || rule workflow-token
 grep -Eq 'uses: googleapis/release-please-action@[0-9a-f]{40}([[:space:]]|$)' \
     "$workflow" || rule workflow-pin
 grep -Eq '^    timeout-minutes: 10$' "$workflow" || rule workflow-timeout

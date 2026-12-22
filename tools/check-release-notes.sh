@@ -35,12 +35,13 @@ grep -qi 'authored content only' RELEASE-NOTES.md || rule notes-authored
 # missing or empty value cannot match anything. The pattern's leading boundary
 # is start-of-line or one character outside [0-9A-Za-z.], so a v-prefixed or
 # digit-adjacent mention of an earlier version cannot satisfy it; the trailing
-# boundary excludes a digit or dot, so 0.1 cannot match inside 0.1.1.
+# boundary accepts a sentence period but still rejects a digit or a dot followed
+# by a digit, so 0.1 cannot match inside 0.1.1 or 0.1.0.
 version=$(version_read "$root")
 printf '%s\n' "$version" | grep -Eq "$ovadrive_version_regex" ||
     rule notes-version
 escaped=$(printf '%s' "$version" | sed 's/\./\\./g')
-grep -Eq "(^|[^0-9A-Za-z.])${escaped}([^0-9.]|\$)" RELEASE-NOTES.md ||
-    rule notes-version
+grep -Eq "(^|[^0-9A-Za-z.])${escaped}([^0-9.]|\.[^0-9]|\.\$|\$)" \
+    RELEASE-NOTES.md || rule notes-version
 
 exit 0

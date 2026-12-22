@@ -19,5 +19,11 @@ jobs:
       # Pinned to the reviewed v4.4.1 release commit; never a tag or branch.
       - uses: googleapis/release-please-action@5c625bfb5d1ff62eadeeb3772007f7f66fdcf071 # v4.4.1
         with:
+          # A release PR opened with the workflow GITHUB_TOKEN does not trigger
+          # the pull_request workflows, so the required check and auto-merge
+          # never run. RELEASE_PLEASE_TOKEN is a fine-grained PAT with
+          # contents:write and pull-requests:write; github.token is the
+          # fallback when the secret is unset.
+          token: ${{ secrets.RELEASE_PLEASE_TOKEN || github.token }}
           config-file: release-please-config.json
           manifest-file: .release-please-manifest.json

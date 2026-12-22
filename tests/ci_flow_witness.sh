@@ -29,7 +29,7 @@ list_jobs() {
     awk '
         /^jobs:$/ { injobs=1; next }
         injobs && /^[^ ]/ { injobs=0 }
-        injobs && /^  [a-z0-9-]+:$/ {
+        injobs && /^  [A-Za-z_][A-Za-z0-9_-]*:$/ {
             name=$0; sub(/^  /, "", name); sub(/:$/, "", name); print name
         }
     ' "$1"
@@ -39,7 +39,7 @@ list_jobs() {
 job_block() {
     awk -v job="$2" '
         $0 == "  " job ":" { inblock=1; next }
-        inblock && /^  [a-z0-9-]+:$/ { exit }
+        inblock && /^  [A-Za-z_][A-Za-z0-9_-]*:$/ { exit }
         inblock { print }
     ' "$1"
 }
@@ -101,6 +101,8 @@ grep -Fq -- '--merge' "$aggregator" || fail "the auto-merge is not a merge commi
 if grep -Eq -- '--squash|--rebase' "$aggregator"; then
     fail "the auto-merge uses squash or rebase"
 fi
+grep -Fq "github.event.pull_request.head.ref == 'release-please--branches--main'" \
+    "$aggregator" || fail "the auto-merge does not match the exact release-please ref"
 needs=$(sed -n 's/^    needs: \[\(.*\)\]$/\1/p' "$aggregator")
 case ",$(printf '%s' "$needs" | tr -d ' ')," in
     *",title,"*) ;;
@@ -113,8 +115,9 @@ pass ci-automerge-exact-head
 
 # Every job in the aggregator and the release workflow carries a measured bound.
 # A reusable-workflow caller cannot carry timeout-minutes (GitHub rejects it);
-# its timeout belongs on the reusable workflow's own jobs.
-for file in "$aggregator" "$release"; do
+# its timeout belongs on the reusable workflow's own jobs, so the called
+# workflows are checked directly too.
+for file in "$aggregator" "$release" "$workflows/retroarch.yml"; do
     for job in $(list_jobs "$file"); do
         block=$(job_block "$file" "$job")
         printf '%s\n' "$block" | grep -Eq '^    uses:' && continue
@@ -133,6 +136,7 @@ make_lint_tree() {
     mkdir -p "$tree/.github/workflows"
     cp "$aggregator" "$tree/.github/workflows/public-history.yml"
     cp "$workflows/platforms.yml" "$tree/.github/workflows/platforms.yml"
+    cp "$workflows/retroarch.yml" "$tree/.github/workflows/retroarch.yml"
     printf '%s' "$tree"
 }
 
@@ -166,6 +170,11 @@ elif mode == "path-filter":
 elif mode == "unmarked-job":
     t = t.rstrip("\n") + (
         "\n\n  extra-job:\n    runs-on: ubuntu-latest\n"
+        "    timeout-minutes: 5\n    steps:\n      - run: 'true'\n"
+    )
+elif mode == "job-id-shape":
+    t = t.rstrip("\n") + (
+        "\n\n  extra_job:\n    runs-on: ubuntu-latest\n"
         "    timeout-minutes: 5\n    steps:\n      - run: 'true'\n"
     )
 else:
@@ -234,4 +243,66 @@ tree=$(make_lint_tree unmarked-job)
 mutate_aggregator "$tree" unmarked-job
 expect_rule "$tree" missing-need
 pass ci-lint-unmarked-job
+
+# A job ID with an underscore is still discovered and must join needs.
+tree=$(make_lint_tree job-id-shape)
+mutate_aggregator "$tree" job-id-shape
+expect_rule "$tree" missing-need
+pass ci-lint-job-id-shape
+
+# A *.yaml workflow is discovered, not only *.yml.
+tree=$(make_lint_tree yaml-discovery)
+cat >"$tree/.github/workflows/extra.yaml" <<'YAML'
+name: Extra
+on:
+  pull_request:
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - run: 'true'
+YAML
+expect_rule "$tree" missing-need
+pass ci-lint-yaml-discovery
+
+# A flow-style trigger is discovered as a pull-request workflow.
+tree=$(make_lint_tree flow-trigger)
+cat >"$tree/.github/workflows/flow.yml" <<'YAML'
+name: Flow
+on: [push, pull_request]
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - run: 'true'
+YAML
+expect_rule "$tree" missing-need
+pass ci-lint-flow-trigger
+
+# pull_request_target is a pull-request workflow too.
+tree=$(make_lint_tree pull-request-target)
+cat >"$tree/.github/workflows/target.yml" <<'YAML'
+name: Target
+on:
+  pull_request_target:
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - run: 'true'
+YAML
+expect_rule "$tree" missing-need
+pass ci-lint-pull-request-target
+
+# A called local reusable workflow is followed: removing its timeout fails.
+tree=$(make_lint_tree reusable-timeout)
+grep -v '^    timeout-minutes: 20$' "$tree/.github/workflows/retroarch.yml" \
+    >"$tree/.github/workflows/retroarch.yml.tmp"
+mv "$tree/.github/workflows/retroarch.yml.tmp" \
+    "$tree/.github/workflows/retroarch.yml"
+expect_rule "$tree" missing-timeout
+pass ci-lint-reusable-timeout
 

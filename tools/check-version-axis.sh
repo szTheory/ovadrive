@@ -24,6 +24,7 @@ while [ "$#" -gt 0 ]; do
             ;;
         --tag=*)
             tag=${1#--tag=}
+            [ -n "$tag" ] || { printf 'version-axis=usage\n' >&2; exit 2; }
             shift
             ;;
         --require-changelog)
@@ -52,8 +53,11 @@ fi
 
 [ -f "$root/RELEASE-NOTES.md" ] || axis_rule notes
 escaped=$(printf '%s' "$version" | sed 's/\./\\./g')
-grep -Eq "(^|[^0-9A-Za-z.])${escaped}([^0-9.]|\$)" "$root/RELEASE-NOTES.md" ||
-    axis_rule notes
+# The trailing boundary accepts sentence punctuation: a period directly after
+# the version is a terminator, but a digit (or another dot followed by a digit)
+# still rejects 0.6.0 inside 0.6.01 or 0.6.0.1.
+grep -Eq "(^|[^0-9A-Za-z.])${escaped}([^0-9.]|\.[^0-9]|\.\$|\$)" \
+    "$root/RELEASE-NOTES.md" || axis_rule notes
 
 changelog=${CHANGELOG_FILE:-CHANGELOG.md}
 case $changelog in
@@ -69,9 +73,17 @@ if [ ! -f "$changelog_path" ]; then
 fi
 
 # The first "##" heading that carries a MAJOR.MINOR[.PATCH] version, bracketed
-# or bare, must equal VERSION.
-top=$(sed -n 's/^##[[:space:]][[:space:]]*\[*\([0-9][0-9]*\.[0-9][0-9]*\(\.[0-9][0-9]*\)\{0,1\}\).*/\1/p' \
-    "$changelog_path" | sed -n '1p')
+# or bare, must equal VERSION. The candidate token is extracted generically and
+# validated against the one grammar from tools/version.sh, so the parser carries
+# no second copy of the version shape.
+top=
+for token in $(sed -n 's/^##[[:space:]][[:space:]]*\[\{0,1\}\([^][:space:]()]*\).*/\1/p' \
+    "$changelog_path"); do
+    if printf '%s\n' "$token" | grep -Eq "$ovadrive_version_regex"; then
+        top=$token
+        break
+    fi
+done
 [ -n "$top" ] || axis_rule changelog
 [ "$top" = "$version" ] || axis_rule changelog
 
