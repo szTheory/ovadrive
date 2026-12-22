@@ -178,3 +178,29 @@ PY
         fail "the two-archive refusal is not typed: $glob_out"
     pass capture-glob-two-archives-refused
 fi
+
+if [ "$fast" = no ]; then
+    # --- the single-source archive-name check ---------------------------
+    tree=$scratch/archive-name-tree
+    mkdir -p "$tree/tools" "$tree/.github/workflows"
+    cp tools/*.sh tools/*.py "$tree/tools/"
+    cp .github/workflows/* "$tree/.github/workflows/"
+    if ! sh tools/check-archive-name.sh "$tree" >"$scratch/archive-name.log" 2>&1; then
+        cat "$scratch/archive-name.log" >&2
+        fail "the single-source check rejected a clean scratch tree"
+    fi
+    pass archive-name-single-source-clean
+
+    planted='ovadrive-preview-0.0.0-linux-x86_64.tar.gz'
+    printf 'asset=%s\n' "$planted" >"$tree/tools/planted.sh"
+    second_status=0
+    second_out=$(sh tools/check-archive-name.sh "$tree" 2>&1) || second_status=$?
+    [ "$second_status" -eq 1 ] ||
+        fail "the single-source check accepted a planted literal"
+    [ "$second_out" = 'archive-name=second-literal' ] ||
+        fail "the planted literal was not typed: $second_out"
+    rm "$tree/tools/planted.sh"
+    sh tools/check-archive-name.sh "$tree" >/dev/null 2>&1 ||
+        fail "the single-source check failed after the planted literal was removed"
+    pass archive-name-second-literal-refused
+fi

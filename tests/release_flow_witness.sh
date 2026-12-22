@@ -242,7 +242,7 @@ pass version-axis-skip
 # a draft when none exists. The stub gh answers `release view` from STUB_VIEW.
 pub=$scratch/publish
 mkdir -p "$pub/good"
-asset=ovadrive-preview-linux-x86_64.tar.gz
+asset=$(sh tools/archive-name.sh)
 printf 'authored stand-in archive\n' >"$pub/good/$asset"
 if command -v sha256sum >/dev/null 2>&1; then
     digest=$(sha256sum "$pub/good/$asset")

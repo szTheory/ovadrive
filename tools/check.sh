@@ -1047,7 +1047,7 @@ stage_end
 stage_begin publish
 (
     good=$scratch/publish/good
-    asset=ovadrive-preview-linux-x86_64.tar.gz
+    asset=$(sh tools/archive-name.sh)
     mkdir -p "$good"
     printf '%s\n' 'authored stand-in archive' >"$good/$asset"
     if command -v sha256sum >/dev/null 2>&1; then
@@ -1417,6 +1417,11 @@ hits=$(grep -l -F -- "$version_regex_core" \
     exit 1
 }
 pass version-source-single
+
+# The archive name has one source: a second literal in a tool or workflow fails
+# with archive-name=second-literal, and an artifact label is exempt.
+sh tools/check-archive-name.sh
+pass archive-name-single-source
 
 # The one version axis: tag, VERSION, the changelog heading and the notes must
 # agree. The real tree has a changelog, so this is a live check; a scratch tree

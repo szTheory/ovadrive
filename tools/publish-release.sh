@@ -16,7 +16,7 @@ refuse() {
 }
 
 dir=${1:?usage: publish-release.sh ASSET_DIR}
-archive=ovadrive-preview-linux-x86_64.tar.gz
+archive=$(sh "$script_dir/archive-name.sh")
 checksum=$archive.sha256
 evidence=$archive.evidence.txt
 

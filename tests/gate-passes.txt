@@ -368,6 +368,9 @@ analyzer-planted-control
 another instance keeps its own KING memory
 another instance keeps its own encoder select
 archive-name-platform-refused
+archive-name-second-literal-refused
+archive-name-single-source
+archive-name-single-source-clean
 archive-name-versioned
 authored reset reaches independent RAM marker
 authored seam content delivers 512x480 at pitch 2048

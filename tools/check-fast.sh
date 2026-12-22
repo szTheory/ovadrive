@@ -68,6 +68,7 @@ sh tools/check-ruleset.sh .github/rulesets/main.json
 sh tools/check-ci-required.sh
 sh tools/check-release-config.sh
 sh tools/check-release-workflow.sh
+sh tools/check-archive-name.sh
 stage_end
 
 stage_begin version

@@ -65,6 +65,18 @@ To build the Linux x86-64 preview from a clean checkout, run
 checksum and evidence together after smoke checks pass; `OUTPUT_DIR` must not
 already exist.
 
+The archive name is the one helper's: `tools/archive-name.sh` reads `VERSION`
+and prints `ovadrive-preview-<version>-linux-x86_64.tar.gz`. The package, the
+publish step, the capture and both workflow uploads consume that helper or a
+glob, so no second literal can drift. `tools/deterministic-archive.py` writes a
+byte-sorted tar whose members are numeric-owner 0/0 with an epoch mtime in an
+unnamed, zero-timestamp gzip stream (the `gzip -n` equivalent); the release
+workflow builds the package twice into `dist/preview-a` and `dist/preview-b`
+and compares the `.sha256` files. `tools/check-archive-name.sh` fails a second
+literal offline in both gates. The next release's `RELEASE-NOTES.md` must use
+the helper's name; `tools/check-version-axis.sh` already forces the notes
+version to match `VERSION`.
+
 ## Host core build and fast checks
 
 Build the host core and its generated `.info` with one command:
