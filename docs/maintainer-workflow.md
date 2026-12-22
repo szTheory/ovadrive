@@ -332,11 +332,11 @@ prerelease in the same write is required because GitHub will not mark a
 prerelease as latest. Because `needs` makes
 promotion unreachable until the capture passes, a failed check leaves the
 release as a prerelease and the previous latest release untouched. A second run
-of the same tag changes nothing: a published-latest re-run prints
-`publish=unchanged` and writes nothing, and a published-prerelease re-run
-re-verifies and promotes without re-uploading. The only way to move a published
-prerelease to latest is the normal train's verify-then-promote path; the
-recovery dispatch refuses an already-published release. A dry run
+of the same tag changes nothing: a published-latest re-run resolves as
+`release=unchanged` and skips the publish job, and a published-prerelease
+re-run re-verifies and promotes without re-uploading. The only way to move a
+published prerelease to latest is the normal train's verify-then-promote path;
+the recovery dispatch refuses an already-published release. A dry run
 (`DRY_RUN=true`) performs the reads and the asset validation, prints
 `publish=dry-run state=<state>` and writes nothing.
 
@@ -449,10 +449,11 @@ downloaded checksum and evidence before anything else and refuses a missing note
 file. It never creates a release: release-please owns the draft. For a `draft` it
 uploads the three missing assets, sets the reviewed body and fixed title, and
 moves the draft to a prerelease that is not latest; a same-named asset with a
-different digest is refused `publish=asset-exists`. A published latest re-run is
-a no-op (`publish=unchanged`), and the recovery dispatch refuses an
-already-published release (`release=already-published`), because a defect is a
-new version. The body is the tracked `RELEASE-NOTES.md`, so the published wording
+different digest is refused `publish=asset-exists`. A published latest re-run
+resolves as `release=unchanged` and skips the publish job, and the recovery
+dispatch refuses an already-published release (`release=already-published`),
+because a defect is a new version. The body is the tracked `RELEASE-NOTES.md`,
+so the published wording
 is the reviewed file rather than generated notes. The recovery dispatch's
 `dry_run` input defaults to true, writes nothing and reports
 `publish=dry-run state=<state>`; the normal `workflow_run` path publishes without
