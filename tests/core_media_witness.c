@@ -33,13 +33,18 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
+/* Path buffers hold a 4096-byte base directory plus a suffix, so the
+ * derived buffers are larger than the base to keep GCC -Wformat-truncation
+ * quiet without a truncating cast. */
+#define DISC_PATH_SIZE 8192U
+
 #define IMAGE_SECTORS 4U
 #define OVB_HEADER_SIZE 16U
 
 static unsigned test_number;
 static unsigned failures;
 static bool quiet;
-static char scratch_root[4096];
+static char scratch_root[DISC_PATH_SIZE];
 static char system_dir[sizeof(scratch_root) + 32];
 
 struct host_state {
@@ -73,7 +78,7 @@ static void report_test(const char *name, bool passed, const char *detail)
     }
 }
 
-static bool make_scratch(char path[4096])
+static bool make_scratch(char path[DISC_PATH_SIZE])
 {
     const char *tmp = getenv("TMPDIR");
     unsigned attempt;
@@ -82,9 +87,9 @@ static bool make_scratch(char path[4096])
         tmp = "/tmp";
     }
     for (attempt = 0U; attempt < 100U; ++attempt) {
-        int printed = snprintf(path, 4096, "%s/ovadrive-core-media-%ld-%u", tmp,
+        int printed = snprintf(path, DISC_PATH_SIZE, "%s/ovadrive-core-media-%ld-%u", tmp,
                                (long)getpid(), attempt);
-        if (printed <= 0 || (size_t)printed >= 4096) {
+        if (printed <= 0 || (size_t)printed >= DISC_PATH_SIZE) {
             return false;
         }
         if (mkdir(path, 0700) == 0) {
@@ -103,7 +108,7 @@ static void remove_tree(const char *path)
         return;
     }
     while ((entry = readdir(directory)) != NULL) {
-        char child[4096];
+        char child[DISC_PATH_SIZE];
         struct stat info;
         int printed;
 
@@ -361,13 +366,13 @@ static bool load_data(const uint8_t *bytes, size_t size)
     return retro_load_game(&game);
 }
 
-static bool cue_paths(char cue[4096], char bin[4096])
+static bool cue_paths(char cue[DISC_PATH_SIZE], char bin[DISC_PATH_SIZE])
 {
-    int cue_printed = snprintf(cue, 4096, "%s/disc.cue", scratch_root);
-    int bin_printed = snprintf(bin, 4096, "%s/disc.bin", scratch_root);
+    int cue_printed = snprintf(cue, DISC_PATH_SIZE, "%s/disc.cue", scratch_root);
+    int bin_printed = snprintf(bin, DISC_PATH_SIZE, "%s/disc.bin", scratch_root);
 
-    return cue_printed > 0 && (size_t)cue_printed < 4096 &&
-           bin_printed > 0 && (size_t)bin_printed < 4096;
+    return cue_printed > 0 && (size_t)cue_printed < DISC_PATH_SIZE &&
+           bin_printed > 0 && (size_t)bin_printed < DISC_PATH_SIZE;
 }
 
 static bool test_system_contract(void)
@@ -387,8 +392,8 @@ static bool test_system_contract(void)
 
 static bool test_cue_path_loads(void)
 {
-    char cue[4096];
-    char bin[4096];
+    char cue[DISC_PATH_SIZE];
+    char bin[DISC_PATH_SIZE];
 
     if (!cue_paths(cue, bin) || !write_zero_bios() || !write_image(bin) ||
         !write_cue(cue, "disc.bin")) {
@@ -407,8 +412,8 @@ static bool test_cue_path_loads(void)
 
 static bool test_bare_bin_refuses(void)
 {
-    char cue[4096];
-    char bin[4096];
+    char cue[DISC_PATH_SIZE];
+    char bin[DISC_PATH_SIZE];
 
     if (!cue_paths(cue, bin)) {
         return false;
@@ -503,8 +508,8 @@ static bool test_ovm_path_loads(void)
  * the typed token with no path. Restores the zero BIOS afterwards. */
 static bool bios_refusal(const char *token, void (*setup)(void))
 {
-    char cue[4096];
-    char bin[4096];
+    char cue[DISC_PATH_SIZE];
+    char bin[DISC_PATH_SIZE];
     bool refused;
 
     if (!cue_paths(cue, bin)) {
@@ -632,8 +637,8 @@ static bool test_blank_bram(void)
 
 static bool test_failed_replacement_preserves_session(void)
 {
-    char cue[4096];
-    char bin[4096];
+    char cue[DISC_PATH_SIZE];
+    char bin[DISC_PATH_SIZE];
     unsigned before;
 
     if (!cue_paths(cue, bin) || !write_zero_bios()) {
@@ -661,8 +666,8 @@ static bool test_failed_replacement_preserves_session(void)
  * view and still publish a frame. */
 static bool test_reset_reloads_disc_view(void)
 {
-    char cue[4096];
-    char bin[4096];
+    char cue[DISC_PATH_SIZE];
+    char bin[DISC_PATH_SIZE];
     unsigned before;
 
     if (!cue_paths(cue, bin) || !write_zero_bios()) {
@@ -686,8 +691,8 @@ static bool test_reset_reloads_disc_view(void)
 /* The polled word crosses into the machine on the CUE/OVB routes only. */
 static bool test_pad_injection(void)
 {
-    char cue[4096];
-    char bin[4096];
+    char cue[DISC_PATH_SIZE];
+    char bin[DISC_PATH_SIZE];
     char seam_path[sizeof(scratch_root) + 32];
     const struct pcfx_machine *active;
     uint8_t *rom;

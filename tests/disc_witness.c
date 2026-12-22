@@ -11,6 +11,11 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
+/* Path buffers hold a 4096-byte base directory plus a suffix, so the
+ * derived buffers are larger than the base to keep GCC -Wformat-truncation
+ * quiet without a truncating cast. */
+#define DISC_PATH_SIZE 8192U
+
 static unsigned test_number;
 static unsigned failures;
 static bool quiet;
@@ -40,7 +45,7 @@ static void report_test(const char *name, bool passed, const char *detail)
     }
 }
 
-static bool make_scratch(char path[4096])
+static bool make_scratch(char path[DISC_PATH_SIZE])
 {
     const char *tmp = getenv("TMPDIR");
     unsigned attempt;
@@ -49,9 +54,9 @@ static bool make_scratch(char path[4096])
         tmp = "/tmp";
     }
     for (attempt = 0U; attempt < 100U; ++attempt) {
-        int printed = snprintf(path, 4096, "%s/ovadrive-disc-%ld-%u", tmp,
+        int printed = snprintf(path, DISC_PATH_SIZE, "%s/ovadrive-disc-%ld-%u", tmp,
                                (long)getpid(), attempt);
-        if (printed <= 0 || (size_t)printed >= 4096) {
+        if (printed <= 0 || (size_t)printed >= DISC_PATH_SIZE) {
             return false;
         }
         if (mkdir(path, 0700) == 0) {
@@ -61,16 +66,16 @@ static bool make_scratch(char path[4096])
     return false;
 }
 
-static bool begin_case(const char *root, const char *name, char dir[4096])
+static bool begin_case(const char *root, const char *name, char dir[DISC_PATH_SIZE])
 {
-    int printed = snprintf(dir, 4096, "%s/%s", root, name);
-    return printed > 0 && (size_t)printed < 4096 && mkdir(dir, 0700) == 0;
+    int printed = snprintf(dir, DISC_PATH_SIZE, "%s/%s", root, name);
+    return printed > 0 && (size_t)printed < DISC_PATH_SIZE && mkdir(dir, 0700) == 0;
 }
 
-static void case_paths(const char *dir, char cue[4096], char bin[4096])
+static void case_paths(const char *dir, char cue[DISC_PATH_SIZE], char bin[DISC_PATH_SIZE])
 {
-    (void)snprintf(cue, 4096, "%s/disc.cue", dir);
-    (void)snprintf(bin, 4096, "%s/disc.bin", dir);
+    (void)snprintf(cue, DISC_PATH_SIZE, "%s/disc.cue", dir);
+    (void)snprintf(bin, DISC_PATH_SIZE, "%s/disc.bin", dir);
 }
 
 static bool write_bytes(const char *path, const void *bytes, size_t size)
@@ -240,7 +245,7 @@ static void remove_tree(const char *path)
         return;
     }
     while ((entry = readdir(directory)) != NULL) {
-        char child[4096];
+        char child[DISC_PATH_SIZE];
         struct stat info;
         int printed;
 
@@ -264,9 +269,9 @@ static void remove_tree(const char *path)
 
 static void test_mode1_end_to_end(const char *root)
 {
-    char dir[4096];
-    char cue[4096];
-    char bin[4096];
+    char dir[DISC_PATH_SIZE];
+    char cue[DISC_PATH_SIZE];
+    char bin[DISC_PATH_SIZE];
     uint8_t out0[PCFX_DISC_USER_SIZE];
     uint8_t out1[PCFX_DISC_USER_SIZE];
     uint8_t out2[PCFX_DISC_USER_SIZE];
@@ -300,9 +305,9 @@ static void test_mode1_end_to_end(const char *root)
 
 static void test_quoted_file(const char *root)
 {
-    char dir[4096];
-    char cue[4096];
-    char bin[4096];
+    char dir[DISC_PATH_SIZE];
+    char cue[DISC_PATH_SIZE];
+    char bin[DISC_PATH_SIZE];
     uint8_t out[PCFX_DISC_USER_SIZE];
     struct ovadrive_media media;
     enum pcfx_disc_refusal reason = PCFX_DISC_OK;
@@ -326,9 +331,9 @@ static void test_quoted_file(const char *root)
 
 static void test_mode2_form1(const char *root)
 {
-    char dir[4096];
-    char cue[4096];
-    char bin[4096];
+    char dir[DISC_PATH_SIZE];
+    char cue[DISC_PATH_SIZE];
+    char bin[DISC_PATH_SIZE];
     uint8_t out0[PCFX_DISC_USER_SIZE];
     uint8_t out1[PCFX_DISC_USER_SIZE];
     uint8_t out2[PCFX_DISC_USER_SIZE];
@@ -357,9 +362,9 @@ static void test_mode2_form1(const char *root)
 
 static void test_pregap_index(const char *root)
 {
-    char dir[4096];
-    char cue[4096];
-    char bin[4096];
+    char dir[DISC_PATH_SIZE];
+    char cue[DISC_PATH_SIZE];
+    char bin[DISC_PATH_SIZE];
     uint8_t out0[PCFX_DISC_USER_SIZE];
     uint8_t out1[PCFX_DISC_USER_SIZE];
     uint8_t out2[PCFX_DISC_USER_SIZE];
@@ -393,10 +398,10 @@ static void test_pregap_index(const char *root)
 
 static void test_mixed_mode(const char *root)
 {
-    char dir[4096];
-    char cue[4096];
-    char audio[4096];
-    char data[4096];
+    char dir[DISC_PATH_SIZE];
+    char cue[DISC_PATH_SIZE];
+    char audio[DISC_PATH_SIZE];
+    char data[DISC_PATH_SIZE];
     uint8_t out[PCFX_DISC_USER_SIZE];
     uint8_t last[PCFX_DISC_USER_SIZE];
     uint8_t below[PCFX_DISC_USER_SIZE];
@@ -450,9 +455,9 @@ static void test_mixed_mode(const char *root)
 
 static void test_quoted_spaced_file(const char *root)
 {
-    char dir[4096];
-    char cue[4096];
-    char bin[4096];
+    char dir[DISC_PATH_SIZE];
+    char cue[DISC_PATH_SIZE];
+    char bin[DISC_PATH_SIZE];
     uint8_t out[PCFX_DISC_USER_SIZE];
     struct ovadrive_media media;
     enum pcfx_disc_refusal reason = PCFX_DISC_OK;
@@ -480,9 +485,9 @@ static void test_quoted_spaced_file(const char *root)
 
 static void test_metadata(const char *root)
 {
-    char dir[4096];
-    char cue[4096];
-    char bin[4096];
+    char dir[DISC_PATH_SIZE];
+    char cue[DISC_PATH_SIZE];
+    char bin[DISC_PATH_SIZE];
     uint8_t out[PCFX_DISC_USER_SIZE];
     struct ovadrive_media media;
     enum pcfx_disc_refusal reason = PCFX_DISC_OK;
@@ -518,9 +523,9 @@ static void test_metadata(const char *root)
 
 static void test_indented_metadata(const char *root)
 {
-    char dir[4096];
-    char cue[4096];
-    char bin[4096];
+    char dir[DISC_PATH_SIZE];
+    char cue[DISC_PATH_SIZE];
+    char bin[DISC_PATH_SIZE];
     uint8_t out[PCFX_DISC_USER_SIZE];
     struct ovadrive_media media;
     enum pcfx_disc_refusal reason = PCFX_DISC_OK;
@@ -549,9 +554,9 @@ static void test_indented_metadata(const char *root)
 
 static void test_explicit_pregap(const char *root)
 {
-    char dir[4096];
-    char cue[4096];
-    char bin[4096];
+    char dir[DISC_PATH_SIZE];
+    char cue[DISC_PATH_SIZE];
+    char bin[DISC_PATH_SIZE];
     uint8_t out[PCFX_DISC_USER_SIZE];
     struct ovadrive_media media;
     enum pcfx_disc_refusal reason = PCFX_DISC_OK;
@@ -581,10 +586,10 @@ static void test_explicit_pregap(const char *root)
 
 static void test_postgap(const char *root)
 {
-    char dir[4096];
-    char cue[4096];
-    char audio[4096];
-    char data[4096];
+    char dir[DISC_PATH_SIZE];
+    char cue[DISC_PATH_SIZE];
+    char audio[DISC_PATH_SIZE];
+    char data[DISC_PATH_SIZE];
     uint8_t out[PCFX_DISC_USER_SIZE];
     struct ovadrive_media media;
     enum pcfx_disc_refusal reason = PCFX_DISC_OK;
@@ -620,9 +625,9 @@ static void test_postgap(const char *root)
 
 static void test_shared_file(const char *root)
 {
-    char dir[4096];
-    char cue[4096];
-    char bin[4096];
+    char dir[DISC_PATH_SIZE];
+    char cue[DISC_PATH_SIZE];
+    char bin[DISC_PATH_SIZE];
     uint8_t out[PCFX_DISC_USER_SIZE];
     uint8_t below[PCFX_DISC_USER_SIZE];
     uint8_t past[PCFX_DISC_USER_SIZE];
@@ -667,9 +672,9 @@ static void test_shared_file(const char *root)
  * audio sector is inside the file, so only the user-sector bound can refuse it. */
 static void test_data_then_audio(const char *root)
 {
-    char dir[4096];
-    char cue[4096];
-    char bin[4096];
+    char dir[DISC_PATH_SIZE];
+    char cue[DISC_PATH_SIZE];
+    char bin[DISC_PATH_SIZE];
     uint8_t out[PCFX_DISC_USER_SIZE];
     uint8_t past[PCFX_DISC_USER_SIZE];
     uint8_t sentinel[PCFX_DISC_USER_SIZE];
@@ -707,9 +712,9 @@ static void test_data_then_audio(const char *root)
 
 static void test_higher_indexes(const char *root)
 {
-    char dir[4096];
-    char cue[4096];
-    char bin[4096];
+    char dir[DISC_PATH_SIZE];
+    char cue[DISC_PATH_SIZE];
+    char bin[DISC_PATH_SIZE];
     uint8_t out[PCFX_DISC_USER_SIZE];
     struct ovadrive_media media;
     enum pcfx_disc_refusal reason = PCFX_DISC_OK;
@@ -738,10 +743,10 @@ static void test_higher_indexes(const char *root)
 
 static void test_two_data(const char *root)
 {
-    char dir[4096];
-    char cue[4096];
-    char first[4096];
-    char second[4096];
+    char dir[DISC_PATH_SIZE];
+    char cue[DISC_PATH_SIZE];
+    char first[DISC_PATH_SIZE];
+    char second[DISC_PATH_SIZE];
     uint8_t out[PCFX_DISC_USER_SIZE];
     uint8_t past[PCFX_DISC_USER_SIZE];
     uint8_t sentinel[PCFX_DISC_USER_SIZE];
@@ -785,9 +790,9 @@ static void test_two_data(const char *root)
  * read path: the checked read refuses it and leaves the output untouched. */
 static void test_read_sync_mismatch(const char *root)
 {
-    char dir[4096];
-    char cue[4096];
-    char bin[4096];
+    char dir[DISC_PATH_SIZE];
+    char cue[DISC_PATH_SIZE];
+    char bin[DISC_PATH_SIZE];
     uint8_t out[PCFX_DISC_USER_SIZE];
     uint8_t refused[PCFX_DISC_USER_SIZE];
     uint8_t sentinel[PCFX_DISC_USER_SIZE];
@@ -819,9 +824,9 @@ static void test_read_sync_mismatch(const char *root)
  * a bad sync ever reaches a read. */
 static void test_admission_sync_mismatch(const char *root)
 {
-    char dir[4096];
-    char cue[4096];
-    char bin[4096];
+    char dir[DISC_PATH_SIZE];
+    char cue[DISC_PATH_SIZE];
+    char bin[DISC_PATH_SIZE];
     bool passed;
 
     passed = begin_case(root, "admission-sync", dir);
@@ -837,8 +842,8 @@ static void test_admission_sync_mismatch(const char *root)
  * rather than silently mapped by a file-relative fallback. */
 static void test_zero_user_sectors(const char *root)
 {
-    char dir[4096];
-    char bin[4096];
+    char dir[DISC_PATH_SIZE];
+    char bin[DISC_PATH_SIZE];
     uint8_t out[PCFX_DISC_USER_SIZE];
     uint8_t sentinel[PCFX_DISC_USER_SIZE];
     struct pcfx_disc_view view;
@@ -874,9 +879,9 @@ static void test_zero_user_sectors(const char *root)
 
 static void test_zero_data(const char *root)
 {
-    char dir[4096];
-    char cue[4096];
-    char bin[4096];
+    char dir[DISC_PATH_SIZE];
+    char cue[DISC_PATH_SIZE];
+    char bin[DISC_PATH_SIZE];
     bool passed;
 
     passed = begin_case(root, "zero-data", dir);
@@ -890,10 +895,10 @@ static void test_zero_data(const char *root)
 
 static void test_stat_only_audio(const char *root)
 {
-    char dir[4096];
-    char cue[4096];
-    char audio[4096];
-    char data[4096];
+    char dir[DISC_PATH_SIZE];
+    char cue[DISC_PATH_SIZE];
+    char audio[DISC_PATH_SIZE];
+    char data[DISC_PATH_SIZE];
     uint8_t out[PCFX_DISC_USER_SIZE];
     struct ovadrive_media media;
     enum pcfx_disc_refusal reason = PCFX_DISC_OK;
@@ -929,9 +934,9 @@ static void test_stat_only_audio(const char *root)
 
 static void test_malformed_shape(const char *root)
 {
-    char dir[4096];
-    char cue[4096];
-    char bin[4096];
+    char dir[DISC_PATH_SIZE];
+    char cue[DISC_PATH_SIZE];
+    char bin[DISC_PATH_SIZE];
     bool passed;
 
     passed = begin_case(root, "malformed-shape", dir);
@@ -947,9 +952,9 @@ static void test_malformed_shape(const char *root)
 
 static void test_mode1_user_bit5(const char *root)
 {
-    char dir[4096];
-    char cue[4096];
-    char bin[4096];
+    char dir[DISC_PATH_SIZE];
+    char cue[DISC_PATH_SIZE];
+    char bin[DISC_PATH_SIZE];
     uint8_t out[PCFX_DISC_USER_SIZE];
     struct ovadrive_media media;
     enum pcfx_disc_refusal reason = PCFX_DISC_OK;
@@ -973,9 +978,9 @@ static void test_mode1_user_bit5(const char *root)
 
 static void test_mode_mismatch(const char *root)
 {
-    char dir[4096];
-    char cue[4096];
-    char bin[4096];
+    char dir[DISC_PATH_SIZE];
+    char cue[DISC_PATH_SIZE];
+    char bin[DISC_PATH_SIZE];
     bool passed;
 
     passed = begin_case(root, "mismatch", dir);
@@ -989,9 +994,9 @@ static void test_mode_mismatch(const char *root)
 
 static void test_form2(const char *root)
 {
-    char dir[4096];
-    char cue[4096];
-    char bin[4096];
+    char dir[DISC_PATH_SIZE];
+    char cue[DISC_PATH_SIZE];
+    char bin[DISC_PATH_SIZE];
     bool passed;
 
     passed = begin_case(root, "form2", dir);
@@ -1020,9 +1025,9 @@ static void test_mode_refusals(const char *root)
 
     for (index = 0; index < sizeof(cases) / sizeof(cases[0]); ++index) {
         char name[32];
-        char dir[4096];
-        char cue[4096];
-        char bin[4096];
+        char dir[DISC_PATH_SIZE];
+        char cue[DISC_PATH_SIZE];
+        char bin[DISC_PATH_SIZE];
 
         (void)snprintf(name, sizeof(name), "mode-%zu", index);
         passed = passed && begin_case(root, name, dir);
@@ -1038,9 +1043,9 @@ static void test_mode_refusals(const char *root)
 
 static void test_malformed(const char *root)
 {
-    char dir[4096];
-    char cue[4096];
-    char bin[4096];
+    char dir[DISC_PATH_SIZE];
+    char cue[DISC_PATH_SIZE];
+    char bin[DISC_PATH_SIZE];
     bool passed;
 
     passed = begin_case(root, "malformed", dir);
@@ -1058,9 +1063,9 @@ static void test_malformed(const char *root)
 
 static void test_empty_cue(const char *root)
 {
-    char dir[4096];
-    char cue[4096];
-    char bin[4096];
+    char dir[DISC_PATH_SIZE];
+    char cue[DISC_PATH_SIZE];
+    char bin[DISC_PATH_SIZE];
     bool passed;
 
     passed = begin_case(root, "empty-cue", dir);
@@ -1073,9 +1078,9 @@ static void test_empty_cue(const char *root)
 
 static void test_oversized_cue(const char *root)
 {
-    char dir[4096];
-    char cue[4096];
-    char bin[4096];
+    char dir[DISC_PATH_SIZE];
+    char cue[DISC_PATH_SIZE];
+    char bin[DISC_PATH_SIZE];
     bool passed;
 
     passed = begin_case(root, "huge-cue", dir);
@@ -1088,9 +1093,9 @@ static void test_oversized_cue(const char *root)
 
 static void test_long_line(const char *root)
 {
-    char dir[4096];
-    char cue[4096];
-    char bin[4096];
+    char dir[DISC_PATH_SIZE];
+    char cue[DISC_PATH_SIZE];
+    char bin[DISC_PATH_SIZE];
     char text[640];
     bool passed;
 
@@ -1107,9 +1112,9 @@ static void test_long_line(const char *root)
 
 static void test_long_token(const char *root)
 {
-    char dir[4096];
-    char cue[4096];
-    char bin[4096];
+    char dir[DISC_PATH_SIZE];
+    char cue[DISC_PATH_SIZE];
+    char bin[DISC_PATH_SIZE];
     char text[512];
     int length;
     bool passed;
@@ -1144,9 +1149,9 @@ static void test_path_refusals(const char *root)
 
     for (index = 0; index < sizeof(tokens) / sizeof(tokens[0]); ++index) {
         char name[32];
-        char dir[4096];
-        char cue[4096];
-        char bin[4096];
+        char dir[DISC_PATH_SIZE];
+        char cue[DISC_PATH_SIZE];
+        char bin[DISC_PATH_SIZE];
 
         (void)snprintf(name, sizeof(name), "path-%zu", index);
         passed = passed && begin_case(root, name, dir);
@@ -1162,9 +1167,9 @@ static void test_path_refusals(const char *root)
 
 static void test_symlink(const char *root)
 {
-    char dir[4096];
-    char cue[4096];
-    char bin[4096];
+    char dir[DISC_PATH_SIZE];
+    char cue[DISC_PATH_SIZE];
+    char bin[DISC_PATH_SIZE];
     char real[sizeof(dir) + sizeof("/real.bin")];
     bool passed;
 
@@ -1181,9 +1186,9 @@ static void test_symlink(const char *root)
 
 static void test_non_regular(const char *root)
 {
-    char dir[4096];
-    char cue[4096];
-    char bin[4096];
+    char dir[DISC_PATH_SIZE];
+    char cue[DISC_PATH_SIZE];
+    char bin[DISC_PATH_SIZE];
     bool passed;
 
     passed = begin_case(root, "non-regular", dir);
@@ -1197,9 +1202,9 @@ static void test_non_regular(const char *root)
 
 static void test_not_2352(const char *root)
 {
-    char dir[4096];
-    char cue[4096];
-    char bin[4096];
+    char dir[DISC_PATH_SIZE];
+    char cue[DISC_PATH_SIZE];
+    char bin[DISC_PATH_SIZE];
     bool passed;
 
     passed = begin_case(root, "not-2352", dir);
@@ -1214,9 +1219,9 @@ static void test_not_2352(const char *root)
 
 static void test_empty_image(const char *root)
 {
-    char dir[4096];
-    char cue[4096];
-    char bin[4096];
+    char dir[DISC_PATH_SIZE];
+    char cue[DISC_PATH_SIZE];
+    char bin[DISC_PATH_SIZE];
     bool passed;
 
     passed = begin_case(root, "empty-image", dir);
@@ -1230,9 +1235,9 @@ static void test_empty_image(const char *root)
 
 static void test_bare_bin(const char *root)
 {
-    char dir[4096];
-    char cue[4096];
-    char bin[4096];
+    char dir[DISC_PATH_SIZE];
+    char cue[DISC_PATH_SIZE];
+    char bin[DISC_PATH_SIZE];
     struct ovadrive_media media;
     enum pcfx_disc_refusal reason = PCFX_DISC_OK;
     bool passed;
@@ -1252,9 +1257,9 @@ static void test_bare_bin(const char *root)
 
 static void test_one_sector_image(const char *root)
 {
-    char dir[4096];
-    char cue[4096];
-    char bin[4096];
+    char dir[DISC_PATH_SIZE];
+    char cue[DISC_PATH_SIZE];
+    char bin[DISC_PATH_SIZE];
     uint8_t out[PCFX_DISC_USER_SIZE];
     struct ovadrive_media media;
     enum pcfx_disc_refusal reason = PCFX_DISC_OK;
@@ -1280,9 +1285,9 @@ static void test_one_sector_image(const char *root)
 
 static void test_shift_control(const char *root)
 {
-    char dir[4096];
-    char cue[4096];
-    char bin[4096];
+    char dir[DISC_PATH_SIZE];
+    char cue[DISC_PATH_SIZE];
+    char bin[DISC_PATH_SIZE];
     uint8_t out[PCFX_DISC_USER_SIZE];
     struct ovadrive_media media;
     enum pcfx_disc_refusal reason = PCFX_DISC_OK;
@@ -1305,9 +1310,9 @@ static void test_shift_control(const char *root)
 
 static void test_mutation_control(const char *root)
 {
-    char dir[4096];
-    char cue[4096];
-    char bin[4096];
+    char dir[DISC_PATH_SIZE];
+    char cue[DISC_PATH_SIZE];
+    char bin[DISC_PATH_SIZE];
     uint8_t out[PCFX_DISC_USER_SIZE];
     struct ovadrive_media media;
     enum pcfx_disc_refusal reason = PCFX_DISC_OK;
@@ -1330,9 +1335,9 @@ static void test_mutation_control(const char *root)
 
 static void test_null_view(const char *root)
 {
-    char dir[4096];
-    char cue[4096];
-    char bin[4096];
+    char dir[DISC_PATH_SIZE];
+    char cue[DISC_PATH_SIZE];
+    char bin[DISC_PATH_SIZE];
     uint8_t out[PCFX_DISC_USER_SIZE];
     struct pcfx_disc_view view;
     struct ovadrive_media media;
@@ -1424,7 +1429,7 @@ static void test_token_list(void)
 
 int main(int argc, char **argv)
 {
-    char root[4096];
+    char root[DISC_PATH_SIZE];
 
     if (argc == 2 && strcmp(argv[1], "--quiet") == 0) {
         quiet = true;
