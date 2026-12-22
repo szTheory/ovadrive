@@ -84,4 +84,11 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
         run: |
-          gh pr merge --auto --merge --match-head-commit "${{ github.event.pull_request.head.sha }}" "${{ github.event.pull_request.number }}"
+          # The merge commit subject is the release PR title, so release-please
+          # can parse the merge that triggers the next release PR.
+          subject=$(gh pr view "${{ github.event.pull_request.number }}" \
+            --json title --jq .title)
+          gh pr merge --auto --merge \
+            --match-head-commit "${{ github.event.pull_request.head.sha }}" \
+            --subject "$subject" \
+            "${{ github.event.pull_request.number }}"

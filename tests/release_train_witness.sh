@@ -187,6 +187,88 @@ expect_line 'release=tag-version-mismatch'
 no_mutation "a version mismatch"
 pass release-train-tag-version-mismatch
 
+# A commit that a different published release already targets is refused.
+released_repo=$(make_repo released)
+released_sha=$(git -C "$released_repo" rev-parse HEAD)
+git -C "$released_repo" tag v0.6.0 "$released_sha"
+git -C "$released_repo" tag v0.5.0 "$released_sha"
+git -C "$released_repo" update-ref refs/remotes/origin/main "$released_sha"
+scenario commit-already-released
+write_releases "[{\"id\":21,\"tag_name\":\"v0.6.0\",\"draft\":true,\"target_commitish\":\"$released_sha\"},{\"id\":20,\"tag_name\":\"v0.5.0\",\"draft\":false,\"prerelease\":true,\"target_commitish\":\"$released_sha\"}]"
+current_repo=$released_repo
+run_resolver EVENT=workflow_run TRIGGER_BRANCH=main TRIGGER_CONCLUSION=success
+expect_status 1
+expect_line 'release=commit-already-released'
+no_mutation "an already-released commit"
+pass release-train-commit-already-released
+
+# A draft whose tag resolves to a different commit than the draft targets is a
+# moved tag and is refused.
+moved_repo=$(make_repo moved)
+moved_a=$(git -C "$moved_repo" rev-parse HEAD)
+printf 'b\n' >>"$moved_repo/content"
+git -C "$moved_repo" add content
+git -C "$moved_repo" -c commit.gpgsign=false commit -qm 'b'
+moved_b=$(git -C "$moved_repo" rev-parse HEAD)
+git -C "$moved_repo" tag v0.6.0 "$moved_a"
+git -C "$moved_repo" update-ref refs/remotes/origin/main "$moved_b"
+scenario tag-moved
+write_releases "[{\"id\":22,\"tag_name\":\"v0.6.0\",\"draft\":true,\"target_commitish\":\"$moved_b\"}]"
+current_repo=$moved_repo
+run_resolver EVENT=workflow_run TRIGGER_BRANCH=main TRIGGER_CONCLUSION=success
+expect_status 1
+expect_line 'release=tag-moved'
+no_mutation "a moved tag"
+pass release-train-tag-moved
+
+# A draft whose tag is absent is refused.
+notag_repo=$(make_repo notag)
+notag_sha=$(git -C "$notag_repo" rev-parse HEAD)
+git -C "$notag_repo" update-ref refs/remotes/origin/main "$notag_sha"
+scenario no-tag
+write_releases "[{\"id\":23,\"tag_name\":\"v0.6.0\",\"draft\":true,\"target_commitish\":\"main\"}]"
+current_repo=$notag_repo
+run_resolver EVENT=workflow_run TRIGGER_BRANCH=main TRIGGER_CONCLUSION=success
+expect_status 1
+expect_line 'release=no-tag'
+no_mutation "an absent tag"
+pass release-train-no-tag
+
+# A published latest tag is an unchanged no-op that writes nothing.
+scenario published-latest
+write_releases "[{\"id\":24,\"tag_name\":\"v0.6.0\",\"draft\":false,\"prerelease\":false,\"target_commitish\":\"$main_sha\"}]"
+current_repo=$main_repo
+run_resolver EVENT=workflow_run TRIGGER_BRANCH=main TRIGGER_CONCLUSION=success
+expect_status 0
+expect_line 'proceed=false'
+expect_line 'release=unchanged'
+no_mutation "a published latest re-run"
+pass release-train-published-latest
+
+# A published prerelease re-run resolves and proceeds without a write.
+scenario published-prerelease
+write_releases "[{\"id\":25,\"tag_name\":\"v0.6.0\",\"draft\":false,\"prerelease\":true,\"target_commitish\":\"$main_sha\"}]"
+current_repo=$main_repo
+run_resolver EVENT=workflow_run TRIGGER_BRANCH=main TRIGGER_CONCLUSION=success
+expect_status 0
+expect_line 'proceed=true'
+expect_line 'release_state=published-prerelease'
+expect_line 'release_id=25'
+no_mutation "a published prerelease re-run"
+pass release-train-published-prerelease
+
+# A dispatch that addresses a published release is refused.
+scenario dispatch-published
+write_releases "[{\"id\":26,\"tag_name\":\"v0.6.0\",\"draft\":false,\"prerelease\":true}]"
+write_release '{"draft":false}'
+current_repo=$main_repo
+run_resolver EVENT=workflow_dispatch GITHUB_REF=refs/heads/main \
+    DISPATCH_TAG=v0.6.0 DISPATCH_SHA="$main_sha" DISPATCH_RELEASE_ID=26
+expect_status 1
+expect_line 'release=already-published'
+no_mutation "a dispatch against a published release"
+pass release-train-dispatch-published
+
 # --- leg verification ---------------------------------------------------
 legs_status=0
 legs_out=$(EXPECTED="$main_sha" LINUX="$main_sha" PLATFORMS="$main_sha" \
@@ -225,3 +307,162 @@ lint_out=$(sh "$lint" "$root" 2>&1) || lint_status=$?
 [ "$lint_status" -eq 0 ] ||
     fail "the release workflow lint rejected the real tree: $lint_out"
 pass release-train-lint-clean
+
+# --- release environment apply/check ------------------------------------
+env_stub=$scratch/env-gh
+cat >"$env_stub" <<'STUB'
+#!/bin/sh
+printf '%s\n' "$*" >>"$STUB_LOG"
+case $1 in
+    api) shift ;;
+    *) printf 'stub gh: unexpected command\n' >&2; exit 2 ;;
+esac
+method=GET
+if [ "${1:-}" = -X ]; then
+    method=$2
+    shift 2
+fi
+path=${1:-}
+shift || true
+while [ $# -gt 0 ]; do
+    case $1 in
+        --input) shift 2 ;;
+        *) shift ;;
+    esac
+done
+case "$method $path" in
+    "GET "*"/environments/release")
+        if [ -f "$STUB_DIR/env-missing" ]; then
+            printf 'gh: Not Found (HTTP 404)\n' >&2
+            exit 1
+        fi
+        cat "$STUB_DIR/env.json" ;;
+    "GET "*"/deployment-branch-policies")
+        if [ -f "$STUB_DIR/bp-after.json" ]; then
+            cat "$STUB_DIR/bp-after.json"
+        else
+            cat "$STUB_DIR/bp.json"
+        fi ;;
+    "PUT "*"/environments/release") : ;;
+    "POST "*"/deployment-branch-policies")
+        printf '%s\n' '{"branch_policies":[{"name":"main","id":1}]}' \
+            >"$STUB_DIR/bp-after.json" ;;
+    "DELETE "*"/deployment-branch-policies/"*)
+        printf '%s\n' '{"branch_policies":[{"name":"main","id":1}]}' \
+            >"$STUB_DIR/bp-after.json" ;;
+    *)
+        printf 'stub gh: unexpected %s %s\n' "$method" "$path" >&2
+        exit 2 ;;
+esac
+STUB
+chmod +x "$env_stub"
+
+env_apply=$root/tools/apply-release-environment.sh
+
+env_scenario() {
+    env_dir=$scratch/env-$1
+    rm -rf "$env_dir"
+    mkdir -p "$env_dir"
+    env_log=$env_dir/calls
+    : >"$env_log"
+}
+write_env() { printf '%s\n' "$1" >"$env_dir/env.json"; }
+write_bp() { printf '%s\n' "$1" >"$env_dir/bp.json"; }
+
+run_env() {
+    env_status=0
+    env_out=$(env GH="$env_stub" REPO=example.invalid/ovadrive \
+        STUB_DIR="$env_dir" STUB_LOG="$env_log" sh "$env_apply" "$@" 2>&1) ||
+        env_status=$?
+}
+
+env_expect_status() {
+    [ "$env_status" -eq "$1" ] ||
+        fail "expected environment status $1, got $env_status: $env_out"
+}
+
+env_expect() {
+    case $env_out in
+        *"$1"*) ;;
+        *) fail "expected environment output '$1', got: $env_out" ;;
+    esac
+}
+
+env_no_mutation() {
+    if grep -Eq -- '-X (POST|PUT|DELETE)' "$env_log"; then
+        fail "$1 wrote to the environment"
+    fi
+}
+
+env_matching='{"name":"release","deployment_branch_policy":{"protected_branches":false,"custom_branch_policies":true},"protection_rules":[]}'
+env_bp_main='{"branch_policies":[{"name":"main","id":1}]}'
+
+# A matching live environment is ok and writes nothing.
+env_scenario check-ok
+write_env "$env_matching"
+write_bp "$env_bp_main"
+run_env --check
+env_expect_status 0
+env_expect 'release-environment=ok'
+env_no_mutation "--check"
+pass release-environment-check-ok
+
+# A missing environment is typed drift.
+env_scenario missing
+write_env "$env_matching"
+write_bp "$env_bp_main"
+: >"$env_dir/env-missing"
+run_env --check
+env_expect_status 1
+env_expect 'release-environment=drift reason=missing-environment'
+env_no_mutation "--check"
+pass release-environment-missing
+
+# A branch policy that is not exactly main is typed drift.
+env_scenario branch-drift
+write_env "$env_matching"
+write_bp '{"branch_policies":[{"name":"dev","id":2}]}'
+run_env --check
+env_expect_status 1
+env_expect 'release-environment=drift reason=branch-policy'
+env_no_mutation "--check"
+pass release-environment-branch-drift
+
+# A required-reviewer protection rule is typed drift.
+env_scenario reviewer-drift
+write_env '{"name":"release","deployment_branch_policy":{"protected_branches":false,"custom_branch_policies":true},"protection_rules":[{"type":"required_reviewers","reviewers":[]}]}'
+write_bp "$env_bp_main"
+run_env --check
+env_expect_status 1
+env_expect 'release-environment=drift reason=reviewers'
+env_no_mutation "--check"
+pass release-environment-reviewer-drift
+
+# An idempotent apply updates the same environment and creates no branch.
+env_scenario idempotent
+write_env "$env_matching"
+write_bp "$env_bp_main"
+run_env --apply
+env_expect_status 0
+env_expect 'release-environment=applied'
+[ "$(grep -c -- '-X PUT .*environments/release' "$env_log")" -eq 1 ] ||
+    fail "an idempotent apply did not issue exactly one PUT"
+if grep -q -- '-X POST' "$env_log"; then
+    fail "an idempotent apply created a duplicate branch policy"
+fi
+if grep -q -- '-X DELETE' "$env_log"; then
+    fail "an idempotent apply deleted a branch policy"
+fi
+pass release-environment-idempotent
+
+# An apply creates the main branch policy when it is absent.
+env_scenario create-main
+write_env "$env_matching"
+write_bp '{"branch_policies":[]}'
+run_env --apply
+env_expect_status 0
+env_expect 'release-environment=applied'
+[ "$(grep -c -- '-X POST .*deployment-branch-policies' "$env_log")" -eq 1 ] ||
+    fail "an apply with no main policy did not create exactly one branch policy"
+pass release-environment-create-main
+

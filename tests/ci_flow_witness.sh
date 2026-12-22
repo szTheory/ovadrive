@@ -113,6 +113,25 @@ case ",$(printf '%s' "$needs" | tr -d ' ')," in
 esac
 pass ci-automerge-exact-head
 
+# The release auto-merge produces a Conventional merge subject from the pull
+# request title, so release-please can parse the merge that starts the next
+# release. It reads the title with `gh pr view` and passes it through
+# `--subject`, and it still merges (never squash or rebase).
+grep -Fq -- '--subject' "$aggregator" ||
+    fail "the auto-merge does not set a merge subject"
+grep -Fq 'gh pr view' "$aggregator" ||
+    fail "the auto-merge does not read the pull request title"
+grep -Fq -- '--json title' "$aggregator" ||
+    fail "the auto-merge does not read the title as JSON"
+grep -Fq -- '--jq .title' "$aggregator" ||
+    fail "the auto-merge does not extract the title"
+grep -Fq -- '--subject "$subject"' "$aggregator" ||
+    fail "the merge subject is not the pull request title"
+if grep -Eq -- '--squash|--rebase' "$aggregator"; then
+    fail "the auto-merge uses squash or rebase"
+fi
+pass ci-automerge-subject
+
 # Every job in the aggregator and the release workflow carries a measured bound.
 # A reusable-workflow caller cannot carry timeout-minutes (GitHub rejects it);
 # its timeout belongs on the reusable workflow's own jobs, so the called

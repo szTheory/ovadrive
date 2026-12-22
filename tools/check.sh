@@ -1548,6 +1548,10 @@ pass version-planted-define
 # The release-flow witness: the config validator and the version axis, each
 # with one planted defect per typed rule. Its pass names reach the recorded set.
 run_captured "$scratch/release-flow.tap" sh tests/release_flow_witness.sh
+# The unattended release train: the draft-by-id resolver, the exact-SHA leg
+# verifier, the preflight refusals and the release environment apply/check,
+# proven offline against a stub gh and scratch git repositories.
+run_captured "$scratch/release-train.tap" sh tests/release_train_witness.sh
 stage_end
 
 # The tracked release body states authored content only, names the package

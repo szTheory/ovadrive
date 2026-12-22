@@ -382,6 +382,7 @@ byte accesses to controller and timer ports stop
 byte and halfword stores outside RAM stop
 capacity 0 and one short refuse, the exact capacity succeeds
 ci-automerge-exact-head
+ci-automerge-subject
 ci-lint-clean
 ci-lint-continue-on-error
 ci-lint-exempt-marker
@@ -618,6 +619,12 @@ release-config-workflow-pin
 release-config-workflow-timeout
 release-config-workflow-token
 release-config-workflow-trigger
+release-environment-branch-drift
+release-environment-check-ok
+release-environment-create-main
+release-environment-idempotent
+release-environment-missing
+release-environment-reviewer-drift
 release-flow-publish-absent
 release-flow-publish-draft
 release-flow-publish-published
@@ -626,6 +633,21 @@ release-notes-missing-authored
 release-notes-missing-file
 release-notes-stale-version
 release-notes-stock-claim
+release-train-commit-already-released
+release-train-dispatch-published
+release-train-draft-resolved
+release-train-legs-mismatch
+release-train-legs-ok
+release-train-lint-clean
+release-train-no-draft
+release-train-no-tag
+release-train-not-on-main
+release-train-published-latest
+release-train-published-prerelease
+release-train-refused-ref
+release-train-skipped-trigger
+release-train-tag-moved
+release-train-tag-version-mismatch
 replay-baseline-false
 replay-baseline-mismatch
 replay-baseline-true
