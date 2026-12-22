@@ -125,6 +125,9 @@ tools/check-public-tree.sh --history HEAD
 # gate without any GitHub access.
 sh tools/check-ruleset.sh .github/rulesets/main.json
 pass ruleset-policy
+# The apply script is exercised only against a stub gh: create, idempotent
+# update, both refusals and the typed drift check, with no live call.
+run_captured "$scratch/ruleset-witness.tap" sh tests/ruleset_witness.sh
 
 # Planted failures: the index check must reject a private path, and pass without.
 public_check=$PWD/tools/check-public-tree.sh

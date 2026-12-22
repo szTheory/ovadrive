@@ -660,6 +660,11 @@ retail-private-scan-planted
 retail-sentinel-notes
 retail-sentinel-record
 ruleset-policy
+ruleset-witness-classic-refused
+ruleset-witness-context-refused
+ruleset-witness-create
+ruleset-witness-drift
+ruleset-witness-idempotent
 sanitized-boot
 sanitized-core-media
 sanitized-data-disc

@@ -91,6 +91,39 @@ The hooks and CI reject reserved private paths in the source index and
 reachable history. Hooks can be bypassed, so configure branch protection on
 `main` to require the `required` check.
 
+## Branch protection
+
+`main`'s policy is tracked in `.github/rulesets/main.json`: deletion and
+non-fast-forward pushes are blocked, exactly one required status context
+(`required`) must pass on the exact head, there are no bypass actors, and the
+only allowed merge method is `merge`. `tools/check-ruleset.sh` validates the
+file offline in both gates, so a weakened policy fails before any GitHub call.
+
+Apply the policy with an idempotent script:
+
+```sh
+sh tools/apply-ruleset.sh --check   # read-only: ruleset=ok or a typed drift
+sh tools/apply-ruleset.sh --apply   # create, or update the same ruleset id
+```
+
+`--check` makes no write call. It compares the live enforcement, bypass actors,
+required context, deletion, non-fast-forward and merge method to the tracked
+file, and it reports `ruleset=drift reason=context-not-posted` when `required`
+has not run on `main`. `--apply` refuses `context-never-posted` for the same
+reason, so apply only after the check has posted once.
+
+The repository still carries classic branch protection. `--apply` refuses
+`classic-protection-present` and never deletes it unless `--replace-classic` is
+passed. The migration order is: let `required` post, run `--check`, then
+`--apply --replace-classic`; that deletes classic protection and then creates or
+updates the ruleset. The live apply is a landing checkpoint, not a local gate.
+
+The tracked policy allows merge commits only. The requirement's "squash merge"
+wording is superseded by the project's established flow: v0.5 landed through
+two-parent merge commits, and the stacked phases keep their history, so the
+landing pull request is merged with a merge commit. The ruleset does not enable
+squash or rebase.
+
 `tools/machine-speed.c` times the machine on an authored instruction loop and
 prints how many times real time it ran: build it with `-std=c11 -O2 -Isrc`
 beside the three machine sources and run `machine-speed MILLISECONDS`, in guest
