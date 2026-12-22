@@ -153,3 +153,121 @@ jobs:
           PLATFORMS: ${{ needs.platforms.outputs.sha }}
           RETROARCH: ${{ needs.retroarch.outputs.sha }}
         run: sh tools/verify-legs.sh
+
+  # Move the release-please draft by numeric id to a prerelease that is not
+  # latest, then re-download the published bytes by asset id and verify them.
+  # This is the only job that uploads an asset; it runs only after every re-gate
+  # leg verified the same SHA.
+  publish:
+    needs: [resolve, verify-legs]
+    if: needs.resolve.outputs.proceed == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment: release
+    permissions:
+      contents: write
+      actions: read
+      attestations: read
+    outputs:
+      archive_digest: ${{ steps.publish.outputs.archive_digest }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          ref: ${{ needs.resolve.outputs.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Assert the checked-out SHA is the resolved SHA
+        env:
+          EXPECTED: ${{ needs.resolve.outputs.sha }}
+        run: |
+          actual=$(git rev-parse HEAD)
+          if [ "$actual" != "$EXPECTED" ]; then
+            printf 'leg=publish-sha actual=%s expected=%s\n' \
+              "$actual" "$EXPECTED" >&2
+            exit 1
+          fi
+      - name: Download the preview package under test
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: release-preview
+          path: dist/preview
+      - name: Publish the draft by id and verify the published bytes
+        id: publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ACTION: publish
+          REPO: ${{ github.repository }}
+          RELEASE_ID: ${{ needs.resolve.outputs.release_id }}
+          RELEASE_STATE: ${{ needs.resolve.outputs.release_state }}
+          TAG: ${{ needs.resolve.outputs.tag }}
+          GITHUB_SHA: ${{ needs.resolve.outputs.sha }}
+          DRY_RUN: ${{ needs.resolve.outputs.dry_run }}
+          ASSET_DIR: dist/preview
+          DOWNLOAD_DIR: dist/published
+        run: |
+          status=0
+          out=$(sh tools/publish-release.sh 2>&1) || status=$?
+          printf '%s\n' "$out"
+          [ "$status" -eq 0 ] || exit "$status"
+          digest=$(printf '%s\n' "$out" |
+            grep -E '^publish=verified digest=[0-9a-f]+$' |
+            sed 's/.*digest=//' || true)
+          printf 'archive_digest=%s\n' "$digest" >>"$GITHUB_OUTPUT"
+      - name: Upload the published bytes
+        if: needs.resolve.outputs.dry_run != 'true'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: published-release
+          path: |
+            dist/published/*.tar.gz
+            dist/published/*.tar.gz.sha256
+            dist/published/*.tar.gz.evidence.txt
+          if-no-files-found: error
+
+  # Run the headless capture on the bytes that were actually published, not the
+  # bytes the build produced. A dry run publishes nothing, so it is skipped.
+  verify-published:
+    needs: [resolve, publish]
+    if: needs.publish.outputs.archive_digest != ''
+    uses: ./.github/workflows/retroarch.yml
+    with:
+      ref: ${{ needs.resolve.outputs.sha }}
+      artifact: published-release
+
+  # Promote to latest only after the published bytes passed every check. A
+  # failed capture leaves the release as a prerelease and the previous latest
+  # untouched, because `needs` makes this job unreachable until it passes.
+  promote:
+    needs: [resolve, publish, verify-published]
+    if: needs.resolve.outputs.proceed == 'true' && needs.resolve.outputs.dry_run != 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment: release
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          ref: ${{ needs.resolve.outputs.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Assert the checked-out SHA is the resolved SHA
+        env:
+          EXPECTED: ${{ needs.resolve.outputs.sha }}
+        run: |
+          actual=$(git rev-parse HEAD)
+          if [ "$actual" != "$EXPECTED" ]; then
+            printf 'leg=promote-sha actual=%s expected=%s\n' \
+              "$actual" "$EXPECTED" >&2
+            exit 1
+          fi
+      - name: Promote the verified release to latest
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ACTION: promote
+          REPO: ${{ github.repository }}
+          RELEASE_ID: ${{ needs.resolve.outputs.release_id }}
+          TAG: ${{ needs.resolve.outputs.tag }}
+          GITHUB_SHA: ${{ needs.resolve.outputs.sha }}
+          EXPECTED_DIGEST: ${{ needs.publish.outputs.archive_digest }}
+        run: sh tools/publish-release.sh

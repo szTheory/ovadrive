@@ -208,9 +208,10 @@ fi
 if [ "$fast" = no ]; then
     # --- the pinned attestation creation rules -------------------------
     lint_base=$scratch/lint
-    mkdir -p "$lint_base/.github/workflows"
+    mkdir -p "$lint_base/.github/workflows" "$lint_base/tools"
     cp .github/workflows/release.yml .github/workflows/platforms.yml \
         .github/workflows/retroarch.yml "$lint_base/.github/workflows/"
+    cp tools/publish-release.sh "$lint_base/tools/publish-release.sh"
     if ! sh tools/check-release-workflow.sh "$lint_base" \
         >"$scratch/lint.log" 2>&1; then
         cat "$scratch/lint.log" >&2

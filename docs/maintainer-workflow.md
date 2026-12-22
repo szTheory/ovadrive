@@ -212,9 +212,9 @@ to `VERSION` by the validator, so the two cannot disagree. The manifest was
 seeded at `0.5.0` as bootstrap, which made the first release-please version
 `0.6.0`; that seed is history, and the live value now tracks `VERSION`.
 `.github/workflows/release-please.yml` runs on every push to `main`, opens or
-updates exactly one release pull request, and does not publish; the release
-stays draft until the maintainer verifies the bytes and promotes it. It is the
-only release mechanism.
+updates exactly one release pull request, and does not publish; the `Release`
+workflow moves that draft to a verified prerelease and then promotes it. It is
+the only release mechanism.
 
 The workflow pins `googleapis/release-please-action` to the reviewed v4.4.1
 release commit `5c625bfb5d1ff62eadeeb3772007f7f66fdcf071`, never a tag or
@@ -274,7 +274,7 @@ that was not gated.
 serializes runs: a second merge waits for the first rather than cancelling a
 half-finished release. The workflow-level permissions are read-only; the
 `linux` job alone adds `id-token: write` and `attestations: write` for the
-attestation step, and only the publish and promote jobs that land in 25-03 add
+attestation step, and only the `publish` and `promote` jobs add
 `contents: write`, adopting the `release` environment.
 
 The `release` environment policy is tracked in `.github/environments/release.json`:
@@ -299,6 +299,45 @@ does not re-upload. The recovery `workflow_dispatch` takes `tag`, `sha` and
 refuses a release that is already published (`release=already-published`); it
 exists only to recover a run, never as the normal path.
 
+### Publish, verify and promote
+
+A merge to `main` produces the prerelease with no manual step. The `publish`
+job runs only after `verify-legs`, under the `release` environment, and moves the
+release-please draft by its numeric id. `tools/publish-release.sh` with
+`ACTION=publish` validates the downloaded three-file set against `GITHUB_SHA`,
+runs the one version axis, reads the release by id, and refuses a state, tag or
+target-SHA mismatch. A `draft` uploads each missing asset with
+`POST /releases/$RELEASE_ID/assets?name=<name>` and `Content-Type:
+application/octet-stream`; a same-named asset with a different digest is refused
+`publish=asset-exists` before any write. The draft becomes a prerelease with
+`draft: false`, `prerelease: true` and the REST string `make_latest: "false"`
+(not a JSON boolean), with the fixed name `Ovadrive $TAG` and the reviewed
+`RELEASE-NOTES.md` body.
+
+After the write, the same action re-downloads the archive, checksum and evidence
+by asset id into `dist/published`, runs the checksum file with `sha256sum -c`
+(or `shasum -a 256 -c`), re-checks the evidence `Source revision`, and runs
+`tools/verify-attestation.sh` on the archive. Only then does it print
+`publish=verified digest=<sha>`; any failure prints a typed `publish=<rule>` and
+exits 1 before the digest line. The `verify-published` job calls the RetroArch
+capture on the `published-release` artifact — the bytes that were actually
+published — with the resolved ref, so a bad build cannot become latest.
+
+The `promote` job needs `verify-published` and is skipped on a dry run. It runs
+`ACTION=promote`, re-downloads and re-verifies the bytes, compares the archive
+digest to the `publish` job's `archive_digest`, refuses `publish=digest-changed`
+on a mismatch, and only then sends `PATCH` with the REST string
+`make_latest: "true"` and prints `publish=promoted`. Because `needs` makes
+promotion unreachable until the capture passes, a failed check leaves the
+release as a prerelease and the previous latest release untouched. A second run
+of the same tag changes nothing: a published-latest re-run prints
+`publish=unchanged` and writes nothing, and a published-prerelease re-run
+re-verifies and promotes without re-uploading. The only way to move a published
+prerelease to latest is the normal train's verify-then-promote path; the
+recovery dispatch refuses an already-published release. A dry run
+(`DRY_RUN=true`) performs the reads and the asset validation, prints
+`publish=dry-run state=<state>` and writes nothing.
+
 `tools/check-release-workflow.sh` lints the train's shape offline in both gates
 with a stable `release-workflow=<rule>`: the `workflow_run` trigger, the three
 dispatch inputs and the `dry_run` default, the concurrency group and
@@ -306,9 +345,16 @@ dispatch inputs and the `dry_run` default, the concurrency group and
 `uses:` only, a `ref` argument on every local reusable-workflow call, a
 checked-out-SHA assertion in every job that checks out the release SHA,
 read-only workflow-level permissions, no `continue-on-error`, and a `proceed`
-decision that only the resolver makes. `tests/release_train_witness.sh` proves
-the resolver and leg verifier with a stub `gh` and scratch git repositories, and
-plants one defect per lint rule.
+decision that only the resolver makes. It also checks the publish chain:
+`publish` needs the re-gate fan-in, `verify-published` captures the
+`published-release` artifact on the resolved ref, `promote` needs the capture,
+the publish and promote jobs adopt the `release` environment and alone hold
+`contents: write`, a dry run cannot promote, the publish path verifies the
+attestation before it reports the digest, and no create or clobber call exists.
+`tests/release_train_witness.sh` proves the resolver and leg verifier with a stub
+`gh` and scratch git repositories and plants one defect per wave-1 rule;
+`tests/publish_train_witness.sh` proves the publish, re-download, verify and
+promote path with a stub `gh` and plants one defect per publish rule.
 
 The `linux` job attests the archive with `actions/attest-build-provenance`,
 pinned to the reviewed v4.2.2 commit
@@ -316,8 +362,8 @@ pinned to the reviewed v4.2.2 commit
 `dist/preview-a/*.tar.gz`. Only that job grants `id-token: write` and
 `attestations: write`, in addition to `contents: read`.
 `tools/verify-attestation.sh` wraps `gh attestation verify` and prints
-`attestation=ok`, `attestation=failed` or `attestation=missing`; 25-03's
-publish path calls it on the downloaded bytes before promotion. This is one
+`attestation=ok`, `attestation=failed` or `attestation=missing`; the publish path
+calls it on the downloaded bytes before promotion. This is one
 pinned GitHub Action, not a package-manager dependency, and the rest of the
 release tooling remains POSIX shell and Python 3 standard library. Its update
 cost is a reviewed pinned-SHA bump when a new v4 release lands.
@@ -333,7 +379,8 @@ never squashes or rebases.
 end to end still needs the release-please PR-creation setting or the
 `RELEASE_PLEASE_TOKEN` PAT, `allow_auto_merge`, and the ruleset apply that Phase
 24 recorded as blocked. Until those are granted, a release is cut from a manual
-Conventional release PR, and the train's publish and promote jobs are 25-03's.
+Conventional release PR; the publish and promote jobs exist in the train but
+cannot run under the missing `release` environment.
 No new package-manager dependency is added; the only actions are the pinned
 GitHub Actions already in the tree.
 

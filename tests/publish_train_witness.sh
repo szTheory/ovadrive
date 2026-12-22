@@ -306,3 +306,105 @@ done
 grep -Fq '"false"' "$publish" || fail "the publish script lacks the string false"
 grep -Fq '"true"' "$publish" || fail "the publish script lacks the string true"
 pass publish-train-no-create
+
+# --- workflow lint planted controls -------------------------------------
+# Each publish-chain rule is proven live: a scratch copy plants one defect and
+# the lint must report exactly that rule. A rule that silently stopped firing
+# would leave the control failing.
+PYTHON=${PYTHON:-python3}
+command -v "$PYTHON" >/dev/null 2>&1 || PYTHON=python
+command -v "$PYTHON" >/dev/null 2>&1 || fail "python3 or python is required"
+lint=$root/tools/check-release-workflow.sh
+
+make_lint_tree() {
+    lint_tree=$scratch/lint-$1
+    rm -rf "$lint_tree"
+    mkdir -p "$lint_tree/.github/workflows" "$lint_tree/tools"
+    cp "$root/.github/workflows/release.yml" \
+        "$lint_tree/.github/workflows/release.yml"
+    cp "$root/.github/workflows/platforms.yml" \
+        "$lint_tree/.github/workflows/platforms.yml"
+    cp "$root/.github/workflows/retroarch.yml" \
+        "$lint_tree/.github/workflows/retroarch.yml"
+    cp "$root/tools/publish-release.sh" \
+        "$lint_tree/tools/publish-release.sh"
+    printf '%s' "$lint_tree"
+}
+
+mutate_publish() {
+    "$PYTHON" -I - "$1" "$2" <<'PY'
+import sys
+
+tree, mode = sys.argv[1], sys.argv[2]
+release = tree + "/.github/workflows/release.yml"
+script = tree + "/tools/publish-release.sh"
+
+
+def read(path):
+    with open(path) as handle:
+        return handle.read()
+
+
+def write(path, text):
+    with open(path, "w") as handle:
+        handle.write(text)
+
+
+def sub(path, old, new):
+    text = read(path)
+    if old not in text:
+        raise SystemExit("missing: " + old)
+    write(path, text.replace(old, new, 1))
+
+
+if mode == "publish-needs":
+    sub(release, "    needs: [resolve, verify-legs]\n", "    needs: [resolve]\n")
+elif mode == "verify-published-capture":
+    sub(release, "      artifact: published-release\n",
+        "      artifact: release-preview\n")
+elif mode == "promote-needs":
+    sub(release, "    needs: [resolve, publish, verify-published]\n",
+        "    needs: [resolve, publish]\n")
+elif mode == "publish-environment":
+    sub(release, "    environment: release\n", "")
+elif mode == "contents-write":
+    sub(release, "      contents: write\n", "")
+elif mode == "promote-dry-run":
+    sub(release,
+        "    if: needs.resolve.outputs.proceed == 'true' && "
+        "needs.resolve.outputs.dry_run != 'true'\n",
+        "    if: needs.resolve.outputs.proceed == 'true'\n")
+elif mode == "publish-attestation":
+    sub(script, "verify-attestation.sh", "verify_attestation")
+elif mode == "publish-no-create":
+    text = read(script)
+    write(script, text.rstrip("\n") + "\n# release create\n")
+else:
+    raise SystemExit("unknown mutation: " + mode)
+PY
+}
+
+expect_lint_rule() {
+    lint_status=0
+    lint_out=$(sh "$lint" "$1" 2>&1) || lint_status=$?
+    [ "$lint_status" -eq 1 ] ||
+        fail "the lint accepted the $2 mutation"
+    printf '%s\n' "$lint_out" | grep -qx "release-workflow=$2" ||
+        fail "the lint did not report release-workflow=$2: $lint_out"
+}
+
+lint_clean=$(make_lint_tree clean)
+if ! sh "$lint" "$lint_clean" >"$scratch/lint-clean.log" 2>&1; then
+    cat "$scratch/lint-clean.log" >&2
+    fail "the release workflow lint rejected a clean scratch tree"
+fi
+pass publish-train-lint-clean
+
+for lint_rule in publish-needs verify-published-capture promote-needs \
+    publish-environment contents-write promote-dry-run publish-attestation \
+    publish-no-create; do
+    lint_tree=$(make_lint_tree "$lint_rule")
+    mutate_publish "$lint_tree" "$lint_rule"
+    expect_lint_rule "$lint_tree" "$lint_rule"
+    pass "publish-train-lint-$lint_rule"
+done

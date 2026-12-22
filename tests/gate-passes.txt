@@ -601,6 +601,15 @@ publish-train-digest-changed
 publish-train-draft
 publish-train-dry-run
 publish-train-latest
+publish-train-lint-clean
+publish-train-lint-contents-write
+publish-train-lint-promote-dry-run
+publish-train-lint-promote-needs
+publish-train-lint-publish-attestation
+publish-train-lint-publish-environment
+publish-train-lint-publish-needs
+publish-train-lint-publish-no-create
+publish-train-lint-verify-published-capture
 publish-train-no-create
 publish-train-prerelease
 quiet-runner-reached

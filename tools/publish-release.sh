@@ -158,9 +158,11 @@ validate_assets() {
 
 # download_verified: download the published archive, checksum and evidence by
 # asset id into a fresh directory, then require the checksum, the evidence
-# revision and the attestation before setting verified_digest.
+# revision and the attestation before setting verified_digest. DOWNLOAD_DIR, when
+# set, keeps the verified bytes so the workflow can upload them as the artifact
+# the headless capture judges.
 download_verified() {
-    verify_dir=$scratch/verify
+    verify_dir=${DOWNLOAD_DIR:-$scratch/verify}
     mkdir -p "$verify_dir"
     list_assets
     for name in "$archive" "$checksum" "$evidence"; do

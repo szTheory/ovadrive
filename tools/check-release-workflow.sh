@@ -180,9 +180,11 @@ for path, rule in (
             fail("sha-assertion")
 
 # --- The resolver is the only place that decides `proceed`: every job except
-# the resolver itself runs only when it resolved proceed=true.
+# the resolver itself runs only when it resolved proceed=true. The published
+# capture is gated on the publish digest instead, because a dry run publishes
+# nothing to capture.
 for name, job in jobs.items():
-    if name == "resolve":
+    if name in ("resolve", "verify-published"):
         continue
     if "needs.resolve.outputs.proceed" not in job:
         fail("resolver-proceed")
@@ -237,6 +239,76 @@ for name, job in jobs.items():
     other = job_permissions(job)
     if "id-token: write" in other or "attestations: write" in other:
         fail("attest-other-job")
+
+# --- The publish chain: the draft is moved only after every re-gate leg
+# verified, the published bytes are captured before promotion, and promotion is
+# unreachable until the capture passes.
+publish = jobs.get("publish")
+if publish is None:
+    fail("publish-needs")
+publish_needs = re.search(r"^    needs:\s*(.+)$", publish, re.M)
+if not publish_needs:
+    fail("publish-needs")
+needs_body = publish_needs.group(1)
+if "resolve" not in needs_body or "verify-legs" not in needs_body:
+    fail("publish-needs")
+
+verify_published = jobs.get("verify-published")
+if verify_published is None:
+    fail("verify-published-capture")
+if not re.search(
+    r"^    uses:\s*\./\.github/workflows/retroarch\.yml\s*$",
+    verify_published,
+    re.M,
+):
+    fail("verify-published-capture")
+if not re.search(r"^\s+artifact:\s*published-release\s*$", verify_published, re.M):
+    fail("verify-published-capture")
+if not re.search(
+    r"^\s+ref:\s*\$\{\{\s*needs\.resolve\.outputs\.sha\s*\}\}\s*$",
+    verify_published,
+    re.M,
+):
+    fail("verify-published-capture")
+
+promote = jobs.get("promote")
+if promote is None:
+    fail("promote-needs")
+promote_needs = re.search(r"^    needs:\s*(.+)$", promote, re.M)
+if not promote_needs or "verify-published" not in promote_needs.group(1):
+    fail("promote-needs")
+
+# --- The publish and promote jobs adopt the release environment, and only they
+# may hold contents: write.
+for name in ("publish", "promote"):
+    job = jobs.get(name)
+    if not re.search(r"^    environment:\s*release\s*$", job, re.M):
+        fail("publish-environment")
+for name, job in jobs.items():
+    if "contents: write" in job_permissions(job) and name not in (
+        "publish",
+        "promote",
+    ):
+        fail("contents-write")
+for name in ("publish", "promote"):
+    if "contents: write" not in job_permissions(jobs.get(name)):
+        fail("contents-write")
+
+# --- A dry run cannot promote.
+if not re.search(r"^\s+if:.*dry_run\s*!=\s*'true'", promote, re.M):
+    fail("promote-dry-run")
+
+# --- The publish path re-downloads and verifies the bytes with the attestation
+# before it reports the digest, and it never creates a release or clobbers an
+# asset.
+script_path = root + "/tools/publish-release.sh"
+script = load(script_path, "publish-attestation")
+attest_at = script.find("verify-attestation.sh")
+verified_at = script.find("publish=verified digest")
+if attest_at < 0 or verified_at < 0 or attest_at > verified_at:
+    fail("publish-attestation")
+if re.search(r"release\s+create", script) or "--clobber" in script:
+    fail("publish-no-create")
 
 sys.exit(0)
 PY
