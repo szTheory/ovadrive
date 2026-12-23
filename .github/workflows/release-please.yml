@@ -19,11 +19,23 @@ jobs:
       # The App installation token is the preferred identity: minted per run,
       # expires in about an hour, and not tied to a person. A PR opened with it
       # triggers the pull_request workflows, unlike one opened with the workflow
-      # GITHUB_TOKEN. When the App secrets are absent this step is skipped and
-      # the PAT (or GITHUB_TOKEN) is used instead.
+      # GITHUB_TOKEN. When the App secrets are absent the mint step is skipped
+      # and the PAT (or GITHUB_TOKEN) is used instead. The presence check runs in
+      # a shell step, not an `if:`, because `secrets` is not a context there.
+      - name: Check for the release App credentials
+        id: app-check
+        env:
+          APP_ID: ${{ secrets.RELEASE_PLEASE_APP_ID }}
+          APP_KEY: ${{ secrets.RELEASE_PLEASE_APP_PRIVATE_KEY }}
+        run: |
+          if [ -n "$APP_ID" ] && [ -n "$APP_KEY" ]; then
+            echo "configured=true" >>"$GITHUB_OUTPUT"
+          else
+            echo "configured=false" >>"$GITHUB_OUTPUT"
+          fi
       - name: Mint the release App token
         id: app-token
-        if: ${{ secrets.RELEASE_PLEASE_APP_ID != '' && secrets.RELEASE_PLEASE_APP_PRIVATE_KEY != '' }}
+        if: steps.app-check.outputs.configured == 'true'
         uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
         with:
           app-id: ${{ secrets.RELEASE_PLEASE_APP_ID }}
