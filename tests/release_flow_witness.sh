@@ -90,8 +90,8 @@ elif mode == "workflow-job-name":
     workflow = workflow.replace("  release-please:\n", "  release:\n", 1)
 elif mode == "workflow-token":
     workflow = workflow.replace(
-        "          token: ${{ secrets.RELEASE_PLEASE_TOKEN || github.token }}\n",
-        "",
+        "token: ${{ steps.app-token.outputs.token || secrets.RELEASE_PLEASE_TOKEN || github.token }}",
+        "token: ${{ github.token }}",
         1,
     )
 elif mode == "workflow-permissions":

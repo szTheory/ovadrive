@@ -79,9 +79,21 @@ jobs:
       contents: write
       pull-requests: write
     steps:
+      # Use the App installation token for the merge when it is available, so
+      # the resulting push to main is not suppressed the way a GITHUB_TOKEN
+      # action is. Falls back to github.token when the App secrets are unset.
+      - name: Mint the release App token
+        id: app-token
+        if: ${{ secrets.RELEASE_PLEASE_APP_ID != '' && secrets.RELEASE_PLEASE_APP_PRIVATE_KEY != '' }}
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
+        with:
+          app-id: ${{ secrets.RELEASE_PLEASE_APP_ID }}
+          private-key: ${{ secrets.RELEASE_PLEASE_APP_PRIVATE_KEY }}
+          permission-contents: write
+          permission-pull-requests: write
       - name: Arm auto-merge on the exact head SHA
         env:
-          GH_TOKEN: ${{ github.token }}
+          GH_TOKEN: ${{ steps.app-token.outputs.token || github.token }}
           GH_REPO: ${{ github.repository }}
         run: |
           # The merge commit subject is the release PR title, so release-please
