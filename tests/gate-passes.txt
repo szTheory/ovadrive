@@ -664,6 +664,7 @@ release-train-lint-permissions
 release-train-lint-ref-argument
 release-train-lint-resolver-proceed
 release-train-lint-sha-assertion
+release-train-lint-sha-assertion-shell
 release-train-lint-timeout
 release-train-lint-trigger-dispatch
 release-train-lint-trigger-workflow-run

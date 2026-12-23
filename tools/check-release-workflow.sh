@@ -178,6 +178,16 @@ for path, rule in (
         )
         if checks_out_release and not asserts_head(job):
             fail("sha-assertion")
+        # Windows defaults `run:` to PowerShell, where `actual=$(...)` is a parse
+        # error. A job that can run on Windows must declare bash on the assertion
+        # step itself -- the gate step's own `shell: bash` must not mask it.
+        if checks_out_release and "windows" in job.lower():
+            assert_steps = [
+                s for s in re.split(r"^      - ", job, flags=re.M)
+                if "git rev-parse HEAD" in s
+            ]
+            if not assert_steps or not all("shell: bash" in s for s in assert_steps):
+                fail("sha-assertion-shell")
 
 # --- The resolver is the only place that decides `proceed`: every job except
 # the resolver itself runs only when it resolved proceed=true. The published

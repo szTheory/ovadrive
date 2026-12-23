@@ -72,6 +72,7 @@ jobs:
           persist-credentials: false
       - name: Assert the checked-out SHA is the requested ref
         id: assert
+        shell: bash
         env:
           EXPECTED: ${{ inputs.ref }}
         run: |

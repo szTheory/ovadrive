@@ -325,6 +325,33 @@ make_lint_tree() {
     printf '%s' "$lint_tree"
 }
 
+mutate_platforms() {
+    python3 -I - "$root/.github/workflows/platforms.yml" \
+        "$1/.github/workflows/platforms.yml" "$2" <<'PY'
+import sys
+
+src, dst, mode = sys.argv[1], sys.argv[2], sys.argv[3]
+with open(src) as handle:
+    text = handle.read()
+
+
+def sub(old, new):
+    global text
+    if old not in text:
+        raise SystemExit("missing: " + old)
+    text = text.replace(old, new, 1)
+
+
+if mode == "sha-assertion-shell":
+    sub("        id: assert\n        shell: bash\n", "        id: assert\n")
+else:
+    raise SystemExit("unknown mutation: " + mode)
+
+with open(dst, "w") as handle:
+    handle.write(text)
+PY
+}
+
 mutate_release() {
     python3 -I - "$root/.github/workflows/release.yml" \
         "$1/.github/workflows/release.yml" "$2" <<'PY'
@@ -401,6 +428,12 @@ for rule in trigger-workflow-run trigger-dispatch concurrency timeout uses-pin \
     expect_release_rule "$tree" "$rule"
     pass "release-train-lint-$rule"
 done
+
+# --- The Windows-capable SHA assertion must declare bash on its own step ---
+lint_tree=$(make_lint_tree sha-assertion-shell)
+mutate_platforms "$lint_tree" sha-assertion-shell
+expect_release_rule "$lint_tree" sha-assertion-shell
+pass "release-train-lint-sha-assertion-shell"
 
 # --- release environment apply/check ------------------------------------
 env_stub=$scratch/env-gh
