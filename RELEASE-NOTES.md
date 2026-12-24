@@ -1,7 +1,8 @@
-# Ovadrive v0.6.0 — preview package 0.6.0
+# Ovadrive v0.7.0 — preview package 0.7.0
 
-This is the v0.6 source milestone. The downloadable preview package reports
-version 0.6.0, so the milestone tag and the package version coincide.
+This release adds automated packaging, build provenance and verification
+of the published archive before promotion. The preview package reports
+version 0.7.0.
 
 This package contains authored content only: the original Ovadrive diagnostic
 fixture, an authored 512 by 480 seam fixture and its wrong-palette control.
@@ -10,7 +11,7 @@ firmware-derived imagery, video, palette or VRAM dump is included.
 
 ## Retail disc result
 
-One authorized retail title was attempted privately. Its retail-shaped cue is
+The v0.6 private replay covered one authorized retail title. Its retail-shaped cue is
 admitted, and the first data track is read at its absolute start. The recorded
 replay axes are:
 
@@ -27,10 +28,10 @@ no input response and no play.
 
 ## Verify the download
 
-Download `ovadrive-preview-linux-x86_64.tar.gz` and its adjacent
-`ovadrive-preview-linux-x86_64.tar.gz.sha256`, then run:
+Download `ovadrive-preview-0.7.0-linux-x86_64.tar.gz` and its adjacent
+`ovadrive-preview-0.7.0-linux-x86_64.tar.gz.sha256`, then run:
 
-    sha256sum -c ovadrive-preview-linux-x86_64.tar.gz.sha256
+    sha256sum -c ovadrive-preview-0.7.0-linux-x86_64.tar.gz.sha256
 
 The archive contains exactly eight regular files. The adjacent
 `.evidence.txt` file records the tested revision, archive digest, runner
@@ -46,8 +47,7 @@ for the launch and verification steps.
   drivers: the authored 512x480 seam recording, its wrong-palette control,
   and the authored diagnostic with a press and release of Up — the low-byte
   button the diagnostic renders.
-- The private replay harness on the staged disc, twice, with agreement on all
-  five axes.
+- The v0.6 private replay ran twice with agreement on all five axes.
 
 ## What this release does not claim
 
