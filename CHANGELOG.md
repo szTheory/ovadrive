@@ -1,5 +1,40 @@
 # Changelog
 
+## [0.7.0](https://github.com/szTheory/ovadrive/compare/v0.6.0...v0.7.0) (2026-12-24)
+
+
+### Features
+
+* **25-01:** lint the release train's shape and record the maintainer flow ([64d47d5](https://github.com/szTheory/ovadrive/commit/64d47d5b774386ccbdf5109233dddddf6da53c98))
+* **25-01:** refuse unsafe preflight conditions and track the release environment ([4a33ed6](https://github.com/szTheory/ovadrive/commit/4a33ed60858985e1e0219f3856da6d0a8146b150))
+* **25-01:** resolve the release draft by id and re-gate its exact SHA ([fa8a69f](https://github.com/szTheory/ovadrive/commit/fa8a69f4e3772773ad4e151c7c904598aac325f1))
+* **25-02:** attest the archive with a pinned action ([e699a35](https://github.com/szTheory/ovadrive/commit/e699a35dfac19a40736b9df0ec1040393cda9ad8))
+* **25-02:** make the archive deterministic and versioned by one helper ([00e142b](https://github.com/szTheory/ovadrive/commit/00e142b7dcc79f58713c3624a57f67dac01a5ad4))
+* **25-02:** roll the versioned name through every consumer ([75492e9](https://github.com/szTheory/ovadrive/commit/75492e91773f7d9098f5a09111d14978c6a29701))
+* **25-03:** gate publish behind the published-bytes capture ([2ad6edb](https://github.com/szTheory/ovadrive/commit/2ad6edb32bcbc0d3817725f914efd7471db20522))
+* **25-03:** publish the draft by id, verify the bytes and promote ([10675b2](https://github.com/szTheory/ovadrive/commit/10675b2ce09032e84409f0b7b3ca437690c7ffdc))
+* **25:** prefer a GitHub App token for the release PR and merge ([d8314bf](https://github.com/szTheory/ovadrive/commit/d8314bf3c61a5e55b421be4e561d55e3b3d04bdf))
+* **25:** unattended release train ([78a35a8](https://github.com/szTheory/ovadrive/commit/78a35a8ef4f9e87a5b5ecead538580c45b219b85))
+* **25:** unattended release train ([78a35a8](https://github.com/szTheory/ovadrive/commit/78a35a8ef4f9e87a5b5ecead538580c45b219b85))
+
+
+### Bug Fixes
+
+* **24:** address code review findings ([a49927f](https://github.com/szTheory/ovadrive/commit/a49927f7dd351221d4c5726d9ad678266220298a))
+* **24:** address code review findings ([88bdf2f](https://github.com/szTheory/ovadrive/commit/88bdf2f2a6b9abfbc789bb5a757c93a79ac74f11))
+* **25:** assert the missing-digest guard actually exits ([32989cf](https://github.com/szTheory/ovadrive/commit/32989cfdc2e1a0c08f7be093ca1e62f808a25f5a))
+* **25:** check the App secrets in a shell step, not an if ([ae0a5f1](https://github.com/szTheory/ovadrive/commit/ae0a5f1d09c1019e1f4cee659eec3c9e2622bb91))
+* **25:** CR-01 clear prerelease when promoting to latest ([d994f27](https://github.com/szTheory/ovadrive/commit/d994f279f57b49f1bd1822dbfd4e2dba995088d0))
+* **25:** read the release draft with the push access it requires ([43e0a35](https://github.com/szTheory/ovadrive/commit/43e0a35163a8926350ed8cb795a527b04f4eb2c7))
+* **25:** run the Windows SHA assertion under bash ([8e9594c](https://github.com/szTheory/ovadrive/commit/8e9594c02c4de5947cd694b71587389e7664a802))
+* **25:** upload release assets to the uploads host ([e1ecd5b](https://github.com/szTheory/ovadrive/commit/e1ecd5ba2da8a0d188d7fa6b0a5efebbce11e423))
+* **25:** WR-01 derive publish witness tag from VERSION ([728c088](https://github.com/szTheory/ovadrive/commit/728c08807c34637bac54f023b730d1707a3a4077))
+* **25:** WR-01 report a published-latest re-run as release=unchanged ([f90a72f](https://github.com/szTheory/ovadrive/commit/f90a72f94a07ce5263f604317fdce9a987f2568b))
+* **25:** WR-02 grant promote the attestation read it verifies with ([cd03a2c](https://github.com/szTheory/ovadrive/commit/cd03a2c32fd8ab207cb9f844b8778ffa5f394ca5))
+* **25:** WR-02 lint the fail-closed digest guard and attestation reads ([142284e](https://github.com/szTheory/ovadrive/commit/142284e8f6daac4ea186bb8538633b88fd8c0654))
+* **25:** WR-03 fail closed on a missing publish digest ([8a64d29](https://github.com/szTheory/ovadrive/commit/8a64d297bf2acd297168b9b04fa4255ce4e57b9e))
+* **25:** WR-04 update maintainer doc to the by-id release train ([7ac5595](https://github.com/szTheory/ovadrive/commit/7ac5595f8f6b302cc658857af2d8c9e97b329360))
+
 ## 0.6.0 (2026-12-22)
 
 ### Features
