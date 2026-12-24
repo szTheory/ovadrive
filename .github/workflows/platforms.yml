@@ -8,6 +8,16 @@ on:
     - cron: "17 6 * * 1"
   workflow_dispatch:
   workflow_call:
+    inputs:
+      ref:
+        description: Exact commit to re-gate; empty checks out the trigger SHA
+        required: false
+        type: string
+        default: ""
+    outputs:
+      sha:
+        description: The commit this leg actually checked out
+        value: ${{ jobs.gate.outputs.sha }}
   pull_request:
     paths:
       - .github/workflows/platforms.yml
@@ -50,13 +60,29 @@ jobs:
             cc: gcc
     runs-on: ${{ matrix.os }}
     timeout-minutes: 20
+    outputs:
+      sha: ${{ steps.assert.outputs.sha }}
     steps:
       - name: Keep LF line endings for shell scripts
         run: git config --global core.autocrlf false
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
+          ref: ${{ inputs.ref || github.sha }}
           fetch-depth: 0
           persist-credentials: false
+      - name: Assert the checked-out SHA is the requested ref
+        id: assert
+        shell: bash
+        env:
+          EXPECTED: ${{ inputs.ref }}
+        run: |
+          actual=$(git rev-parse HEAD)
+          if [ -n "$EXPECTED" ] && [ "$actual" != "$EXPECTED" ]; then
+            printf 'leg=platforms-sha actual=%s expected=%s\n' \
+              "$actual" "$EXPECTED" >&2
+            exit 1
+          fi
+          printf 'sha=%s\n' "$actual" >>"$GITHUB_OUTPUT"
       - name: Put the Clang sanitizer runtime on PATH
         if: runner.os == 'Windows'
         shell: bash

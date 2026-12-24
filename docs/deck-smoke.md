@@ -17,6 +17,11 @@ Launch line: RetroArch Flatpak 1.22.2, extracted ovadrive_libretro.so loaded via
 Observed: bounded 180-frame offscreen run loaded the authored diagnostic.ovd, reported 32x24 at 60 Hz and unloaded cleanly. Visible output, audio and physical controls remain pending.
 ```
 
+The `Artifact` above is the recorded 0.6.0-era name. Later releases use the
+versioned name from `tools/archive-name.sh`
+(`ovadrive-preview-<version>-linux-x86_64.tar.gz`); this historical receipt is
+not rewritten.
+
 ## Fields
 
 `Status` is `pending` until the Deck QA run is collected, then `recorded`.

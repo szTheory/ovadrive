@@ -129,6 +129,10 @@ run_captured "$scratch/ruleset-witness.tap" sh tests/ruleset_witness.sh
 # The one-required-check invariant is linted offline: a missing need, a
 # non-success need, continue-on-error, a missing timeout or a path filter fails.
 sh tools/check-ci-required.sh
+# The release train's workflow shape is linted offline: the trigger, the
+# concurrency, pinned actions, the ref arguments and the SHA assertions fail
+# before any GitHub call.
+sh tools/check-release-workflow.sh
 # The pull-request flow: the title pattern, the push no-op and the exact-head
 # auto-merge wiring, with no GitHub access.
 run_captured "$scratch/ci-flow.tap" sh tests/ci_flow_witness.sh
@@ -1035,116 +1039,11 @@ for planted in 'zero:0:bad-duration:' 'non-numeric:10x:bad-duration:' \
 done
 stage_end
 
-# The release publish step, with a stub in place of gh. The token and repository
-# are invalid so a broken script cannot create a release from any machine. The
-# shared draft, published and absent cases are exercised by
-# tests/release_flow_witness.sh; this stage keeps the dry-run, ref and asset
-# guards. The stub answers `release view` from STUB_VIEW.
-stage_begin publish
-(
-    good=$scratch/publish/good
-    asset=ovadrive-preview-linux-x86_64.tar.gz
-    mkdir -p "$good"
-    printf '%s\n' 'authored stand-in archive' >"$good/$asset"
-    if command -v sha256sum >/dev/null 2>&1; then
-        digest=$(sha256sum "$good/$asset")
-    else
-        digest=$(shasum -a 256 "$good/$asset")
-    fi
-    digest=${digest%% *}
-    printf '%s  %s\n' "$digest" "$asset" >"$good/$asset.sha256"
-    printf 'Source revision: abc123\nArchive SHA-256: %s\n' "$digest" \
-        >"$good/$asset.evidence.txt"
-    # The axis check needs a changelog whose top heading matches VERSION, and a
-    # tag that matches it, before any release write.
-    printf '## [%s](https://example.invalid) (2026-12-21)\n' "$version" \
-        >"$scratch/publish/changelog.md"
-    cat >"$scratch/publish/gh" <<'STUB'
-#!/bin/sh
-printf '%s\n' "$*" >>"$STUB_LOG"
-if [ "$1" = release ] && [ "$2" = view ]; then
-    case ${STUB_VIEW:-absent} in
-        draft) printf '%s\n' '{"databaseId":7,"isDraft":true}' ;;
-        published) printf '%s\n' '{"databaseId":7,"isDraft":false}' ;;
-        *) printf '%s\n' 'release not found' >&2; exit 1 ;;
-    esac
-fi
-exit 0
-STUB
-    chmod +x "$scratch/publish/gh"
-    export GH="$scratch/publish/gh" STUB_LOG="$scratch/publish/stub.log" \
-        GH_TOKEN=invalid GITHUB_REPOSITORY=example.invalid/none \
-        GITHUB_SHA=abc123 TAG="v$version" \
-        CHANGELOG_FILE="$scratch/publish/changelog.md"
-
-    viewline="release view v$version --repo example.invalid/none --json databaseId,isDraft"
-
-    # expect_log NAME EXPECTED: the stub saw exactly the expected commands.
-    expect_log() {
-        [ "$(cat "$STUB_LOG")" = "$2" ] || {
-            printf 'Publish control failed: %s log:\n%s\n' "$1" \
-                "$(cat "$STUB_LOG")" >&2
-            exit 1
-        }
-    }
-
-    # publish_case NAME DRY_RUN REF VIEW MESSAGE DIRECTORY [NOTES_FILE]
-    publish_case() {
-        rm -f "$STUB_LOG"
-        : >"$STUB_LOG"
-        status=0
-        got=$(DRY_RUN=$2 GITHUB_REF=$3 STUB_VIEW=$4 \
-            NOTES_FILE=${7:-RELEASE-NOTES.md} \
-            sh tools/publish-release.sh "$6") || status=$?
-        want=1
-        case $5 in publish=dry-run* | '') want=0 ;; esac
-        if [ "$status" -ne "$want" ] || [ "$got" != "$5" ]; then
-            printf 'Publish control failed: %s (%s)\n' "$1" "$got" >&2
-            exit 1
-        fi
-        pass "publish-$1"
-    }
-    main=refs/heads/main
-    publish_case dry-run true refs/heads/topic draft \
-        'publish=dry-run draft=present' "$good"
-    expect_log dry-run "$viewline"
-    publish_case dry-run-absent true "$main" absent \
-        'publish=dry-run draft=absent' "$good"
-    expect_log dry-run-absent "$viewline"
-    publish_case other-ref false refs/heads/topic absent publish=refused-ref "$good"
-    expect_log other-ref ''
-    publish_case empty-dry-run '' "$main" absent publish=bad-dry-run "$good"
-    expect_log empty-dry-run ''
-    publish_case odd-dry-run yes "$main" absent publish=bad-dry-run "$good"
-    expect_log odd-dry-run ''
-
-    # publish_defect MESSAGE SHELL-COMMAND, run in a copy of the good set. Every
-    # asset and notes defect refuses before the release view, so the stub is
-    # never called.
-    publish_defect() {
-        bad=$scratch/publish/bad
-        rm -rf "$bad"
-        cp -R "$good" "$bad"
-        (cd "$bad" && eval "$2")
-        publish_case "$1" false "$main" absent "publish=$1" "$bad"
-        expect_log "$1" ''
-    }
-    publish_defect missing-archive "rm $asset"
-    publish_defect missing-checksum "rm $asset.sha256"
-    publish_defect checksum-names-other-file \
-        "printf '%s  other\n' $digest >$asset.sha256"
-    publish_defect digest-mismatch "echo altered >>$asset"
-    publish_defect missing-evidence "rm $asset.evidence.txt"
-    publish_defect evidence-digest-mismatch \
-        "printf 'Source revision: abc123\nArchive SHA-256: 0\n' >$asset.evidence.txt"
-    publish_defect evidence-revision-mismatch \
-        "printf 'Source revision: def456\nArchive SHA-256: $digest\n' >$asset.evidence.txt"
-    # A missing notes file refuses with every asset check passing, so the
-    # tracked release body cannot be silently replaced by an absent path.
-    publish_case missing-notes false "$main" absent publish=missing-notes "$good" \
-        "$scratch/publish/absent-notes.md"
-    expect_log missing-notes ''
-)
+# The draft-by-id publish, re-download, verify and promote path, with a stub gh
+# in place of the network. It proves the by-id writes, the make_latest string
+# values, the asset-digest refusal and the verify-before-promote ordering.
+stage_begin publish-train
+run_captured "$scratch/publish-train.tap" sh tests/publish_train_witness.sh
 stage_end
 fi
 
@@ -1414,6 +1313,11 @@ hits=$(grep -l -F -- "$version_regex_core" \
 }
 pass version-source-single
 
+# The archive name has one source: a second literal in a tool or workflow fails
+# with archive-name=second-literal, and an artifact label is exempt.
+sh tools/check-archive-name.sh
+pass archive-name-single-source
+
 # The one version axis: tag, VERSION, the changelog heading and the notes must
 # agree. The real tree has a changelog, so this is a live check; a scratch tree
 # without one is a typed skip before the release PR, while publish mode requires
@@ -1548,6 +1452,19 @@ pass version-planted-define
 # The release-flow witness: the config validator and the version axis, each
 # with one planted defect per typed rule. Its pass names reach the recorded set.
 run_captured "$scratch/release-flow.tap" sh tests/release_flow_witness.sh
+# The unattended release train: the draft-by-id resolver, the exact-SHA leg
+# verifier, the preflight refusals and the release environment apply/check,
+# proven offline against a stub gh and scratch git repositories.
+run_captured "$scratch/release-train.tap" sh tests/release_train_witness.sh
+stage_end
+
+# The package is deterministic and versioned by one helper: two builds of the
+# same stage agree, every member is sorted and epoch-owned, the gzip stream is
+# unnamed and zero-timestamped, the name carries the version, and the capture
+# globs exactly one archive. The planted controls prove each rule can fail.
+stage_begin package-determinism
+run_captured "$scratch/package-determinism.tap" \
+    sh tests/package_determinism_witness.sh
 stage_end
 
 # The tracked release body states authored content only, names the package

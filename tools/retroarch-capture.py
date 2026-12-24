@@ -19,7 +19,6 @@ import sys
 import tarfile
 from pathlib import Path
 
-ARCHIVE = "ovadrive-preview-linux-x86_64.tar.gz"
 WIDTH, HEIGHT, SAMPLE_RATE, SAMPLES_PER_FRAME = 32, 24, 48000, 800
 RUN_FRAMES, PRESS_FRAME, RELEASE_FRAME = 120, 40, 80
 # The authored seam fixture and its shipped wrong-palette control.
@@ -49,9 +48,17 @@ def need(ok, message):
         raise Rejected(message)
 
 
+def find_archive(package):
+    """Return the package's single archive, or reject an ambiguous package."""
+    matches = sorted(package.glob("*.tar.gz"))
+    need(len(matches) == 1,
+         f"expected exactly one archive in the package, found {len(matches)}")
+    return matches[0]
+
+
 def extract(package, destination):
-    archive = package / ARCHIVE
-    expected = (package / (ARCHIVE + ".sha256")).read_text().split()[0]
+    archive = find_archive(package)
+    expected = Path(str(archive) + ".sha256").read_text().split()[0]
     actual = hashlib.sha256(archive.read_bytes()).hexdigest()
     need(actual == expected, "the archive does not match its checksum file")
     destination.mkdir()

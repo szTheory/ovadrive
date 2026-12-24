@@ -367,6 +367,14 @@ analysis
 analyzer-planted-control
 another instance keeps its own KING memory
 another instance keeps its own encoder select
+archive-name-platform-refused
+archive-name-second-literal-refused
+archive-name-single-source
+archive-name-single-source-clean
+archive-name-versioned
+attestation-failed
+attestation-missing
+attestation-ok
 authored reset reaches independent RAM marker
 authored seam content delivers 512x480 at pitch 2048
 backup control neighbours and reads still stop
@@ -381,7 +389,10 @@ byte KING reads with nothing to report stop
 byte accesses to controller and timer ports stop
 byte and halfword stores outside RAM stop
 capacity 0 and one short refuse, the exact capacity succeeds
+capture-glob-single-archive
+capture-glob-two-archives-refused
 ci-automerge-exact-head
+ci-automerge-subject
 ci-lint-clean
 ci-lint-continue-on-error
 ci-lint-exempt-marker
@@ -438,6 +449,11 @@ cost 7, halfword 0x6400
 cost 8, halfword 0x7040
 cost 9, halfword 0x7440
 decoder neighbours, mirrors and reads still stop
+deterministic-epoch-mtime
+deterministic-gzip-header
+deterministic-sorted-members
+deterministic-two-builds
+deterministic-zero-owner
 disabled backup memory still reads
 disabled observation records nothing from VDC, VCE or KING
 disabling the seam and observation still retains every write
@@ -579,19 +595,27 @@ priorities are ignored unless every source is masked
 public-tree-local-rejected
 public-tree-ordinary
 public-tree-planning-rejected
-publish-checksum-names-other-file
-publish-digest-mismatch
-publish-dry-run
-publish-dry-run-absent
-publish-empty-dry-run
-publish-evidence-digest-mismatch
-publish-evidence-revision-mismatch
-publish-missing-archive
-publish-missing-checksum
-publish-missing-evidence
-publish-missing-notes
-publish-odd-dry-run
-publish-other-ref
+publish-train-asset-exists
+publish-train-attestation-failed
+publish-train-digest-changed
+publish-train-draft
+publish-train-dry-run
+publish-train-latest
+publish-train-lint-clean
+publish-train-lint-contents-write
+publish-train-lint-promote-dry-run
+publish-train-lint-promote-needs
+publish-train-lint-publish-attestation
+publish-train-lint-publish-attestation-read
+publish-train-lint-publish-environment
+publish-train-lint-publish-missing-digest
+publish-train-lint-publish-missing-digest-exit
+publish-train-lint-publish-needs
+publish-train-lint-publish-no-create
+publish-train-lint-verify-published-capture
+publish-train-no-create
+publish-train-prerelease
+publish-train-upload-host
 quiet-runner-reached
 quiet-runner-wrong-result
 r0 ignores destination writes and reads as zero
@@ -618,14 +642,48 @@ release-config-workflow-pin
 release-config-workflow-timeout
 release-config-workflow-token
 release-config-workflow-trigger
-release-flow-publish-absent
-release-flow-publish-draft
-release-flow-publish-published
+release-environment-branch-drift
+release-environment-check-ok
+release-environment-create-main
+release-environment-idempotent
+release-environment-missing
+release-environment-reviewer-drift
 release-notes
 release-notes-missing-authored
 release-notes-missing-file
 release-notes-stale-version
 release-notes-stock-claim
+release-train-commit-already-released
+release-train-dispatch-published
+release-train-draft-resolved
+release-train-legs-mismatch
+release-train-legs-ok
+release-train-lint-clean
+release-train-lint-concurrency
+release-train-lint-continue-on-error
+release-train-lint-permissions
+release-train-lint-ref-argument
+release-train-lint-resolver-proceed
+release-train-lint-sha-assertion
+release-train-lint-sha-assertion-shell
+release-train-lint-timeout
+release-train-lint-trigger-dispatch
+release-train-lint-trigger-workflow-run
+release-train-lint-uses-pin
+release-train-no-draft
+release-train-no-tag
+release-train-not-on-main
+release-train-published-latest
+release-train-published-prerelease
+release-train-refused-ref
+release-train-skipped-trigger
+release-train-tag-moved
+release-train-tag-version-mismatch
+release-workflow-attest-clean
+release-workflow-attest-other-job
+release-workflow-attest-permissions
+release-workflow-attest-pin
+release-workflow-attest-subject
 replay-baseline-false
 replay-baseline-mismatch
 replay-baseline-true
@@ -890,10 +948,8 @@ version-axis-clean
 version-axis-empty-tag
 version-axis-notes
 version-axis-notes-period
-version-axis-publish-refused
 version-axis-skip
 version-axis-tag
-version-axis-title
 version-core-guard
 version-injected-version
 version-installed-literal

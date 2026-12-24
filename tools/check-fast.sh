@@ -67,11 +67,20 @@ tools/check-public-tree.sh --history HEAD
 sh tools/check-ruleset.sh .github/rulesets/main.json
 sh tools/check-ci-required.sh
 sh tools/check-release-config.sh
+sh tools/check-release-workflow.sh
+sh tools/check-archive-name.sh
 stage_end
 
 stage_begin version
 sh tools/check-version.sh "$PWD"
 sh tools/check-version-axis.sh
+stage_end
+
+# The positive half of the package determinism witness: two builds agree, the
+# members are sorted and epoch-owned, the name carries the version, and the
+# capture glob finds the single archive. The planted controls stay in the gate.
+stage_begin package-determinism
+sh tests/package_determinism_witness.sh --fast
 stage_end
 
 stage_begin release-notes

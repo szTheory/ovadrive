@@ -118,10 +118,12 @@ grep -Eq '^    branches: \[main\]$' "$workflow" || rule workflow-trigger
 grep -Eq '^  release-please:$' "$workflow" || rule workflow-job-name
 grep -Eq '^  contents: write$' "$workflow" || rule workflow-permissions
 grep -Eq '^  pull-requests: write$' "$workflow" || rule workflow-permissions
-# The release PR must be opened with a token other than the workflow
+# The release PR must be opened with a credential other than the workflow
 # GITHUB_TOKEN, because GitHub suppresses pull_request runs for events it
-# creates. The expression falls back to github.token when the secret is unset.
-grep -Eq '^[[:space:]]+token:[[:space:]]*\$\{\{ secrets\.RELEASE_PLEASE_TOKEN' \
+# creates. The App installation token is preferred, then the PAT; the
+# expression's FIRST operand must be one of those, so a github.token-first
+# expression (which would silently fall back to the suppressed identity) fails.
+grep -Eq '^[[:space:]]+token:[[:space:]]*\$\{\{[[:space:]]*(steps\.app-token\.outputs\.token|secrets\.RELEASE_PLEASE_TOKEN)' \
     "$workflow" || rule workflow-token
 grep -Eq 'uses: googleapis/release-please-action@[0-9a-f]{40}([[:space:]]|$)' \
     "$workflow" || rule workflow-pin

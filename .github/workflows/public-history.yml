@@ -79,9 +79,41 @@ jobs:
       contents: write
       pull-requests: write
     steps:
+      # Use the App installation token for the merge when it is available, so
+      # the resulting push to main is not suppressed the way a GITHUB_TOKEN
+      # action is. Falls back to github.token when the App secrets are unset.
+      # The presence check runs in a shell step, not an `if:`, because `secrets`
+      # is not a context there.
+      - name: Check for the release App credentials
+        id: app-check
+        env:
+          APP_ID: ${{ secrets.RELEASE_PLEASE_APP_ID }}
+          APP_KEY: ${{ secrets.RELEASE_PLEASE_APP_PRIVATE_KEY }}
+        run: |
+          if [ -n "$APP_ID" ] && [ -n "$APP_KEY" ]; then
+            echo "configured=true" >>"$GITHUB_OUTPUT"
+          else
+            echo "configured=false" >>"$GITHUB_OUTPUT"
+          fi
+      - name: Mint the release App token
+        id: app-token
+        if: steps.app-check.outputs.configured == 'true'
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
+        with:
+          app-id: ${{ secrets.RELEASE_PLEASE_APP_ID }}
+          private-key: ${{ secrets.RELEASE_PLEASE_APP_PRIVATE_KEY }}
+          permission-contents: write
+          permission-pull-requests: write
       - name: Arm auto-merge on the exact head SHA
         env:
-          GH_TOKEN: ${{ github.token }}
+          GH_TOKEN: ${{ steps.app-token.outputs.token || github.token }}
           GH_REPO: ${{ github.repository }}
         run: |
-          gh pr merge --auto --merge --match-head-commit "${{ github.event.pull_request.head.sha }}" "${{ github.event.pull_request.number }}"
+          # The merge commit subject is the release PR title, so release-please
+          # can parse the merge that triggers the next release PR.
+          subject=$(gh pr view "${{ github.event.pull_request.number }}" \
+            --json title --jq .title)
+          gh pr merge --auto --merge \
+            --match-head-commit "${{ github.event.pull_request.head.sha }}" \
+            --subject "$subject" \
+            "${{ github.event.pull_request.number }}"
