@@ -269,6 +269,20 @@ expect_line 'release=already-published'
 no_mutation "a dispatch against a published release"
 pass release-train-dispatch-published
 
+# A dispatch release id that is not a plain number is refused before any read:
+# a line break in it would otherwise add a second sha= line to the block.
+for bad_id in "$(printf '26#\nsha=%040d' 0)" '26/assets' 'latest'; do
+    scenario bad-release-id
+    current_repo=$main_repo
+    run_resolver EVENT=workflow_dispatch GITHUB_REF=refs/heads/main \
+        DISPATCH_TAG=v0.6.0 DISPATCH_SHA="$main_sha" \
+        DISPATCH_RELEASE_ID="$bad_id"
+    expect_status 1
+    expect_line 'release=bad-release-id'
+    [ ! -s "$stub_log" ] || fail "a bad release id reached gh"
+done
+pass release-train-bad-release-id
+
 # --- leg verification ---------------------------------------------------
 legs_status=0
 legs_out=$(EXPECTED="$main_sha" LINUX="$main_sha" PLATFORMS="$main_sha" \
@@ -402,6 +416,16 @@ elif mode == "resolver-proceed":
         "    runs-on: ubuntu-latest\n    timeout-minutes: 15\n",
         "    needs: resolve\n    runs-on: ubuntu-latest\n    timeout-minutes: 15\n",
     )
+elif mode == "resolve-origin":
+    sub("    if: >-\n      github.event_name == 'workflow_dispatch' ||\n"
+        "      (github.event.workflow_run.event == 'push' &&\n"
+        "      github.event.workflow_run.head_repository.full_name == github.repository)\n", "")
+elif mode == "resolve-origin-repository":
+    sub("github.event.workflow_run.head_repository.full_name == github.repository",
+        "github.event.workflow_run.head_branch == 'main'")
+elif mode == "resolve-origin-event":
+    sub("github.event.workflow_run.event == 'push' &&",
+        "github.event.workflow_run.event != '' &&")
 else:
     raise SystemExit("unknown mutation: " + mode)
 
@@ -427,6 +451,16 @@ for rule in trigger-workflow-run trigger-dispatch concurrency timeout uses-pin \
     mutate_release "$tree" "$rule"
     expect_release_rule "$tree" "$rule"
     pass "release-train-lint-$rule"
+done
+
+# --- Only this repository's own push may start the resolver ---
+# `branches: [main]` matches a fork's branch name too, and resolve runs the
+# checked-out script with a write token.
+for mode in resolve-origin resolve-origin-repository resolve-origin-event; do
+    tree=$(make_lint_tree "$mode")
+    mutate_release "$tree" "$mode"
+    expect_release_rule "$tree" resolve-origin
+    pass "release-train-lint-$mode"
 done
 
 # --- The Windows-capable SHA assertion must declare bash on its own step ---

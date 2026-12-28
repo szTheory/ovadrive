@@ -199,6 +199,20 @@ for name, job in jobs.items():
     if "needs.resolve.outputs.proceed" not in job:
         fail("resolver-proceed")
 
+# --- Only this repository's own push, or a dispatch, starts the resolver.
+# `branches: [main]` also matches a fork's branch of that name, and every other
+# job hangs off resolve, so this one condition is the whole boundary. It is
+# compared exactly: a looser expression is a different rule.
+RESOLVE_ORIGIN = (
+    "    if: >-\n"
+    "      github.event_name == 'workflow_dispatch' ||\n"
+    "      (github.event.workflow_run.event == 'push' &&\n"
+    "      github.event.workflow_run.head_repository.full_name == github.repository)\n"
+)
+resolver = jobs.get("resolve")
+if resolver is None or RESOLVE_ORIGIN not in resolver + "\n":
+    fail("resolve-origin")
+
 # --- The archive is attested by one pinned action, and only the linux job may
 # hold the two attestation permissions. The publish path's verifier call is
 # added to this lint in 25-03, when the publish job exists.

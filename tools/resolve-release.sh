@@ -200,6 +200,10 @@ case $event in
         [ -n "$dispatch_sha" ] || refuse refused-inputs
         [ -n "$dispatch_release_id" ] || refuse refused-inputs
         is_sha "$dispatch_sha" || refuse bad-sha
+        # The id is printed into the block, where a line break would add a key.
+        case $dispatch_release_id in
+            *[!0-9]*) refuse bad-release-id ;;
+        esac
         list_releases
         draft=$(release_draft "$dispatch_release_id") || refuse release-not-found
         [ "$draft" = true ] || refuse already-published

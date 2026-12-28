@@ -409,3 +409,6 @@ expect_notes_rule "$tree" notes-archive-name
 tree=$(plant_edit notes-archive-version-line 's/version=/release=/')
 expect_notes_rule "$tree" notes-archive-name
 pass release-notes-archive-name
+tree=$(plant_edit notes-archive-no-command '/sha256sum/d')
+expect_notes_rule "$tree" notes-archive-name
+pass release-notes-archive-no-command

@@ -256,6 +256,12 @@ please"]`, `types: [completed]` and `branches: [main]`. A completed run that is
 not a success, or a branch other than `main`, is a typed no-op
 (`release=skipped-trigger`); the train never retargets another ref.
 
+The branch filter matches a branch name in any repository, so a fork's `main`
+passes it. The `resolve` job therefore also requires that the completed run was
+a `push` in this repository, or that the run is a recovery dispatch
+(`release-workflow=resolve-origin`). The repository also asks for approval
+before any external contributor's workflow runs.
+
 `tools/resolve-release.sh` resolves the release-please draft by its numeric id,
 not by tag alone. It reads the releases list, finds the single draft whose
 `tag_name` is `v$VERSION`, and prints `proceed`, `tag`, `sha`, `release_id`,

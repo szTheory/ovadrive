@@ -651,6 +651,7 @@ release-environment-missing
 release-environment-reviewer-drift
 release-notes
 release-notes-archive-name
+release-notes-archive-no-command
 release-notes-bumped
 release-notes-bumped-stale
 release-notes-missing-authored
@@ -661,6 +662,7 @@ release-notes-stock-claim
 release-notes-suffixed-version
 release-notes-two-versions
 release-notes-unannotated
+release-train-bad-release-id
 release-train-commit-already-released
 release-train-dispatch-published
 release-train-draft-resolved
@@ -671,6 +673,9 @@ release-train-lint-concurrency
 release-train-lint-continue-on-error
 release-train-lint-permissions
 release-train-lint-ref-argument
+release-train-lint-resolve-origin
+release-train-lint-resolve-origin-event
+release-train-lint-resolve-origin-repository
 release-train-lint-resolver-proceed
 release-train-lint-sha-assertion
 release-train-lint-sha-assertion-shell

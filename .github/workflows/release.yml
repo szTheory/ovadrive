@@ -43,6 +43,14 @@ concurrency:
 
 jobs:
   resolve:
+    # The branch filter above matches a branch name, so a fork's `main` passes
+    # it. This job runs the triggering commit's script with a write token: it
+    # starts only for a push in this repository, or a recovery dispatch. Every
+    # other job needs this one.
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      (github.event.workflow_run.event == 'push' &&
+      github.event.workflow_run.head_repository.full_name == github.repository)
     runs-on: ubuntu-latest
     timeout-minutes: 10
     # A draft release is only returned to a token with push access, so the
