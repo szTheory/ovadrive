@@ -84,6 +84,14 @@ if (
     fail("bootstrap-sha")
 
 
+# release-please may rewrite one extra file, the tracked release body, so the
+# release pull request carries the new version. Any other entry is refused, and
+# so is an "extra-files" key anywhere else: the generated .info template and the
+# version define stay out of the updater's reach.
+if package.get("extra-files") != ["RELEASE-NOTES.md"]:
+    fail("extra-files")
+
+
 def walk(node):
     if isinstance(node, dict):
         for key, value in node.items():
@@ -95,7 +103,8 @@ def walk(node):
             walk(item)
 
 
-walk(config)
+allowed = {key: value for key, value in package.items() if key != "extra-files"}
+walk(dict(config, packages={".": allowed}))
 
 try:
     with open(manifest_path, encoding="utf-8") as handle:

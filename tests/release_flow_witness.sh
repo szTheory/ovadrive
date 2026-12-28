@@ -5,13 +5,16 @@
 # The config half copies the tracked config, manifest and workflow into a
 # scratch tree, plants one defect, and asserts the validator reports the typed
 # rule that fired. The axis half (added with the axis checker) proves the tag,
-# notes and changelog agreement and the pre-publish refusal.
+# notes and changelog agreement and the pre-publish refusal. The notes half
+# applies a local copy of release-please's updater rule to the tracked notes and
+# runs the required-gate checks on the result.
 set -eu
 
 root=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 cd "$root"
 validator=$root/tools/check-release-config.sh
 axis=$root/tools/check-version-axis.sh
+notes=$root/tools/check-release-notes.sh
 scratch=$(mktemp -d "${TMPDIR:-/tmp}/ovadrive-release-flow-witness.XXXXXX")
 trap 'rm -rf "$scratch"' EXIT HUP INT TERM
 
@@ -73,7 +76,14 @@ elif mode == "force-tag-creation":
 elif mode == "bootstrap-sha":
     config["bootstrap-sha"] = "0" * 40
 elif mode == "extra-files":
-    package["extra-files"] = ["packaging/ovadrive_libretro.info.in"]
+    package["extra-files"] = [
+        "RELEASE-NOTES.md",
+        "packaging/ovadrive_libretro.info.in",
+    ]
+elif mode == "extra-files-missing":
+    del package["extra-files"]
+elif mode == "extra-files-elsewhere":
+    config["extra-files"] = ["packaging/ovadrive_libretro.info.in"]
 elif mode == "manifest":
     with open(tree + "/VERSION", encoding="utf-8") as handle:
         live = handle.read().strip()
@@ -133,14 +143,23 @@ sh "$validator" "$tree" || fail "the validator rejected a clean copy"
 pass release-config-clean
 
 for mode in json packages release-type version-file include-v-in-tag draft \
-    force-tag-creation bootstrap-sha extra-files manifest workflow-trigger \
-    workflow-jobs workflow-job-name workflow-token workflow-permissions \
-    workflow-pin workflow-timeout; do
+    force-tag-creation bootstrap-sha extra-files extra-files-missing manifest \
+    workflow-trigger workflow-jobs workflow-job-name workflow-token \
+    workflow-permissions workflow-pin workflow-timeout; do
+    case $mode in
+        extra-files-missing) rule=extra-files ;;
+        *) rule=$mode ;;
+    esac
     tree=$(make_tree "config-$mode")
     mutate_tree "$tree" "$mode"
-    expect_rule "$tree" "$mode"
+    expect_rule "$tree" "$rule"
     pass "release-config-$mode"
 done
+
+# A second extra-files key outside the one allowed entry fails the same rule.
+tree=$(make_tree config-extra-files-elsewhere)
+mutate_tree "$tree" extra-files-elsewhere
+expect_rule "$tree" extra-files
 
 # ---- tools/check-version-axis.sh ----
 
@@ -235,3 +254,102 @@ if [ "$axis_status" -ne 1 ] ||
     fail "the axis check did not fail a missing changelog at publish: $axis_out"
 fi
 pass version-axis-skip
+
+# ---- release-please rewrites the notes ----
+
+# apply_release_please FILE VERSION: a local copy of the rule in release-please
+# 17.3.0 src/updaters/generic.ts (the version locked by the pinned
+# release-please-action v4.4.1), for the "version" scope only. It is not the
+# hosted updater. JavaScript's \d and \w match ASCII only, hence re.ASCII.
+apply_release_please() {
+    python3 -I - "$1" "$2" <<'PY'
+import re
+import sys
+
+path, version = sys.argv[1], sys.argv[2]
+
+SCOPES = r"(major|minor|patch|version-date|version|date)"
+NUMBER = re.compile(
+    r"(\d+)\.(\d+)\.(\d+)(-([\w.]+))?(\+([-\w.]+))?", re.ASCII)
+INLINE = re.compile(r"x-release-please-" + SCOPES, re.ASCII)
+START = re.compile(r"x-release-please-start-" + SCOPES, re.ASCII)
+END = re.compile(r"x-release-please-end", re.ASCII)
+
+
+def replace(line, scope):
+    if scope != "version":
+        raise SystemExit("unsupported updater scope: " + scope)
+    return NUMBER.sub(lambda _: version, line, count=1)
+
+
+with open(path, encoding="utf-8", newline="") as handle:
+    content = handle.read()
+
+lines = []
+block = None
+for line in re.split(r"\r?\n", content):
+    inline = INLINE.search(line)
+    if inline:
+        lines.append(replace(line, inline.group(1)))
+    elif block:
+        lines.append(replace(line, block))
+        if END.search(line):
+            block = None
+    else:
+        start = START.search(line)
+        if start:
+            block = start.group(1)
+        lines.append(line)
+
+with open(path, "w", encoding="utf-8", newline="") as handle:
+    handle.write("\n".join(lines))
+PY
+}
+
+# notes_tree NAME VERSION: a scratch root with the tracked notes and VERSION.
+notes_tree() {
+    tree=$scratch/$1
+    rm -rf "$tree"
+    mkdir -p "$tree"
+    cp "$root/RELEASE-NOTES.md" "$tree/RELEASE-NOTES.md"
+    printf '%s\n' "$2" >"$tree/VERSION"
+    printf '%s' "$tree"
+}
+
+# expect_notes_rule TREE RULE: the notes checker must fail with the typed rule.
+expect_notes_rule() {
+    status=0
+    output=$(sh "$notes" "$1" 2>&1) || status=$?
+    [ "$status" -eq 1 ] ||
+        fail "the notes check returned $status for $2, want 1: $output"
+    printf '%s\n' "$output" | grep -qx "notes-rule=$2" ||
+        fail "the notes check did not report notes-rule=$2: $output"
+}
+
+# The next patch version, as release-please would propose for a fix.
+next=${version%.*}.$((${version##*.} + 1))
+
+# Updated by the rule, the notes pass the checks the required gate runs.
+tree=$(notes_tree notes-bumped "$next")
+apply_release_please "$tree/RELEASE-NOTES.md" "$next" ||
+    fail "the updater copy failed on the tracked notes"
+sh "$notes" "$tree" >"$scratch/notes.log" 2>&1 || {
+    cat "$scratch/notes.log" >&2
+    fail "the notes check rejected the bumped notes"
+}
+ROOT=$tree sh "$axis" --tag "v$next" >"$scratch/notes-axis.log" 2>&1 || {
+    cat "$scratch/notes-axis.log" >&2
+    fail "the axis check rejected the bumped notes"
+}
+if grep -Fq "$version" "$tree/RELEASE-NOTES.md"; then
+    fail "the bumped notes still name $version"
+fi
+sed 's/^[[:space:]]*//; s/[[:space:]]*$//' "$tree/RELEASE-NOTES.md" |
+    grep -Fxq "version=$next" ||
+    fail "the bumped notes lack the line version=$next"
+pass release-notes-bumped
+
+# Left alone while VERSION moves on, the notes are still refused.
+tree=$(notes_tree notes-bumped-stale "$next")
+expect_notes_rule "$tree" notes-version
+pass release-notes-bumped-stale
