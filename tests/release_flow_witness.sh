@@ -382,6 +382,9 @@ tree=$(plant_edit notes-unannotated 's/<!-- x-release-please[a-z-]* -->//g')
 expect_notes_rule "$tree" notes-updatable
 tree=$(plant_edit notes-unclosed-block '/x-release-please-end/d')
 expect_notes_rule "$tree" notes-updatable
+# A marker of another scope would rewrite something other than the version.
+tree=$(plant_line notes-other-scope '<!-- x-release-please-version-date -->')
+expect_notes_rule "$tree" notes-updatable
 pass release-notes-unannotated
 
 # The updater reads a "-suffix" as a prerelease tag and would eat it.

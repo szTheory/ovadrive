@@ -650,12 +650,17 @@ release-environment-idempotent
 release-environment-missing
 release-environment-reviewer-drift
 release-notes
+release-notes-archive-name
 release-notes-bumped
 release-notes-bumped-stale
 release-notes-missing-authored
 release-notes-missing-file
+release-notes-stale-literal
 release-notes-stale-version
 release-notes-stock-claim
+release-notes-suffixed-version
+release-notes-two-versions
+release-notes-unannotated
 release-train-commit-already-released
 release-train-dispatch-published
 release-train-draft-resolved

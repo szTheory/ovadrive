@@ -1468,7 +1468,8 @@ run_captured "$scratch/package-determinism.tap" \
 stage_end
 
 # The tracked release body states authored content only, names the package
-# version and makes no stock-claim phrase. The checker is pure grep and sed, so
+# version, makes no stock-claim phrase and keeps every version where
+# release-please can rewrite it. The checker is POSIX sh, grep, sed and awk, so
 # this stage sits outside the POSIX block and runs on Windows too.
 stage_begin release-notes
 # notes_copy TREE: a fresh scratch copy of the files the rules read.
