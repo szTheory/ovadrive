@@ -353,3 +353,56 @@ pass release-notes-bumped
 tree=$(notes_tree notes-bumped-stale "$next")
 expect_notes_rule "$tree" notes-version
 pass release-notes-bumped-stale
+
+# ---- a version the updater would leave stale or damage ----
+
+marker='<!-- x-release-please-version -->'
+
+# plant_line NAME TEXT: the current notes with one line appended.
+plant_line() {
+    tree=$(notes_tree "$1" "$version")
+    printf '\n%s\n' "$2" >>"$tree/RELEASE-NOTES.md"
+    printf '%s' "$tree"
+}
+
+# plant_edit NAME SCRIPT: the current notes passed through one sed script.
+plant_edit() {
+    tree=$(notes_tree "$1" "$version")
+    sed "$2" "$root/RELEASE-NOTES.md" >"$tree/RELEASE-NOTES.md"
+    printf '%s' "$tree"
+}
+
+# An annotated version other than VERSION.
+tree=$(plant_line notes-stale-literal "Earlier package 0.0.1. $marker")
+expect_notes_rule "$tree" notes-updatable
+pass release-notes-stale-literal
+
+# No marker at all, and a block that never closes.
+tree=$(plant_edit notes-unannotated 's/<!-- x-release-please[a-z-]* -->//g')
+expect_notes_rule "$tree" notes-updatable
+tree=$(plant_edit notes-unclosed-block '/x-release-please-end/d')
+expect_notes_rule "$tree" notes-updatable
+pass release-notes-unannotated
+
+# The updater reads a "-suffix" as a prerelease tag and would eat it.
+for suffixed in "ovadrive-preview-$version-linux-x86_64.tar.gz" \
+    "$version+build" "$version.1"; do
+    tree=$(plant_line notes-suffixed-version "$suffixed $marker")
+    expect_notes_rule "$tree" notes-updatable
+done
+pass release-notes-suffixed-version
+
+# Only the first version on a line is rewritten.
+tree=$(plant_line notes-two-versions "From $version to $version. $marker")
+expect_notes_rule "$tree" notes-updatable
+pass release-notes-two-versions
+
+# Another platform, a filename of another shape, and no version= line.
+tree=$(plant_edit notes-archive-platform \
+    's/-linux-x86_64[.]tar/-darwin-arm64.tar/')
+expect_notes_rule "$tree" notes-archive-name
+tree=$(plant_line notes-archive-other 'Also `ovadrive-preview-latest.tar.gz`.')
+expect_notes_rule "$tree" notes-archive-name
+tree=$(plant_edit notes-archive-version-line 's/version=/release=/')
+expect_notes_rule "$tree" notes-archive-name
+pass release-notes-archive-name
