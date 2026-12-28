@@ -1,8 +1,8 @@
-# Ovadrive v0.7.1 preview package <!-- x-release-please-version -->
+# Ovadrive v0.7.2 preview package <!-- x-release-please-version -->
 
 The preview package is built from the released revision, carries build
 provenance and is verified from the published archive before promotion.
-The preview package reports version 0.7.1. <!-- x-release-please-version -->
+The preview package reports version 0.7.2. <!-- x-release-please-version -->
 
 This package contains authored content only: the original Ovadrive diagnostic
 fixture, an authored 512 by 480 seam fixture and its wrong-palette control.
@@ -35,7 +35,7 @@ release into one directory and run these commands:
 
 <!-- x-release-please-start-version -->
 
-    version=0.7.1
+    version=0.7.2
     sha256sum -c "ovadrive-preview-${version}-linux-x86_64.tar.gz.sha256"
 
 <!-- x-release-please-end -->

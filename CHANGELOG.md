@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.7.2](https://github.com/szTheory/ovadrive/compare/v0.7.1...v0.7.2) (2026-12-28)
+
+
+### Bug Fixes
+
+* **25:** start the release train only for this repository's own pushes ([8b374eb](https://github.com/szTheory/ovadrive/commit/8b374eb2950b0a090a73ca06893f3b1368f9b3e5))
+* **25:** start the release train only for this repository's own pushes ([61a94b4](https://github.com/szTheory/ovadrive/commit/61a94b42fb8d5e8d3a734efd0832e423a4a2b59a))
+
 ## [0.7.1](https://github.com/szTheory/ovadrive/compare/v0.7.0...v0.7.1) (2026-12-28)
 
 
