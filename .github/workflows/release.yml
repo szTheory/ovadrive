@@ -76,9 +76,10 @@ jobs:
           GITHUB_REF: ${{ github.ref }}
           TRIGGER_BRANCH: ${{ github.event.workflow_run.head_branch }}
           TRIGGER_CONCLUSION: ${{ github.event.workflow_run.conclusion }}
+        # The block also goes to the job log, so a run names which no-op it was.
         run: |
           block=$(sh tools/resolve-release.sh) || exit $?
-          printf '%s\n' "$block" >>"$GITHUB_OUTPUT"
+          printf '%s\n' "$block" | tee -a "$GITHUB_OUTPUT"
 
   linux:
     needs: resolve

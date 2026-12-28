@@ -73,9 +73,15 @@ byte-sorted tar whose members are numeric-owner 0/0 with an epoch mtime in an
 unnamed, zero-timestamp gzip stream (the `gzip -n` equivalent); the release
 workflow builds the package twice into `dist/preview-a` and `dist/preview-b`
 and compares the `.sha256` files. `tools/check-archive-name.sh` fails a second
-literal offline in both gates. The next release's `RELEASE-NOTES.md` must use
-the helper's name; `tools/check-version-axis.sh` already forces the notes
-version to match `VERSION`.
+literal offline in both gates.
+
+release-please writes the version into the annotated `x-release-please` places
+of `RELEASE-NOTES.md` in the release pull request, and the download command
+there composes the filename from the `version=` line. In
+`tools/check-release-notes.sh`, `notes-updatable` and `notes-archive-name`
+refuse anything the updater would miss or damage, and `notes-version` still
+refuses notes left at another version. `tests/release_flow_witness.sh` applies a
+local copy of the updater rule to the notes; it is not hosted evidence.
 
 ## Host core build and fast checks
 
@@ -201,10 +207,12 @@ aggregator's own trigger.
 
 `release-please-config.json` is a minimal manifest config with exactly one
 package, `.`: `release-type: simple`, `version-file: VERSION`,
-`include-v-in-tag: true`, `draft: true` and `force-tag-creation: true`. It
-carries no `extra-files`, because the `.info` template and the `-D` version
-define are generated at build time and must not be rewritten by the release
-pull request. The top-level `bootstrap-sha` is the `v0.5.1` commit
+`include-v-in-tag: true`, `draft: true` and `force-tag-creation: true`. Its one
+`extra-files` entry is `RELEASE-NOTES.md`, so the release pull request carries
+the new version into the reviewed release body. The `.info` template and the
+`-D` version define stay excluded: they are generated at build time and must not
+be rewritten by the release pull request. The top-level `bootstrap-sha` is the
+`v0.5.1` commit
 (`71cd59965086eb3bb9832dcdbb116d960697d4d1`), so the v0.6 work is in range.
 
 `.release-please-manifest.json` names the last released version and is compared
@@ -232,8 +240,8 @@ and auto-merge would never run. **Live follow-up:** create the
 does not trigger the PR workflows.
 
 `tools/check-release-config.sh` validates the config, manifest and workflow
-offline in both gates, so a second package, a wrong key, a stray `extra-files`,
-a manifest that disagrees with `VERSION`, a missing token input, a wrongly named
+offline in both gates, so a second package, a wrong key, an `extra-files` list
+other than that one entry, a manifest that disagrees with `VERSION`, a missing token input, a wrongly named
 job, a moving action or an unpinned trigger fails before any GitHub call.
 `tests/release_flow_witness.sh` plants one defect per rule and asserts the typed
 `release-config-rule=<name>` that fired.
