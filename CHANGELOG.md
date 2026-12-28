@@ -1,5 +1,15 @@
 # Changelog
 
+## [0.7.1](https://github.com/szTheory/ovadrive/compare/v0.7.0...v0.7.1) (2026-12-28)
+
+
+### Bug Fixes
+
+* **25:** let release-please write the version into the release notes ([9bb99e8](https://github.com/szTheory/ovadrive/commit/9bb99e84d0524ea7b7dc4662f6b6c5d91e6c4dbd))
+* **25:** log the resolver block and document the notes rewrite ([d08ec51](https://github.com/szTheory/ovadrive/commit/d08ec515504cd44ab31eabd1fc549ae8414ba034))
+* **25:** refuse notes that release-please would leave stale or damage ([f35ac31](https://github.com/szTheory/ovadrive/commit/f35ac31b70e47453d857599942de099d60edd6e1))
+* **25:** update release notes version through release-please ([b3d71ae](https://github.com/szTheory/ovadrive/commit/b3d71ae0da75df348764433c29331872405f37d8))
+
 ## [0.7.0](https://github.com/szTheory/ovadrive/compare/v0.6.0...v0.7.0) (2026-12-24)
 
 
