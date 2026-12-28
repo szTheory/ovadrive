@@ -627,6 +627,7 @@ release-config-bootstrap-sha
 release-config-clean
 release-config-draft
 release-config-extra-files
+release-config-extra-files-missing
 release-config-force-tag-creation
 release-config-include-v-in-tag
 release-config-json
@@ -649,10 +650,17 @@ release-environment-idempotent
 release-environment-missing
 release-environment-reviewer-drift
 release-notes
+release-notes-archive-name
+release-notes-bumped
+release-notes-bumped-stale
 release-notes-missing-authored
 release-notes-missing-file
+release-notes-stale-literal
 release-notes-stale-version
 release-notes-stock-claim
+release-notes-suffixed-version
+release-notes-two-versions
+release-notes-unannotated
 release-train-commit-already-released
 release-train-dispatch-published
 release-train-draft-resolved
